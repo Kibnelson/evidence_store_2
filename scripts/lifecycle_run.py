@@ -180,6 +180,12 @@ class Arm:
             ]},
         }
 
+    def engine_capacity(self):
+        block_size = self.fixture["block_size"]
+        # Small GPU pools expose physical-slot reuse during the pilot.
+        blocks = (self.max_len + block_size - 1) // block_size + 16
+        return 1, self.max_len, blocks
+
     def launch(self, stack, gpus, disk_dir):
         ports = [*self.ports.values(), *self.side_ports.values()]
         for port in self.cache_ports.values():
@@ -198,8 +204,7 @@ class Arm:
             self.wait(f"{name} to bind", lambda: listening(port))
 
         block_size = self.fixture["block_size"]
-        # Small GPU pools expose physical-slot reuse during the pilot.
-        blocks = (self.max_len + block_size - 1) // block_size + 16
+        max_sequences, batch_tokens, blocks = self.engine_capacity()
         for (worker, engine_port), gpu in zip(self.ports.items(), gpus, strict=True):
             connector = self.connector_config(worker)
             self.start(stack, worker, [
@@ -207,8 +212,8 @@ class Arm:
                 "--revision", self.fixture["model_revision"],
                 "--tokenizer-revision", self.fixture["model_revision"],
                 "--host", "127.0.0.1", "--port", str(engine_port), "--tensor-parallel-size", "1",
-                "--enable-prefix-caching", "--enforce-eager", "--max-num-seqs", "1",
-                "--max-model-len", str(self.max_len), "--max-num-batched-tokens", str(self.max_len),
+                "--enable-prefix-caching", "--enforce-eager", "--max-num-seqs", str(max_sequences),
+                "--max-model-len", str(self.max_len), "--max-num-batched-tokens", str(batch_tokens),
                 "--gpu-memory-utilization", "0.75",
                 "--block-size", str(block_size), "--num-gpu-blocks-override", str(blocks),
                 "--kv-transfer-config", json.dumps(connector),

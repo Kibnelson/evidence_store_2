@@ -1,8 +1,12 @@
 diff --git a/vllm/v1/core/block_pool.py b/vllm/v1/core/block_pool.py
-index d012297..dfe9205 100644
+index d012297..65face9 100644
 --- a/vllm/v1/core/block_pool.py
 +++ b/vllm/v1/core/block_pool.py
-@@ -4,6 +4,8 @@ import weakref
+@@ -1,9 +1,12 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++import os
+ import weakref
  from collections.abc import Callable, Iterable, Sequence
  from typing import Any
  
@@ -11,17 +15,45 @@ index d012297..dfe9205 100644
  from vllm.distributed.kv_events import (
      MEDIUM_GPU,
      AllBlocksCleared,
-@@ -139,6 +141,7 @@ class BlockPool:
+@@ -139,6 +142,12 @@ class BlockPool:
          assert isinstance(num_gpu_blocks, int) and num_gpu_blocks > 0
          self.num_gpu_blocks = num_gpu_blocks
          self.medium = medium
 +        self._lifecycle_generations: dict[int, int] | None = {} if enabled() else None
++        self._lifecycle_pool_state = (
++            self._lifecycle_generations is not None
++            and medium == MEDIUM_GPU
++            and os.environ.get("EVIDENCESTORE_LIFECYCLE_POOL_STATE") == "1"
++        )
          self.enable_caching = enable_caching
          self.hash_block_size = hash_block_size
          self.num_hash_lookahead_tokens = num_hash_lookahead_tokens
-@@ -172,6 +175,15 @@ class BlockPool:
+@@ -171,6 +180,37 @@ class BlockPool:
+         # Callbacks for blocks released with ``unpin_blocks`` whose contents
          # are still being read until the pool reuses them.
          self._reuse_watchers: dict[int, Callable[[KVCacheBlock], None]] = {}
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("__init__")
++
++    def _emit_lifecycle_pool_state(self, stage: str) -> None:
++        referenced_slots = 0
++        cached_slots = 0
++        for block in self.blocks:
++            if not block.is_null:
++                referenced_slots += block.ref_cnt > 0
++                cached_slots += block.block_hash is not None
++        # A prefix-cached slot can still be in the free queue. Hash aliases
++        # and multiple request references still occupy only one physical slot.
++        emit(
++            "vllm_gpu_pool_state",
++            pool_id=id(self),
++            configured_slots=self.num_gpu_blocks,
++            usable_slots=self.num_gpu_blocks - 1,
++            referenced_slots=referenced_slots,
++            reusable_slots=self.get_num_free_blocks(),
++            cached_slots=cached_slots,
++            stage=stage,
++        )
  
 +    def lifecycle_identity(self, block: KVCacheBlock) -> dict[str, int]:
 +        generations = self._lifecycle_generations
@@ -34,8 +66,7 @@ index d012297..dfe9205 100644
 +
      def get_cached_block(
          self, block_hash: BlockHash, kv_cache_group_ids: list[int]
-     ) -> list[KVCacheBlock] | None:
-@@ -274,6 +286,17 @@ class BlockPool:
+@@ -274,6 +314,17 @@ class BlockPool:
                  blk,
                  num_tokens=num_hash_tokens,
              )
@@ -53,7 +84,7 @@ index d012297..dfe9205 100644
              if new_hashes is not None:
                  new_hashes.append(maybe_convert_block_hash(block_hash))
  
-@@ -531,6 +554,17 @@ class BlockPool:
+@@ -531,6 +582,17 @@ class BlockPool:
              block,
              num_tokens=num_hash_blocks * self.hash_block_size,
          )
@@ -71,7 +102,7 @@ index d012297..dfe9205 100644
          if self.enable_kv_cache_events and not already_cached:
              parent_hash, block_start = self._get_partial_block_parent_hash_and_start(
                  request, num_tokens
-@@ -702,7 +736,7 @@ class BlockPool:
+@@ -702,7 +764,7 @@ class BlockPool:
          if self.enable_caching:
              if self.metrics_collector:
                  for block in ret:
@@ -80,7 +111,7 @@ index d012297..dfe9205 100644
                      assert block.ref_cnt == 0
                      block.ref_cnt = 1
                      self.metrics_collector.on_block_allocated(block)
-@@ -710,7 +744,7 @@ class BlockPool:
+@@ -710,7 +772,7 @@ class BlockPool:
                  for block in ret:
                      # Most blocks were never cached, so skip the call when possible.
                      if block.block_hash is not None:
@@ -89,7 +120,7 @@ index d012297..dfe9205 100644
                      assert block.ref_cnt == 0
                      block.ref_cnt = 1
          else:
-@@ -719,6 +753,11 @@ class BlockPool:
+@@ -719,6 +781,13 @@ class BlockPool:
                  block.ref_cnt = 1
                  if self.metrics_collector:
                      self.metrics_collector.on_block_allocated(block)
@@ -98,10 +129,12 @@ index d012297..dfe9205 100644
 +            for block in ret:
 +                generations[block.block_id] = generations.get(block.block_id, 0) + 1
 +                emit("vllm_gpu_block_allocated", **self.lifecycle_identity(block))
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("get_new_blocks")
          return ret
  
      def _notify_reuse(self, blocks: Iterable[KVCacheBlock]) -> None:
-@@ -727,6 +766,15 @@ class BlockPool:
+@@ -727,6 +796,15 @@ class BlockPool:
              if watcher is not None:
                  watcher(block)
  
@@ -117,7 +150,7 @@ index d012297..dfe9205 100644
      def unpin_blocks(
          self,
          blocks: Iterable[KVCacheBlock],
-@@ -743,12 +791,16 @@ class BlockPool:
+@@ -743,12 +821,18 @@ class BlockPool:
          for block in blocks:
              assert block.ref_cnt > 0 and not block.is_null
              block.ref_cnt -= 1
@@ -127,6 +160,8 @@ index d012297..dfe9205 100644
              if block.ref_cnt == 0:
                  released.append(block)
          self.free_block_queue.append_n(released)
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("unpin_blocks")
  
 -    def _maybe_evict_cached_block(self, block: KVCacheBlock) -> bool:
 +    def _maybe_evict_cached_block(
@@ -135,7 +170,7 @@ index d012297..dfe9205 100644
          """If a block is cached in `cached_block_hash_to_block`, we reset its hash
          metadata and evict it from the cache.
  
-@@ -768,9 +820,24 @@ class BlockPool:
+@@ -768,9 +852,24 @@ class BlockPool:
              # The block doesn't have hash, eviction is not needed
              return False
  
@@ -160,7 +195,17 @@ index d012297..dfe9205 100644
      def touch(self, blocks: Sequence[KVCacheBlock]) -> None:
          """Touch a block increases its reference count by 1, and may remove
          the block from the free queue. This is used when a block is hit by
-@@ -822,6 +889,8 @@ class BlockPool:
+@@ -790,6 +889,8 @@ class BlockPool:
+             block.ref_cnt += 1
+             if self.metrics_collector:
+                 self.metrics_collector.on_block_accessed(block)
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("touch")
+-
++
+     def is_block_writable(self, block: KVCacheBlock) -> bool:
+         """Return whether a block can be mutated by its sole owner."""
+@@ -822,6 +923,8 @@ class BlockPool:
                      other_pools.setdefault(pool, []).append(block)
                  continue
              block.ref_cnt -= 1
@@ -169,12 +214,24 @@ index d012297..dfe9205 100644
              if block.ref_cnt == 0:
                  if block.block_hash is None or not self.enable_caching or evict_first:
                      # LIFO reuse of non-cached blocks for better GPU locality,
-@@ -875,10 +944,21 @@ class BlockPool:
+@@ -837,6 +940,8 @@ class BlockPool:
+         self.free_block_queue.append_n(blocks_to_evict_last)
+         for pool, blocks in other_pools.items():
+             pool.free_blocks(blocks, evict_first=evict_first)
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("free_blocks")
+-
++
+     def evict_blocks(self, block_ids: set[int]) -> None:
+         """Evict blocks from the prefix cache by their block IDs.
+@@ -875,10 +980,23 @@ class BlockPool:
                  "blocks (%d) are not freed yet",
                  num_used_blocks - 1,
              )
 +            if self._lifecycle_generations is not None:
 +                emit("vllm_prefix_cache_reset", pool_id=id(self), success=False)
++            if self._lifecycle_pool_state:
++                self._emit_lifecycle_pool_state("reset_prefix_cache")
              return False
  
          # Remove all hashes so that no new blocks will hit. Clear in place: a
@@ -191,15 +248,84 @@ index d012297..dfe9205 100644
          self.cached_block_hash_to_block.clear()
          self.cached_block_hashes_by_block.clear()
          if self._reuse_watchers:
-@@ -894,6 +974,8 @@ class BlockPool:
+@@ -894,6 +1012,10 @@ class BlockPool:
              self.metrics_collector.reset()
  
          logger.info("Successfully reset prefix cache")
 +        if self._lifecycle_generations is not None:
 +            emit("vllm_prefix_cache_reset", pool_id=id(self), success=True)
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("reset_prefix_cache")
  
          if self.enable_kv_cache_events:
              self.kv_event_queue.append(AllBlocksCleared())
+diff --git a/vllm/v1/core/kv_cache_manager.py b/vllm/v1/core/kv_cache_manager.py
+--- a/vllm/v1/core/kv_cache_manager.py
++++ b/vllm/v1/core/kv_cache_manager.py
+@@ -2,9 +2,12 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+
+ import itertools
++import os
+ from collections.abc import Sequence
+ from dataclasses import dataclass
+ from typing import Literal, overload
++
++from evidencestore_lifecycle import emit, enabled
+
+ from vllm.distributed.kv_events import BlockStored, KVCacheEvent
+ from vllm.logger import init_logger
+@@ -196,6 +199,9 @@
+                     manager.shared_prefix_checkpoint = True
+         self.num_kv_cache_groups = len(kv_cache_config.kv_cache_groups)
+         self.block_pool = self.coordinator.block_pool
++        self._lifecycle_pool_state = (
++            enabled() and os.environ.get("EVIDENCESTORE_LIFECYCLE_POOL_STATE") == "1"
++        )
+         self.retained_hit_group_ids = tuple(
+             manager.kv_cache_group_id
+             for manager in self.coordinator.single_type_managers
+@@ -564,7 +570,20 @@
+                 prefill_end=prefill_end,
+             )
+             required_blocks = num_blocks_to_allocate + watermark_blocks
+-            if required_blocks > self.block_pool.get_num_free_blocks():
++            reusable_blocks = self.block_pool.get_num_free_blocks()
++            if required_blocks > reusable_blocks:
++                if self._lifecycle_pool_state:
++                    emit(
++                        "vllm_gpu_slots_unavailable",
++                        request_id=request.request_id,
++                        pool_id=id(self.block_pool),
++                        reason="full_sequence",
++                        required_slots=required_blocks,
++                        reusable_slots=reusable_blocks,
++                        reserved_slots=0,
++                        watermark_slots=watermark_blocks,
++                        request_status=request.status.name,
++                    )
+                 return None
+
+         num_tokens_main_model = total_computed_tokens + num_new_tokens
+@@ -605,6 +624,18 @@
+         required_blocks = num_blocks_to_allocate + watermark_blocks
+         if required_blocks > available_blocks:
+             # Cannot allocate new blocks
++            if self._lifecycle_pool_state:
++                emit(
++                    "vllm_gpu_slots_unavailable",
++                    request_id=request.request_id,
++                    pool_id=id(self.block_pool),
++                    reason="current_step",
++                    required_slots=required_blocks,
++                    reusable_slots=available_blocks + reserved_blocks,
++                    reserved_slots=reserved_blocks,
++                    watermark_slots=watermark_blocks,
++                    request_status=request.status.name,
++                )
+             return None
+
+         if (
 diff --git a/vllm/v1/core/sched/output.py b/vllm/v1/core/sched/output.py
 index 21f2eb6..1d109a7 100644
 --- a/vllm/v1/core/sched/output.py
