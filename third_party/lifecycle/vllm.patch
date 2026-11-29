@@ -1,8 +1,47 @@
+diff --git a/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py b/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py
+index 777aff3..3adced9 100644
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py
+@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any, cast
+ 
+ import torch
+ 
++from evidencestore_lifecycle import emit, pool_state_enabled
++
+ from vllm.config import VllmConfig
+ from vllm.config.kv_transfer import KVCacheAccess, KVTransferConfig
+ from vllm.distributed.kv_transfer.kv_connector.base import KVConnectorBaseType
+@@ -417,12 +419,21 @@ class MultiConnector(KVConnectorBase_V1, SupportsHMA):
+         self, finished_req_ids: set[str]
+     ) -> KVConnectorTransferResults:
+         results = KVConnectorTransferResults()
++        trace_pool = pool_state_enabled()
+         for connector in self._connectors:
+             child_results = connector.get_transfer_results(finished_req_ids)
+             results.finished_recving.update(child_results.finished_recving)
+             results.failed_recving.update(child_results.failed_recving)
+             for req_id in child_results.finished_sending:
+                 extra_pending = self._extra_async_saves.get(req_id)
++                if trace_pool:
++                    emit(
++                        "vllm_kv_connector_child_sender_ready",
++                        request_id=req_id,
++                        connector=type(connector).__name__,
++                        remaining_child_completions=extra_pending or 0,
++                        combined_finished_sending=extra_pending is None,
++                    )
+                 if extra_pending is None:
+                     results.finished_sending.add(req_id)
+                 else:
 diff --git a/vllm/v1/core/block_pool.py b/vllm/v1/core/block_pool.py
-index d012297..dfe9205 100644
+index d012297..65face9 100644
 --- a/vllm/v1/core/block_pool.py
 +++ b/vllm/v1/core/block_pool.py
-@@ -4,6 +4,8 @@ import weakref
+@@ -1,9 +1,12 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++import os
+ import weakref
  from collections.abc import Callable, Iterable, Sequence
  from typing import Any
  
@@ -11,18 +50,46 @@ index d012297..dfe9205 100644
  from vllm.distributed.kv_events import (
      MEDIUM_GPU,
      AllBlocksCleared,
-@@ -139,6 +141,7 @@ class BlockPool:
+@@ -139,6 +142,12 @@ class BlockPool:
          assert isinstance(num_gpu_blocks, int) and num_gpu_blocks > 0
          self.num_gpu_blocks = num_gpu_blocks
          self.medium = medium
 +        self._lifecycle_generations: dict[int, int] | None = {} if enabled() else None
++        self._lifecycle_pool_state = (
++            self._lifecycle_generations is not None
++            and medium == MEDIUM_GPU
++            and os.environ.get("EVIDENCESTORE_LIFECYCLE_POOL_STATE") == "1"
++        )
          self.enable_caching = enable_caching
          self.hash_block_size = hash_block_size
          self.num_hash_lookahead_tokens = num_hash_lookahead_tokens
-@@ -172,6 +175,15 @@ class BlockPool:
+@@ -171,6 +180,37 @@ class BlockPool:
+         # Callbacks for blocks released with ``unpin_blocks`` whose contents
          # are still being read until the pool reuses them.
          self._reuse_watchers: dict[int, Callable[[KVCacheBlock], None]] = {}
- 
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("__init__")
++
++    def _emit_lifecycle_pool_state(self, stage: str) -> None:
++        referenced_slots = 0
++        cached_slots = 0
++        for block in self.blocks:
++            if not block.is_null:
++                referenced_slots += block.ref_cnt > 0
++                cached_slots += block.block_hash is not None
++        # A prefix-cached slot can still be in the free queue. Hash aliases
++        # and multiple request references still occupy only one physical slot.
++        emit(
++            "vllm_gpu_pool_state",
++            pool_id=id(self),
++            configured_slots=self.num_gpu_blocks,
++            usable_slots=self.num_gpu_blocks - 1,
++            referenced_slots=referenced_slots,
++            reusable_slots=self.get_num_free_blocks(),
++            cached_slots=cached_slots,
++            stage=stage,
++        )
++
 +    def lifecycle_identity(self, block: KVCacheBlock) -> dict[str, int]:
 +        generations = self._lifecycle_generations
 +        assert generations is not None
@@ -31,11 +98,10 @@ index d012297..dfe9205 100644
 +            "block_id": block.block_id,
 +            "generation": generations[block.block_id],
 +        }
-+
+ 
      def get_cached_block(
          self, block_hash: BlockHash, kv_cache_group_ids: list[int]
-     ) -> list[KVCacheBlock] | None:
-@@ -274,6 +286,17 @@ class BlockPool:
+@@ -274,6 +314,17 @@ class BlockPool:
                  blk,
                  num_tokens=num_hash_tokens,
              )
@@ -53,7 +119,7 @@ index d012297..dfe9205 100644
              if new_hashes is not None:
                  new_hashes.append(maybe_convert_block_hash(block_hash))
  
-@@ -531,6 +554,17 @@ class BlockPool:
+@@ -531,6 +582,17 @@ class BlockPool:
              block,
              num_tokens=num_hash_blocks * self.hash_block_size,
          )
@@ -71,7 +137,7 @@ index d012297..dfe9205 100644
          if self.enable_kv_cache_events and not already_cached:
              parent_hash, block_start = self._get_partial_block_parent_hash_and_start(
                  request, num_tokens
-@@ -702,7 +736,7 @@ class BlockPool:
+@@ -702,7 +764,7 @@ class BlockPool:
          if self.enable_caching:
              if self.metrics_collector:
                  for block in ret:
@@ -80,7 +146,7 @@ index d012297..dfe9205 100644
                      assert block.ref_cnt == 0
                      block.ref_cnt = 1
                      self.metrics_collector.on_block_allocated(block)
-@@ -710,7 +744,7 @@ class BlockPool:
+@@ -710,7 +772,7 @@ class BlockPool:
                  for block in ret:
                      # Most blocks were never cached, so skip the call when possible.
                      if block.block_hash is not None:
@@ -89,7 +155,7 @@ index d012297..dfe9205 100644
                      assert block.ref_cnt == 0
                      block.ref_cnt = 1
          else:
-@@ -719,6 +753,11 @@ class BlockPool:
+@@ -719,6 +781,13 @@ class BlockPool:
                  block.ref_cnt = 1
                  if self.metrics_collector:
                      self.metrics_collector.on_block_allocated(block)
@@ -98,10 +164,12 @@ index d012297..dfe9205 100644
 +            for block in ret:
 +                generations[block.block_id] = generations.get(block.block_id, 0) + 1
 +                emit("vllm_gpu_block_allocated", **self.lifecycle_identity(block))
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("get_new_blocks")
          return ret
  
      def _notify_reuse(self, blocks: Iterable[KVCacheBlock]) -> None:
-@@ -727,6 +766,15 @@ class BlockPool:
+@@ -727,6 +796,15 @@ class BlockPool:
              if watcher is not None:
                  watcher(block)
  
@@ -117,7 +185,7 @@ index d012297..dfe9205 100644
      def unpin_blocks(
          self,
          blocks: Iterable[KVCacheBlock],
-@@ -743,12 +791,16 @@ class BlockPool:
+@@ -743,12 +821,18 @@ class BlockPool:
          for block in blocks:
              assert block.ref_cnt > 0 and not block.is_null
              block.ref_cnt -= 1
@@ -127,6 +195,8 @@ index d012297..dfe9205 100644
              if block.ref_cnt == 0:
                  released.append(block)
          self.free_block_queue.append_n(released)
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("unpin_blocks")
  
 -    def _maybe_evict_cached_block(self, block: KVCacheBlock) -> bool:
 +    def _maybe_evict_cached_block(
@@ -135,7 +205,7 @@ index d012297..dfe9205 100644
          """If a block is cached in `cached_block_hash_to_block`, we reset its hash
          metadata and evict it from the cache.
  
-@@ -768,9 +820,24 @@ class BlockPool:
+@@ -768,9 +852,24 @@ class BlockPool:
              # The block doesn't have hash, eviction is not needed
              return False
  
@@ -160,7 +230,16 @@ index d012297..dfe9205 100644
      def touch(self, blocks: Sequence[KVCacheBlock]) -> None:
          """Touch a block increases its reference count by 1, and may remove
          the block from the free queue. This is used when a block is hit by
-@@ -822,6 +889,8 @@ class BlockPool:
+@@ -790,6 +889,8 @@ class BlockPool:
+             block.ref_cnt += 1
+             if self.metrics_collector:
+                 self.metrics_collector.on_block_accessed(block)
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("touch")
+ 
+     def is_block_writable(self, block: KVCacheBlock) -> bool:
+         """Return whether a block can be mutated by its sole owner."""
+@@ -822,6 +923,8 @@ class BlockPool:
                      other_pools.setdefault(pool, []).append(block)
                  continue
              block.ref_cnt -= 1
@@ -169,12 +248,23 @@ index d012297..dfe9205 100644
              if block.ref_cnt == 0:
                  if block.block_hash is None or not self.enable_caching or evict_first:
                      # LIFO reuse of non-cached blocks for better GPU locality,
-@@ -875,10 +944,21 @@ class BlockPool:
+@@ -837,6 +940,8 @@ class BlockPool:
+         self.free_block_queue.append_n(blocks_to_evict_last)
+         for pool, blocks in other_pools.items():
+             pool.free_blocks(blocks, evict_first=evict_first)
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("free_blocks")
+ 
+     def evict_blocks(self, block_ids: set[int]) -> None:
+         """Evict blocks from the prefix cache by their block IDs.
+@@ -875,10 +980,23 @@ class BlockPool:
                  "blocks (%d) are not freed yet",
                  num_used_blocks - 1,
              )
 +            if self._lifecycle_generations is not None:
 +                emit("vllm_prefix_cache_reset", pool_id=id(self), success=False)
++            if self._lifecycle_pool_state:
++                self._emit_lifecycle_pool_state("reset_prefix_cache")
              return False
  
          # Remove all hashes so that no new blocks will hit. Clear in place: a
@@ -191,15 +281,86 @@ index d012297..dfe9205 100644
          self.cached_block_hash_to_block.clear()
          self.cached_block_hashes_by_block.clear()
          if self._reuse_watchers:
-@@ -894,6 +974,8 @@ class BlockPool:
+@@ -894,6 +1012,10 @@ class BlockPool:
              self.metrics_collector.reset()
  
          logger.info("Successfully reset prefix cache")
 +        if self._lifecycle_generations is not None:
 +            emit("vllm_prefix_cache_reset", pool_id=id(self), success=True)
++        if self._lifecycle_pool_state:
++            self._emit_lifecycle_pool_state("reset_prefix_cache")
  
          if self.enable_kv_cache_events:
              self.kv_event_queue.append(AllBlocksCleared())
+diff --git a/vllm/v1/core/kv_cache_manager.py b/vllm/v1/core/kv_cache_manager.py
+index ce0cc8d..e839d98 100644
+--- a/vllm/v1/core/kv_cache_manager.py
++++ b/vllm/v1/core/kv_cache_manager.py
+@@ -2,10 +2,13 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
+ import itertools
++import os
+ from collections.abc import Sequence
+ from dataclasses import dataclass
+ from typing import Literal, overload
+ 
++from evidencestore_lifecycle import emit, enabled
++
+ from vllm.distributed.kv_events import BlockStored, KVCacheEvent
+ from vllm.logger import init_logger
+ from vllm.utils.math_utils import cdiv
+@@ -196,6 +199,9 @@ class KVCacheManager:
+                     manager.shared_prefix_checkpoint = True
+         self.num_kv_cache_groups = len(kv_cache_config.kv_cache_groups)
+         self.block_pool = self.coordinator.block_pool
++        self._lifecycle_pool_state = (
++            enabled() and os.environ.get("EVIDENCESTORE_LIFECYCLE_POOL_STATE") == "1"
++        )
+         self.retained_hit_group_ids = tuple(
+             manager.kv_cache_group_id
+             for manager in self.coordinator.single_type_managers
+@@ -564,7 +570,20 @@ class KVCacheManager:
+                 prefill_end=prefill_end,
+             )
+             required_blocks = num_blocks_to_allocate + watermark_blocks
+-            if required_blocks > self.block_pool.get_num_free_blocks():
++            reusable_blocks = self.block_pool.get_num_free_blocks()
++            if required_blocks > reusable_blocks:
++                if self._lifecycle_pool_state:
++                    emit(
++                        "vllm_gpu_slots_unavailable",
++                        request_id=request.request_id,
++                        pool_id=id(self.block_pool),
++                        reason="full_sequence",
++                        required_slots=required_blocks,
++                        reusable_slots=reusable_blocks,
++                        reserved_slots=0,
++                        watermark_slots=watermark_blocks,
++                        request_status=request.status.name,
++                    )
+                 return None
+ 
+         num_tokens_main_model = total_computed_tokens + num_new_tokens
+@@ -605,6 +624,18 @@ class KVCacheManager:
+         required_blocks = num_blocks_to_allocate + watermark_blocks
+         if required_blocks > available_blocks:
+             # Cannot allocate new blocks
++            if self._lifecycle_pool_state:
++                emit(
++                    "vllm_gpu_slots_unavailable",
++                    request_id=request.request_id,
++                    pool_id=id(self.block_pool),
++                    reason="current_step",
++                    required_slots=required_blocks,
++                    reusable_slots=available_blocks + reserved_blocks,
++                    reserved_slots=reserved_blocks,
++                    watermark_slots=watermark_blocks,
++                    request_status=request.status.name,
++                )
+             return None
+ 
+         if (
 diff --git a/vllm/v1/core/sched/output.py b/vllm/v1/core/sched/output.py
 index 21f2eb6..1d109a7 100644
 --- a/vllm/v1/core/sched/output.py
@@ -215,27 +376,30 @@ index 21f2eb6..1d109a7 100644
      def make_empty(cls) -> "SchedulerOutput":
          return cls(
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
-index c8be8a3..94c1f3c 100644
+index c8be8a3..bd6a834 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
 @@ -7,6 +7,8 @@ from collections.abc import Iterable
  from dataclasses import replace
  from typing import Any
  
-+from evidencestore_lifecycle import emit, enabled
++from evidencestore_lifecycle import emit, enabled, pool_state_enabled
 +
  from vllm.compilation.cuda_graph import CUDAGraphStat
  from vllm.config import KVEventsConfig, VllmConfig
  from vllm.distributed.aux_output_connector.connector import (
-@@ -451,6 +453,7 @@ class Scheduler(SchedulerInterface):
+@@ -451,6 +453,10 @@ class Scheduler(SchedulerInterface):
          # Counts of non-empty steps scheduled / processed. update_from_output
          # is called once per scheduled step in FIFO order, so these stay in sync.
          self.sched_step_seq = 0
 +        self._lifecycle_step = 0
++        self._lifecycle_pool_state = pool_state_enabled()
++        self._lifecycle_release_seq = 0
++        self._lifecycle_deferred_releases: dict[int, tuple[str, int]] = {}
          self.processed_step_seq = 0
          # FIFO of (fence_seq, blocks): blocks become safe to free once
          # processed_step_seq >= fence_seq.
-@@ -656,6 +659,22 @@ class Scheduler(SchedulerInterface):
+@@ -656,6 +662,22 @@ class Scheduler(SchedulerInterface):
          end = min((s for s in stops if start < s < end), default=end)
          return max(end - start, 0)
  
@@ -258,7 +422,7 @@ index c8be8a3..94c1f3c 100644
      def _get_local_prefix_cache_hit(
          self, request: Request, max_cache_hit_length: int | None = None
      ) -> tuple[KVCacheBlocks, int, int, bool]:
-@@ -1264,6 +1283,17 @@ class Scheduler(SchedulerInterface):
+@@ -1264,6 +1286,17 @@ class Scheduler(SchedulerInterface):
                          skip_request(request_queue)
                          continue
  
@@ -276,7 +440,50 @@ index c8be8a3..94c1f3c 100644
                      # Track first scheduled prefill, not post-preemption repeat prefills
                      if request.prefill_stats and request.num_preemptions <= 0:
                          assert num_computed_tokens <= request.num_prompt_tokens
-@@ -1506,6 +1536,19 @@ class Scheduler(SchedulerInterface):
+@@ -1478,6 +1511,27 @@ class Scheduler(SchedulerInterface):
+                 # Replayed tokens are already counted in the adopted hit; a
+                 # chunk that ends inside the replayed range needs no new slots.
+                 num_tokens_past_hit = max(num_new_tokens - num_replay_tokens, 0)
++                lifecycle_admission = None
++                if self._lifecycle_pool_state:
++                    pool = self.kv_cache_manager.block_pool
++                    queue = "waiting"
++                    if request_queue is self.async_kv_waiting:
++                        queue = "async_kv_waiting"
++                    elif request_queue is self.kv_holding_waiting:
++                        queue = "kv_holding_waiting"
++                    lifecycle_admission = {
++                        "pool_id": id(pool),
++                        "request_id": request_id,
++                        "scheduler_step": self.sched_step_seq + 1,
++                        "queue": queue,
++                        "queue_head_request_id": request_id,
++                        "queue_request_ids": [r.request_id for r in request_queue],
++                        "waiting_queue_depth": len(request_queue),
++                        "reusable_before": pool.get_num_free_blocks(),
++                        "reserved_slots": reserved_blocks,
++                        "async_load": load_kv_async,
++                        "decision_started_ns": time.monotonic_ns(),
++                    }
+                 new_blocks = self.kv_cache_manager.allocate_slots(
+                     request,
+                     num_tokens_past_hit,
+@@ -1496,6 +1550,14 @@ class Scheduler(SchedulerInterface):
+                     reserved_blocks=reserved_blocks,
+                     has_scheduled_reqs=bool(self.running),
+                 )
++                if lifecycle_admission is not None:
++                    emit(
++                        "vllm_kv_admission_decision",
++                        **lifecycle_admission,
++                        reusable_after=pool.get_num_free_blocks(),
++                        granted=new_blocks is not None,
++                        stops_waiting_scan=new_blocks is None,
++                    )
+ 
+                 if new_blocks is None:
+                     # The request cannot be scheduled.
+@@ -1506,6 +1568,19 @@ class Scheduler(SchedulerInterface):
                          self.encoder_cache_manager.free(request)
                      break
  
@@ -296,7 +503,7 @@ index c8be8a3..94c1f3c 100644
                  # KVTransfer: the connector uses this info to determine
                  # if a load is needed. Note that
                  # This information is used to determine if a load is
-@@ -1795,6 +1838,20 @@ class Scheduler(SchedulerInterface):
+@@ -1795,6 +1870,20 @@ class Scheduler(SchedulerInterface):
              )
              scheduler_output.ec_connector_metadata = ec_meta
  
@@ -317,7 +524,7 @@ index c8be8a3..94c1f3c 100644
          # Connector-only block state must not be dispatched to workers.
          scheduler_output.kv_connector_block_state = None
  
-@@ -3022,6 +3079,12 @@ class Scheduler(SchedulerInterface):
+@@ -3022,6 +3111,12 @@ class Scheduler(SchedulerInterface):
  
      def add_request(self, request: Request) -> None:
          existing = self.requests.get(request.request_id)
@@ -330,26 +537,114 @@ index c8be8a3..94c1f3c 100644
          if existing is not None:
              update = StreamingUpdate.from_request(request)
              if existing.status != RequestStatus.WAITING_FOR_STREAMING_REQ:
-@@ -3183,7 +3246,17 @@ class Scheduler(SchedulerInterface):
+@@ -3183,12 +3278,78 @@ class Scheduler(SchedulerInterface):
          """Free the request's KV blocks, deferring the return to the block
          pool when an in-flight GPU step may still write them.
          """
 -        if self._request_blocks_can_be_freed(request):
 +        can_free = self._request_blocks_can_be_freed(request)
++        release_id = None
++        if self._lifecycle_pool_state:
++            self._lifecycle_release_seq += 1
++            release_id = self._lifecycle_release_seq
++        request_blocks = None
 +        if enabled():
++            request_blocks = self.kv_cache_manager.get_blocks(request.request_id)
 +            emit(
 +                "vllm_request_blocks_release",
 +                request_id=request.request_id,
++                release_id=release_id,
 +                deferred=not can_free,
-+                blocks=self._lifecycle_block_groups(
-+                    self.kv_cache_manager.get_blocks(request.request_id)
-+                ),
++                blocks=self._lifecycle_block_groups(request_blocks),
 +            )
 +        if can_free:
++            if release_id is not None:
++                assert request_blocks is not None
++                reusable_before = (
++                    self.kv_cache_manager.block_pool.get_num_free_blocks()
++                )
++                blocks = tuple(itertools.chain.from_iterable(request_blocks.blocks))
              self.kv_cache_manager.free(request)
++            if release_id is not None:
++                self._emit_lifecycle_release_applied(
++                    request.request_id,
++                    release_id,
++                    blocks,
++                    reusable_before,
++                    deferred=False,
++                )
              return
          blocks = self.kv_cache_manager.pop_blocks_for_free(request)
-@@ -3584,6 +3657,16 @@ class Scheduler(SchedulerInterface):
+         if blocks:
+             self.deferred_frees.append((self.sched_step_seq, blocks))
++            if release_id is not None:
++                self._lifecycle_deferred_releases[id(blocks)] = (
++                    request.request_id,
++                    release_id,
++                )
++
++    def _emit_lifecycle_release_applied(
++        self,
++        request_id: str,
++        release_id: int,
++        blocks: Iterable[KVCacheBlock],
++        reusable_before: int,
++        *,
++        deferred: bool,
++    ) -> None:
++        pool = self.kv_cache_manager.block_pool
++        slots = {}
++        for block in blocks:
++            if block.is_null:
++                continue
++            block_pool = block.pool() if block.pool is not None else None
++            assert block_pool is not None
++            slots[id(block)] = {
++                **block_pool.lifecycle_identity(block),
++                "ref_count": block.ref_cnt,
++                "prefix_resident": block.block_hash is not None,
++            }
++        emit(
++            "vllm_kv_release_applied",
++            request_id=request_id,
++            release_id=release_id,
++            deferred=deferred,
++            pool_id=id(pool),
++            reusable_before=reusable_before,
++            reusable_after=pool.get_num_free_blocks(),
++            blocks=list(slots.values()),
++        )
+ 
+     def _free_cow_retained_blocks(
+         self, blocks: list[KVCacheBlock], fence_seq: int
+@@ -3213,8 +3374,26 @@ class Scheduler(SchedulerInterface):
+             if fence > self.processed_step_seq:
+                 break
+             _, blocks = self.deferred_frees.popleft()
++            lifecycle_release = (
++                self._lifecycle_deferred_releases.pop(id(blocks), None)
++                if self._lifecycle_pool_state
++                else None
++            )
++            if lifecycle_release is not None:
++                reusable_before = (
++                    self.kv_cache_manager.block_pool.get_num_free_blocks()
++                )
+             # Free in reverse order so that the tail blocks are evicted first.
+             self.kv_cache_manager.block_pool.free_blocks(reversed(blocks))
++            if lifecycle_release is not None:
++                request_id, release_id = lifecycle_release
++                self._emit_lifecycle_release_applied(
++                    request_id,
++                    release_id,
++                    blocks,
++                    reusable_before,
++                    deferred=True,
++                )
+ 
+     def _drain_deferred_loads(self) -> None:
+         """Start deferred async loads whose fence step has completed."""
+@@ -3584,6 +3763,16 @@ class Scheduler(SchedulerInterface):
          assert self.connector is not None
  
          load_failed = request.request_id in self.failed_recving_kv_req_ids
@@ -366,6 +661,19 @@ index c8be8a3..94c1f3c 100644
          if load_failed:
              # Request had KV load failures; num_computed_tokens was already
              # updated in _update_requests_with_invalid_blocks
+@@ -3691,6 +3880,12 @@ class Scheduler(SchedulerInterface):
+         for req_id in kv_connector_output.finished_sending or ():
+             logger.debug("Finished sending KV transfer for request %s", req_id)
+             assert req_id in self.requests
++            if self._lifecycle_pool_state:
++                emit(
++                    "vllm_kv_connector_sender_ready",
++                    request_id=req_id,
++                    connector=type(self.connector).__name__,
++                )
+             self._free_blocks(self.requests[req_id])
+ 
+     def _update_requests_with_invalid_blocks(
 diff --git a/vllm/v1/worker/gpu/lifecycle.py b/vllm/v1/worker/gpu/lifecycle.py
 new file mode 100644
 index 0000000..e3f98e5

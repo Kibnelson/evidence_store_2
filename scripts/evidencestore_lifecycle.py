@@ -17,6 +17,10 @@ def enabled():
     return bool(TRACE_DIR)
 
 
+def pool_state_enabled():
+    return enabled() and os.environ.get("EVIDENCESTORE_LIFECYCLE_POOL_STATE") == "1"
+
+
 def emit(event, **fields):
     if not TRACE_DIR:
         return
