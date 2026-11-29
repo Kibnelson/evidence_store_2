@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "fixture_sha256": "2b28ac6f1bf36b4a2b9c069f33a0071ab53eaca3ce5a6fb9965d64aeadf1d238",
+  "source_commit": "2cbc0e88116c0a90bd5e15a00e9da870a159e67d",
+  "runner_sha256": "7db24a48011590aa7e0ef466d2e8d24796b029e76bac4598b2489f06c9b702e4",
+  "runtime": {
+    "versions": {
+      "vllm": "0.1.dev1+gb24eda712.d20261129.precompiled",
+      "lmcache": "0.1.dev1",
+      "torch": "2.14.0+cu132"
+    },
+    "nixl": {
+      "versions": {
+        "nixl": "1.5.2",
+        "nixl-cu13": "1.5.2"
+      },
+      "backend": "UCX",
+      "memory_types": [
+        "DRAM_SEG",
+        "VRAM_SEG"
+      ]
+    },
+    "torch_cuda": "13.2",
+    "sources": {
+      "vllm": {
+        "commit": "b24eda7127a9c5c317f699db3f580135eec7322b",
+        "patch_sha256": "97194bf74d4f7d8f63bcb447b6e18e7ea71ff78d2e6e78658bce27b032de64b7"
+      },
+      "lmcache": {
+        "commit": "042d47abdef0d460cf2cb0d5720e8a59280cda8a",
+        "patch_sha256": "e155d9dc96fd715228ef775554ec655afccec087061cd1bc892e86a2a97ccdf9"
+      }
+    }
+  },
+  "submission_gap_ms": 0.0,
+  "counts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "repeats": 1,
+  "routings": [
+    "fixed_d0",
+    "least_inflight"
+  ],
+  "modes": [
+    "memory",
+    "disk"
+  ],
+  "topologies": [
+    "per_engine",
+    "shared_engine"
+  ]
+}
