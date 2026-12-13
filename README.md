@@ -1,24 +1,12 @@
-# EvidenceStore 2 upstream PD
+# EvidenceStore 2 upstream PD with LMCache P2P
 
-This branch pins the two upstream source checkouts used for disaggregated prefill and decode (PD). Both pins match the official upstream commit and source tree.
+Run one vLLM prefill worker and one decode worker on two GPUs. Each worker connects through `LMCacheMPConnector` to its own LMCache server. The two servers register with one coordinator and can read matching KV from each other's CPU cache. vLLM's `NixlConnector` handles the current request's direct prefill-to-decode handoff. [Upstream PD deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst) · [Upstream P2P setup](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/p2p.rst)
 
-| Component | Checkout | Verified upstream pin |
+| Component | Checkout | Upstream commit |
 | --- | --- | --- |
 | vLLM | `third_party/checkouts/vllm` | [`b24eda7127a9c5c317f699db3f580135eec7322b`](https://github.com/vllm-project/vllm/commit/b24eda7127a9c5c317f699db3f580135eec7322b) |
-| LMCache | `third_party/checkouts/lmcache` | [`042d47abdef0d460cf2cb0d5720e8a59280cda8a`](https://github.com/LMCache/LMCache/commit/042d47abdef0d460cf2cb0d5720e8a59280cda8a) |
+| LMCache | `third_party/checkouts/lmcache` | [`bb3d7b6e935ae95811e72adf7741a97e816784b3`](https://github.com/LMCache/LMCache/commit/bb3d7b6e935ae95811e72adf7741a97e816784b3) |
 
-Initialize and verify the pinned checkouts from this branch.
+The LMCache pin includes the upstream change that allows the OpenTelemetry versions required by the pinned vLLM. The runbook verifies both Git trees before and after the test. It builds from scratch copies and uses the upstream connectors and proxy. [Source integrity rules](AGENTS.md) · [Upstream dependency change](https://github.com/LMCache/LMCache/commit/bb3d7b6e935ae95811e72adf7741a97e816784b3)
 
-```sh
-git submodule update --init --checkout
-git submodule status
-git -C third_party/checkouts/vllm status --short
-git -C third_party/checkouts/lmcache status --short
-```
-
-Each `status --short` command prints nothing when its checkout is clean. The upstream guides cover how to launch vLLM with separate prefill and decode workers and configure the LMCache connector. [vLLM PD guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/disagg_prefill.md) · [LMCache PD guide](https://github.com/LMCache/LMCache/blob/042d47abdef0d460cf2cb0d5720e8a59280cda8a/docs/source/mp/disaggregated_prefill.rst)
-
-## Runbook
-
-- [Run one MT-RAG conversation through upstream PD on Slurm](docs/upstream-pd-mtrag-runbook.md). The smoke test uses vLLM’s native NIXL handoff with one prefill GPU and one decode GPU.
-- [Source integrity rules](AGENTS.md). Keep both upstream checkouts at their verified commits and build in scratch.
+Follow the [two-GPU Slurm runbook](docs/upstream-pd-mtrag-runbook.md) to verify both a cold LMCache peer read and the five-turn NIXL PD replay.
