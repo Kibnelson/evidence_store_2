@@ -17,3 +17,8 @@ git -C third_party/checkouts/lmcache status --short
 ```
 
 Each `status --short` command prints nothing when its checkout is clean. The upstream guides cover how to launch vLLM with separate prefill and decode workers and configure the LMCache connector. [vLLM PD guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/disagg_prefill.md) · [LMCache PD guide](https://github.com/LMCache/LMCache/blob/042d47abdef0d460cf2cb0d5720e8a59280cda8a/docs/source/mp/disaggregated_prefill.rst)
+
+## Runbook
+
+- [Run one MT-RAG conversation through upstream PD on Slurm](docs/upstream-pd-mtrag-runbook.md). The smoke test uses vLLM’s native NIXL handoff with one prefill GPU and one decode GPU.
+- [Source integrity rules](AGENTS.md). Keep both upstream checkouts at their verified commits and build in scratch.
