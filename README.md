@@ -1,6 +1,8 @@
 # EvidenceStore 2 upstream PD
 
-This branch pins the two upstream source checkouts used for disaggregated prefill and decode (PD). Both pins match the official upstream commit and source tree.
+This branch is the **NIXL-only** baseline for disaggregated prefill and decode (PD). A prefill worker produces prompt KV and one decode worker pulls it through vLLM's `NixlConnector`. The run uses one GPU per worker. LMCache is pinned for source reference and stays unloaded. [Pinned vLLM NIXL deployment guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/nixl_connector_usage.md#basic-usage-on-the-same-host)
+
+Both source checkouts match their official upstream commits and trees.
 
 | Component | Checkout | Verified upstream pin |
 | --- | --- | --- |
