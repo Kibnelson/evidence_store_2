@@ -3,12 +3,12 @@ set -euo pipefail
 set +m
 umask 077
 
-if [[ $# != 2 ]]; then
-  printf 'Usage: %s MANIFEST JOB_SCRATCH\n' "$0" >&2
+if [[ $# != 3 ]]; then
+  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR\n' "$0" >&2
   exit 2
 fi
 : "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
-test "$(hostname -s)" = gpu-grad-01
+test "$(hostname -s)" = gpu-teach-01
 IFS=, read -r p_gpu d_gpu extra_gpu <<< "${CUDA_VISIBLE_DEVICES:?Missing Slurm GPU assignment}"
 if [[ -z "$p_gpu" || -z "$d_gpu" || -n "$extra_gpu" || "$p_gpu" == "$d_gpu" ]]; then
   printf 'Expected two distinct Slurm GPU devices\n' >&2
@@ -20,14 +20,15 @@ case "$mode" in mp|p2p) ;; *) exit 2 ;; esac
 manifest="$(realpath "$1")"
 manifest_sha=7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f
 printf '%s  %s\n' "$manifest_sha" "$manifest" | sha256sum -c -
-mkdir -p "$2"
+common="$(dirname "$manifest")"
+mkdir -p "$2" "$3"
 root="$(cd "$2" && pwd -P)"
+results_dir="$(cd "$3" && pwd -P)"
 exec 9>"$root/.smoke.lock"
 flock -n 9
 export PATH="$HOME/.local/bin:$PATH"
 command -v uv curl setsid nvidia-smi
 df -h "$root"
-nvidia-smi --query-gpu=uuid,name,driver_version --format=csv
 
 vllm_pin=b24eda7127a9c5c317f699db3f580135eec7322b
 lmcache_pin=bb3d7b6e935ae95811e72adf7741a97e816784b3
@@ -64,9 +65,10 @@ verify_sources() {
   verify_checkout lmcache "$lmcache_pin" 9f21e82dd5254208b32c650a481c65be3b28ea07 \
     "$lmcache_url"
 }
-report="$(mktemp -d "$root/results.$mode.XXXXXX")"
+report="$(mktemp -d "$results_dir/results.XXXXXX")"
 printf 'Results directory %s\n' "$report"
 pids=()
+ipc_dir=
 stop_processes() {
   local i pid
   for ((i=${#pids[@]}-1; i>=0; i--)); do kill -TERM -- "-${pids[i]}" 2>/dev/null || true; done
@@ -77,6 +79,7 @@ cleanup() {
   local status=$?
   trap - EXIT
   stop_processes
+  if [[ -n "$ipc_dir" ]]; then rm -rf -- "$ipc_dir"; fi
   if ! verify_sources > "$report/sources-after.txt"; then status=1; fi
   exit "$status"
 }
@@ -84,12 +87,15 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 verify_sources | tee "$report/sources-before.txt"
+git -C "$source_dir" rev-parse HEAD > "$report/source-commit.txt"
+cp -- "$manifest" "$report/manifest.json"
+nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$report/gpus.csv"
 
 unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT
 export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 TMPDIR="$root/tmp"
-export UV_CACHE_DIR="$root/uv-cache" UV_PYTHON_INSTALL_DIR="$root/uv-python"
-export UV_PYTHON_CACHE_DIR="$root/uv-python-cache"
-export HF_HOME="$root/huggingface" HF_HUB_CACHE="$root/huggingface/hub"
+export UV_CACHE_DIR="$common/uv-cache" UV_PYTHON_INSTALL_DIR="$common/uv-python"
+export UV_PYTHON_CACHE_DIR="$common/uv-python-cache"
+export HF_HOME="$common/huggingface" HF_HUB_CACHE="$common/huggingface/hub"
 export XDG_CACHE_HOME="$root/cache"
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 mkdir -p "$TMPDIR"
@@ -130,8 +136,17 @@ if [[ ! -f "$root/runtime-ready" ]]; then
     fi
     cc=gcc cxx=g++
     if command -v gcc-13 g++-13 >/dev/null; then cc=gcc-13 cxx=g++-13; fi
+    cuda_arches="$("$python" - <<'PY'
+import torch
+
+if torch.cuda.device_count() != 2:
+    raise SystemExit("Expected two visible GPUs for the LMCache build")
+capabilities = {torch.cuda.get_device_capability(index) for index in range(2)}
+print(";".join(f"{major}.{minor}" for major, minor in sorted(capabilities)))
+PY
+)"
     CUDA_HOME="$cuda_home" CUDA_INC_PATH="$cuda_home/include/cccl" PATH="$cuda_home/bin:$PATH" \
-      CC="$cc" CXX="$cxx" TORCH_CUDA_ARCH_LIST=8.6 MAX_JOBS=4 \
+      CC="$cc" CXX="$cxx" TORCH_CUDA_ARCH_LIST="$cuda_arches" MAX_JOBS=4 \
       BUILD_WITH_CUDA=1 NO_GPU_EXT=0 LMCACHE_CUDA_MAJOR=13 \
       uv --no-config pip install --python "$python" --no-build-isolation --torch-backend=cu132 \
       "$build_lmcache" 'nixl==1.5.2' 'nixl-cu13==1.5.2'
@@ -171,6 +186,11 @@ for port in range(int(sys.argv[1]), int(sys.argv[1]) + 40):
         except OSError as error:
             sys.exit(f"Port {port}: {error}. Set ES2_PD_PORT_BASE to a free range.")
 PY
+
+# Unix sockets need short node-local paths. Bulk build and runtime data stay in the job directory.
+ipc_dir="$(mktemp -d /tmp/es2pd.XXXXXX)"
+export VLLM_RPC_BASE_PATH="$ipc_dir" TMPDIR="$ipc_dir"
+gpu_memory="${ES2_PD_GPU_MEMORY_UTILIZATION:-0.90}"
 
 model=Qwen/Qwen3-4B-Instruct-2507
 revision=cdbee75f17c01a7cc42f958dc650907174af0554
@@ -217,7 +237,8 @@ launch_engine() {
     VLLM_NIXL_SIDE_CHANNEL_PORT="$side_port" \
     "$venv/bin/vllm" serve "$model" --host 127.0.0.1 --port "$port" \
     --revision "$revision" --tokenizer-revision "$revision" \
-    --tensor-parallel-size 1 --max-model-len 2048 --gpu-memory-utilization 0.65 \
+    --tensor-parallel-size 1 --max-model-len 2048 --max-num-seqs 1 \
+    --max-num-batched-tokens 2048 --gpu-memory-utilization "$gpu_memory" \
     --enforce-eager --enable-prefix-caching --kv-transfer-config "$connector"
 }
 

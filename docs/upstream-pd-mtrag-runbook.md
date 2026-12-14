@@ -4,6 +4,26 @@ Run one prefill and one decode worker on two GPUs, each with its own LMCache ser
 
 All three smoke tests replay the same five frozen Chat turns from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
+## Workspace layout
+
+The runbook creates `/home/slurm/llminference/$(id -un)/es2-upstream-pd` with this layout.
+
+```text
+es2-upstream-pd/
+  common/          frozen manifest, model files, uv downloads and Python installs
+  nixl/
+    jobs/<job>/    NIXL-only source checkout, build files and environment
+    results/<job>/ logs, metrics, prompt responses and source receipts
+  mp/
+    jobs/<job>/    shared LMCache MP runtime
+    results/<job>/ shared LMCache MP results
+  p2p/
+    jobs/<job>/    LMCache peer-to-peer runtime
+    results/<job>/ LMCache peer-to-peer results
+```
+
+The common directory is reused across deployments. Each launcher uses a short private directory in `/tmp` for process sockets and transient files and removes it when the run exits.
+
 ## 1. Start tmux and allocate two GPUs
 
 On `teach-node-09`, start or attach to a tmux session.
@@ -12,41 +32,54 @@ On `teach-node-09`, start or attach to a tmux session.
 tmux new-session -A -s es2-upstream-pd-p2p /bin/bash -il
 ```
 
-Inside tmux, load Slurm and request one GPU for P and one for D.
+Inside tmux, load Slurm and check the node. The example requests one GPU for P, one for D, and 48 GiB of host memory. Check `RealMemory` and the available resources in the node report.
 
 ```bash
 module unload slurm 2>/dev/null || true
 module load slurm &&
   command -v srun &&
-  srun -p all -A oana2026 -q research12h -N 1 -w gpu-grad-01 \
-    --gpus=2 -c 16 --mem=96G -t 04:00:00 --pty /bin/bash -l
+  scontrol -o show node gpu-teach-01 &&
+  srun -p all -A oana2026 -q research12h -N 1 -w gpu-teach-01 \
+    --gpus=2 -c 16 --mem=48G -t 04:00:00 --pty /bin/bash -l
 ```
 
-At the `gpu-grad-01` prompt, confirm the allocation and check node-local disk space.
+At the `gpu-teach-01` prompt, confirm the allocation and inspect the workspace filesystem. The archived cluster inventory lists 12 GB RTX A2000 cards. Use the live GPU query to confirm what the allocation sees.
 
 ```bash
 printf 'Host %s | job %s | GPUs %s\n' \
   "$(hostname -s)" "${SLURM_JOB_ID:-unset}" "${CUDA_VISIBLE_DEVICES:-unset}"
-nvidia-smi --query-gpu=uuid,name,driver_version,memory.total --format=csv
-df -h /tmp
+nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv
+findmnt -T /home/slurm/llminference -no TARGET,FSTYPE,OPTIONS
+df -h /home/slurm/llminference
 ```
 
 Detach with `Ctrl+b`, then `d`. Reattach from `teach-node-09` with `tmux attach-session -t es2-upstream-pd-p2p`.
 
 ## 2. Clone this branch inside the allocation
 
-Run this after the branch has been published. The public GitHub clone uses HTTPS. Run one deployment at a time. Each deployment has its own job directory and runtime under `/tmp`. For a local Git bundle, see [Bundle staging](#bundle-staging).
+Run this after the branch has been published. The public GitHub clone uses HTTPS. Run one deployment at a time. This step creates the common directory and this deployment’s job and results directories under `/home/slurm/llminference`. For a local Git bundle, see [Bundle staging](#bundle-staging).
 
 ```bash
 (
   set -euo pipefail
   umask 077
   : "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
-  test "$(hostname -s)" = gpu-grad-01
+  test "$(hostname -s)" = gpu-teach-01
   branch=evidence_store_2_upstream_pd_p2p
-  root="/tmp/$(id -un)/es2-upstream-pd-p2p-$SLURM_JOB_ID"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  deployment="$workspace/p2p"
+  root="$deployment/jobs/$SLURM_JOB_ID"
   source_dir="$root/source"
-  mkdir -p "$root"
+  mkdir -p "$workspace/common" "$root" "$deployment/results/$SLURM_JOB_ID"
+  if ! [[ -w "$workspace/common" && -w "$root" && -w "$deployment/results/$SLURM_JOB_ID" ]]; then
+    printf "The workspace directories must be writable.\n" >&2
+    exit 1
+  fi
+  options="$(findmnt -T "$root" -no OPTIONS)"
+  case ",$options," in
+    *,noexec,*) printf "The job filesystem must allow execution.\n" >&2; exit 1 ;;
+  esac
+  df -h "$workspace"
 
   clone_options=(--single-branch --no-tags --branch "$branch")
   if [[ -n "${ES2_PD_SOURCE_BUNDLE:-}" ]]; then
@@ -69,19 +102,21 @@ Run this after the branch has been published. The public GitHub clone uses HTTPS
     exit 1
   fi
   git -C "$source_dir" log -1 --oneline
-  git -C "$source_dir" rev-parse HEAD > "$root/source-commit.txt"
 )
 ```
 
 ## 3. Verify the upstream checkouts and stage the prompts
 
-The two submodules come from their official repositories and are pinned by the branch. The run checks the exact commits and tree IDs again before building. The manifest is fetched from its archived GitHub commit and checked against its SHA-256. [Source integrity rules](../AGENTS.md)
+The two submodules come from their official repositories and are pinned by the branch. The run checks the exact commits and tree IDs again before building. The first run fetches the manifest from its archived GitHub commit. Each deployment checks the SHA-256 of the copy in `common` before using it. [Source integrity rules](../AGENTS.md)
 
 ```bash
 (
   set -euo pipefail
   umask 077
-  root="/tmp/$(id -un)/es2-upstream-pd-p2p-${SLURM_JOB_ID:?Run inside the allocation}"
+  : "${SLURM_JOB_ID:?Run inside the allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  deployment="$workspace/p2p"
+  root="$deployment/jobs/$SLURM_JOB_ID"
   cd "$root/source"
   for component in vllm lmcache; do
     checkout="third_party/checkouts/$component"
@@ -97,10 +132,10 @@ The two submodules come from their official repositories and are pinned by the b
   done
   git submodule status
 
-  manifest="$root/manifest.json"
+  manifest="$workspace/common/manifest.json"
   sha=7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f
   if [[ ! -e "$manifest" ]]; then
-    stage="$(mktemp "$root/manifest.XXXXXX")"
+    stage="$(mktemp "$workspace/common/manifest.XXXXXX")"
     trap 'rm -f -- "$stage"' EXIT
     if [[ -n "${ES2_PD_MANIFEST:-}" ]]; then
       cp -- "$ES2_PD_MANIFEST" "$stage"
@@ -119,14 +154,18 @@ The two submodules come from their official repositories and are pinned by the b
 
 ## 4. Build and run the smoke test
 
-Run from the same GPU shell. The first run needs `uv`, access to the pinned CUDA 13.2 wheels and model, a C/C++ compiler for the LMCache build, and sufficient node-local space for downloads, the runtime, and the model. The launcher builds in scratch. A retry on the same allocation reuses a completed runtime and starts fresh processes. Set `ES2_PD_PORT_BASE` to a free loopback range if the default is busy. [Launcher](../scripts/upstream_pd_smoke.sh) · [Pinned CUDA install guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/getting_started/installation/gpu.cuda.inc.md#install-specific-revisions)
+Run from the same GPU shell. The first run needs `uv`, access to the pinned CUDA 13.2 wheels and model, a C/C++ compiler for the LMCache build, and enough workspace space for downloads, the runtime, and the model. The launcher builds in the job directory and shares downloads through `common`. It defaults to 90% GPU memory utilization and one active sequence to fit the two-GPU smoke on the smaller cards. Set `ES2_PD_GPU_MEMORY_UTILIZATION` before launching if the allocation needs a different budget. A retry on the same allocation reuses a completed runtime and starts fresh processes. Set `ES2_PD_PORT_BASE` to a free loopback range if the default is busy. [Launcher](../scripts/upstream_pd_smoke.sh) · [Pinned CUDA install guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/getting_started/installation/gpu.cuda.inc.md#install-specific-revisions)
 
 ```bash
 (
   set -euo pipefail
-  root="/tmp/$(id -un)/es2-upstream-pd-p2p-${SLURM_JOB_ID:?Run inside the allocation}"
+  : "${SLURM_JOB_ID:?Run inside the allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  deployment="$workspace/p2p"
+  root="$deployment/jobs/$SLURM_JOB_ID"
   cd "$root/source"
-  bash scripts/upstream_pd_smoke.sh "$root/manifest.json" "$root"
+  bash scripts/upstream_pd_smoke.sh "$workspace/common/manifest.json" "$root" \
+    "$deployment/results/$SLURM_JOB_ID"
 )
 ```
 
@@ -137,6 +176,7 @@ Paste the results directory printed by the launcher. Keep the `results` variable
 ```bash
 read -r -p 'Results directory: ' results
 cat "$results/cache-probe/summary.json" "$results/pd/summary.json"
+cat "$results/source-commit.txt" "$results/gpus.csv"
 cat "$results/sources-before.txt" "$results/sources-after.txt"
 ```
 
@@ -146,51 +186,28 @@ cat "$results/sources-before.txt" "$results/sources-after.txt"
 
 If a check fails, inspect the logs and metrics in the same results directory. A retry runs Step 4 again in the current allocation.
 
-## 6. Archive the results and release the allocation
+## 6. Keep the results and release the allocation
 
-Save the selected attempt and its frozen input under your shared home directory before clearing node-local scratch. The archive includes the project commit, responses, native metrics, process logs, and source verification receipts.
+The results are already saved in this deployment’s `results/<job>/` directory. Each attempt includes its manifest, exact project commit, GPU information, source receipts, logs, and metrics. Once you have checked the evidence, you can reclaim this job’s build and environment directory. The command prompts before removing it. Run `exit` from the GPU shell when you are done.
 
 ```bash
 (
   set -euo pipefail
-  umask 077
-  root="/tmp/$(id -un)/es2-upstream-pd-p2p-${SLURM_JOB_ID:?Run inside the allocation}"
+  : "${SLURM_JOB_ID:?Run inside the allocation}"
+  test "$(hostname -s)" = gpu-teach-01
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  deployment="$workspace/p2p"
+  root="$deployment/jobs/$SLURM_JOB_ID"
   results="$(realpath -e "${results:?Set results in Step 5}")"
-  test "$(dirname "$results")" = "$root"
-  case "$(basename "$results")" in results.*) ;; *) exit 1 ;; esac
-  archive_dir="$HOME/es2-upstream-pd-results/es2-upstream-pd-p2p-$SLURM_JOB_ID"
-  mkdir -p "$archive_dir"
-  archive="$archive_dir/$(basename "$results").tar.gz"
-  stage="$(mktemp "$archive_dir/archive.XXXXXX")"
-  trap 'rm -f -- "$stage"' EXIT
-  exec 9>"$root/.smoke.lock"
-  flock -n 9
-  tar -czf "$stage" -C "$root" source-commit.txt manifest.json "$(basename "$results")"
-  tar -tzf "$stage" >/dev/null
-  mv -- "$stage" "$archive"
-  sha256sum "$archive" > "$archive.sha256"
-  sha256sum -c "$archive.sha256"
-  printf 'Verified archive %s\n' "$archive"
+  test "$(dirname "$results")" = "$(realpath -e "$deployment/results/$SLURM_JOB_ID")"
+  test -s "$results/sources-after.txt"
+  printf 'Keeping results at %s\n' "$results"
   du -xhd1 "$root"
-)
-```
-
-After the archive verifies, you can reclaim this job's scratch. The command prompts before removing the job directory. Run `exit` from the GPU shell when you are done with the allocation.
-
-```bash
-(
-  set -euo pipefail
-  test "$(hostname -s)" = gpu-grad-01
-  root="/tmp/$(id -un)/es2-upstream-pd-p2p-${SLURM_JOB_ID:?Run inside the allocation}"
-  results="$(realpath -e "${results:?Set results in Step 5}")"
-  test "$(dirname "$results")" = "$root"
-  archive="$HOME/es2-upstream-pd-results/es2-upstream-pd-p2p-$SLURM_JOB_ID/$(basename "$results").tar.gz"
-  sha256sum -c "$archive.sha256"
-  cd /tmp
+  cd "$workspace"
   exec 9>"$root/.smoke.lock"
   flock -n 9
   rm -rI -- "$root"
-  df -h /tmp
+  df -h "$workspace"
 )
 ```
 
