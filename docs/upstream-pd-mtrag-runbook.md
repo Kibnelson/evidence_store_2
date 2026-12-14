@@ -247,7 +247,7 @@ The results are already saved in this deployment’s `results/<job>/` directory.
 
 ## Bundle staging
 
-If you are testing a local branch or GitHub cloning is unavailable on the compute node, prepare this bundle from the branch's worktree on your workstation. It uses the same checksum-verified prompt manifest and the login node's shared home directory.
+If the branch is unpublished or GitHub cloning is unavailable on the staging node, prepare this bundle on your workstation. The upload goes through the login node into `$HOME/es2-upstream-pd-inputs`, which serves as a transfer inbox. Steps 2 and 3 put the checkout and manifest in `/home/slurm/llminference` from inside the staging shell.
 
 ```bash
 (
@@ -263,13 +263,23 @@ If you are testing a local branch or GitHub cloning is unavailable on the comput
     shasum -a 256 source.bundle manifest.json > SHA256SUMS
   )
   login="${ES2_SLURM_LOGIN:-nbore@teach-node-09.cs.mcgill.ca}"
-  ssh "$login" 'umask 077; mkdir -p "$HOME/es2-upstream-pd-inputs"'
-  scp "$stage/source.bundle" "$stage/manifest.json" "$stage/SHA256SUMS" \
-    "$login:es2-upstream-pd-inputs/"
+  tar -czf - -C "$stage" source.bundle manifest.json SHA256SUMS |
+    ssh "$login" '
+      set -eu
+      umask 077
+      inbox="$HOME/es2-upstream-pd-inputs"
+      mkdir -p "$inbox"
+      upload="$(mktemp -d "$inbox/.incoming.XXXXXX")"
+      trap "rm -rf -- \"\$upload\"" EXIT
+      tar -xzf - -C "$upload"
+      (cd "$upload" && sha256sum -c SHA256SUMS)
+      mv -- "$upload/source.bundle" "$upload/manifest.json" "$upload/SHA256SUMS" "$inbox/"
+      printf "Verified bundle inbox %s\n" "$inbox"
+    '
 )
 ```
 
-On the staging node, verify the files, export both paths, and return to Step 2. The GPU job uses the staged checkout and does not need these exports.
+After the upload prints `Verified bundle inbox`, verify the files from the staging shell, export both paths, and return to Step 2. The GPU job uses the staged checkout and does not need these exports.
 
 ```bash
 (
