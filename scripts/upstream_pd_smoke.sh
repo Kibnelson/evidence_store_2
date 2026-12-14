@@ -40,41 +40,11 @@ export PATH="$HOME/.local/bin:$PATH"
 command -v uv curl setsid nvidia-smi
 df -h "$root"
 
-vllm_pin=b24eda7127a9c5c317f699db3f580135eec7322b
-lmcache_pin=bb3d7b6e935ae95811e72adf7741a97e816784b3
-vllm_url=https://github.com/vllm-project/vllm.git
-lmcache_url=https://github.com/LMCache/LMCache.git
-git -C "$source_dir" diff --exit-code HEAD -- .gitmodules third_party/checkouts
-test "$(git -C "$source_dir" config --file .gitmodules --get submodule.vllm.url)" = "$vllm_url"
-test "$(git -C "$source_dir" config --file .gitmodules --get submodule.lmcache.url)" = "$lmcache_url"
-for component in vllm lmcache; do
-  rel="third_party/checkouts/$component"
-  if [[ ! -e "$source_dir/$rel/.git" ]]; then
-    git -C "$source_dir" submodule update --init --checkout -- "$rel"
-  fi
-done
-verify_checkout() {
-  local rel="third_party/checkouts/$1" pin="$2" tree="$3" url="$4" checkout
-  checkout="$source_dir/$rel"
-  if [[ "$(git -C "$source_dir" ls-files --stage -- "$rel")" != "160000 $pin 0"$'\t'"$rel" ||
-        "$(git -C "$source_dir" rev-parse "HEAD:$rel")" != "$pin" ||
-        "$(git -C "$source_dir" config --file .gitmodules --get "submodule.$1.url")" != "$url" ||
-        "$(git -C "$checkout" rev-parse --show-toplevel)" != "$checkout" ||
-        "$(git -C "$checkout" rev-parse HEAD)" != "$pin" ||
-        "$(git -C "$checkout" rev-parse 'HEAD^{tree}')" != "$tree" ||
-        -n "$(git -C "$checkout" status --porcelain=v1 --untracked-files=all --ignored=matching)" ]] ||
-     git -C "$checkout" symbolic-ref -q HEAD >/dev/null; then
-    printf 'Source verification failed in %s\n' "$checkout" >&2
-    return 1
-  fi
-  printf '%s %s %s clean detached\n' "$rel" "$pin" "$tree"
-}
+source_helper="$source_dir/scripts/upstream_pd_sources.sh"
 verify_sources() {
-  verify_checkout vllm "$vllm_pin" 02eb2d498f23077281956678e4123b5283ac751a \
-    "$vllm_url" &&
-  verify_checkout lmcache "$lmcache_pin" 9f21e82dd5254208b32c650a481c65be3b28ea07 \
-    "$lmcache_url"
+  bash "$source_helper" verify
 }
+
 report="$(mktemp -d "$results_dir/results.XXXXXX")"
 printf 'Results directory %s\n' "$report"
 pids=()
@@ -113,22 +83,13 @@ venv="$root/venv"
 python="$venv/bin/python"
 build_vllm="$root/build-vllm"
 build_lmcache="$root/build-lmcache"
-for component in vllm lmcache; do
-  build="$root/build-$component"
-  if [[ ! -d "$build/.git" ]]; then
-    git clone --no-local "$source_dir/third_party/checkouts/$component" "$build"
-  fi
-  if git -C "$build" symbolic-ref -q HEAD >/dev/null; then
-    git -C "$build" checkout --detach
-  fi
-done
+bash "$source_helper" materialize vllm "$build_vllm"
+bash "$source_helper" materialize lmcache "$build_lmcache"
+vllm_pin="$(git -C "$build_vllm" rev-parse HEAD)"
 verify_builds() {
-  test "$(git -C "$build_vllm" rev-parse HEAD)" = "$vllm_pin" &&
-    test "$(git -C "$build_lmcache" rev-parse HEAD)" = "$lmcache_pin" &&
-    git -C "$build_vllm" diff --exit-code HEAD -- &&
-    git -C "$build_lmcache" diff --exit-code HEAD --
+  bash "$source_helper" check-build vllm "$build_vllm" &&
+    bash "$source_helper" check-build lmcache "$build_lmcache"
 }
-verify_builds
 if [[ ! -f "$root/runtime-ready" ]]; then
   (
     uv --no-config venv --python 3.12.14 "$venv"
@@ -277,7 +238,7 @@ for phase in cache-probe pd; do
       --seed-metrics-port "$((p_cache_port + 1))" --reuse-metrics-port "$((d_cache_port + 1))" \
       "${peer_probe[@]}"
   else
-    proxy="$source_dir/third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
+    proxy="$build_vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
     launch_process proxy "$python" -B "$proxy" --host 127.0.0.1 --port "$proxy_port" \
       --prefiller-hosts 127.0.0.1 --prefiller-ports "$p_port" \
       --decoder-hosts 127.0.0.1 --decoder-ports "$d_port"

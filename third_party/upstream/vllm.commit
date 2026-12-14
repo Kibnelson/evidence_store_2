@@ -1,0 +1,28 @@
+tree 02eb2d498f23077281956678e4123b5283ac751a
+parent e52665b860a4683f92009c33c19dd25e7283113f
+author Hongkuan Zhou <tedzhouhk@gmail.com> 1795037171 -0800
+committer GitHub <noreply@github.com> 1795037171 -0500
+gpgsig -----BEGIN PGP SIGNATURE-----
+ 
+ wsFcBAABCAAQBQJq/hfzCRC1aQ7uu5UhlAAAehMQAD+cS/S4RXzxRX5CrW0FG/8m
+ iKyLyg/KJh1rpmBHlo1fgMdiaYlCDSoI8HO12Wh/I2ghHy/1AYrsH0XX2vEHmKvM
+ IYigi+2Goz34LNE1EvOAVs3gdrKo8ga1iTmli7v8jblG5k4LxSAiOaS3R0Zrbgxf
+ 8By+Z61dJVeo27e1eiWpAgrdN2AtE4WDRbcSFAn97tdw85KPLxhWCvfyu+h2c9nb
+ OdndfwqN7gmEVx3iqXebjN3wraOwWvkS/if4M8TaEsnTEBLAq1DpD7r736FWS/Ap
+ 4xlqI0yBqpmynNXvpnyL6cRRlV3ivhUz3e0TA14/4xlx74fBKu/tSQl3HGxPMWNp
+ RXVF+W0FkpOyGIxaU7ifmYzYgK+2J3Axs5WIPSm2D/xiOS0y3+20cO2bl1SjrOJY
+ K6Jx0swP0+nxg3lACoNmNjHXlH72gau7M6dFth+BJnAixf9zPIy/gh32maRKSyZq
+ xo34nnCiXvWX4U/Ms/DwImMF/PStO+lmVuLmeh6m4bD90GaE1nQW7Xtloj8LCW8e
+ QpF4+37anX8Ch11OC+5MXnkfcEDAN82wgJBizwC439yj2XCSMg7XqWyEsO8XaIiW
+ u92HNY+Xe7r08InAQ9/bz5oPmBPe+2elF+SmSYs08HcdRSj6pRpe7eSgOEHfhRuY
+ sOnkOea8S8/SXSqOk8VP
+ =Zpx/
+ -----END PGP SIGNATURE-----
+ 
+
+[Feature] Add optional GPU timing to iteration metrics (#61690)
+
+Signed-off-by: hongkuanz <hongkuanz@nvidia.com>
+Co-authored-by: Claude Fable 5.2 <noreply@anthropic.com>
+Co-authored-by: Benjamin Chislett <bchislett@nvidia.com>
+Co-authored-by: vllm-agent <claw@inferact.ai>
