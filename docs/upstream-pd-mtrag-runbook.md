@@ -68,12 +68,18 @@ Run the following block inside the GPU allocation. It requires `uv` and network 
   root="/tmp/$(id -un)/es2-upstream-pd-$SLURM_JOB_ID"
   inputs="$HOME/es2-upstream-pd-inputs"
   source_dir="$root/source"
+  branch=evidence_store_2_upstream_pd
   mkdir -p "$root" "$root/tmp"
   df -h "$root"
   (cd "$inputs" && sha256sum -c SHA256SUMS)
   if [[ ! -d "$source_dir/.git" ]]; then
-    git clone --single-branch --no-tags --branch evidence_store_2_upstream_pd \
+    git clone --single-branch --no-tags --branch "$branch" \
       "$inputs/upstream-pd.bundle" "$source_dir"
+  fi
+  read -r expected _ < <(git bundle list-heads "$inputs/upstream-pd.bundle" "refs/heads/$branch")
+  if [[ "$(git -C "$source_dir" rev-parse HEAD)" != "$expected" ]]; then
+    printf 'Local checkout differs from the staged bundle. Use a fresh job scratch directory.\n' >&2
+    exit 1
   fi
   vllm_pin=b24eda7127a9c5c317f699db3f580135eec7322b
   lmcache_pin=042d47abdef0d460cf2cb0d5720e8a59280cda8a

@@ -20,7 +20,16 @@ git -C third_party/checkouts/lmcache status --short
 
 Each `status --short` command prints nothing when its checkout is clean. The upstream guides cover how to launch vLLM with separate prefill and decode workers and configure the LMCache connector. [vLLM PD guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/disagg_prefill.md) · [LMCache PD guide](https://github.com/LMCache/LMCache/blob/042d47abdef0d460cf2cb0d5720e8a59280cda8a/docs/source/mp/disaggregated_prefill.rst)
 
-## Runbook
+## Repository additions
 
-- [Run one MT-RAG conversation through upstream PD on Slurm](docs/upstream-pd-mtrag-runbook.md). The smoke test uses vLLM’s native NIXL handoff with one prefill GPU and one decode GPU.
-- [Source integrity rules](AGENTS.md). Keep both upstream checkouts at their verified commits and build in scratch.
+- The Slurm runbook stages the branch and the checksum-verified MT-RAG manifest, builds a job-local Python 3.12 and CUDA 13.2 environment from a scratch clone of vLLM, and checks the installed dependencies.
+- It launches two vLLM processes and the upstream vLLM proxy on loopback. It configures NIXL 1.5.2 over UCX and sets the handoff to fail if the decoder cannot load the KV.
+- The vLLM and LMCache source trees match the commits above byte-for-byte. The runbook checks their Git tree IDs and clean status before and after execution. [Source integrity rules](AGENTS.md)
+
+## Slurm smoke test
+
+Follow the [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) from the workstation staging step through the two-GPU allocation. It replays five frozen prompts from one Chat conversation through the native PD proxy.
+
+In the printed results directory, `summary.json` should report five matching prompt token sequences, generated tokens for every turn, and positive decoder NIXL bytes and transfers with zero failures on the cold first turn. `sources-before.txt` and `sources-after.txt` record both clean upstream checkouts.
+
+Bundle checkout, source integrity, command syntax, and smoke-test logic have been checked locally. Live Slurm GPU validation is pending.
