@@ -13,7 +13,7 @@ read_source() {
   esac
   source_path="third_party/checkouts/$component"
   commit_file="$provenance/$component.commit"
-  read -r pin tree < <(awk -F '\t' -v name="$component" '$1 == name { print $3, $4 }' \
+  read -r pin tree < <(awk -F '\t' -v name="$component" '$1 == name { print $2, $3 }' \
     "$provenance/sources.tsv")
   [[ "$pin" =~ ^[0-9a-f]{40}$ && "$tree" =~ ^[0-9a-f]{40}$ ]]
 }
