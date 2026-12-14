@@ -28,9 +28,9 @@ Each `status --short` command prints nothing when its checkout is clean. The ups
 
 ## Slurm smoke test
 
-Run on `gpu-teach-01`. The workspace is `/home/slurm/llminference/$(id -un)/es2-upstream-pd`. The launcher reuses model and package downloads from `common/`, builds under `nixl/jobs/<job>/`, and writes evidence under `nixl/results/<job>/`.
+Stage on `gpu-teach-01` and run the smoke test on `gpu-grad-01`. The workspace is `/home/slurm/llminference/$(id -un)/es2-upstream-pd`. The checkout is prepared under `nixl/sources/<commit>/`. The launcher reuses model and package downloads from `common/`, builds under `nixl/jobs/<job>/`, and writes evidence under `nixl/results/<job>/`.
 
-Start on the Slurm login node and follow the [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) from tmux and allocation through clone, source verification, and replay. The launcher replays five frozen prompts from one Chat conversation through the native PD proxy. [Launcher](scripts/upstream_pd_smoke.sh)
+Follow the [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) through shared staging, a compatible GPU allocation, and replay. The launcher replays five frozen prompts from one Chat conversation through the native PD proxy. [Launcher](scripts/upstream_pd_smoke.sh)
 
 In the printed results directory, `summary.json` should report five matching prompt token sequences, generated tokens for every turn, and positive decoder NIXL bytes and transfers with zero failures on the cold first turn. `sources-before.txt` and `sources-after.txt` record both clean upstream checkouts.
 

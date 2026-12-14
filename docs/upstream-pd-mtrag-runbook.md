@@ -12,19 +12,24 @@ The runbook creates `/home/slurm/llminference/$(id -un)/es2-upstream-pd` with th
 es2-upstream-pd/
   common/          frozen manifest, model files, uv downloads and Python installs
   nixl/
-    jobs/<job>/    NIXL-only source checkout, build files and environment
+    sources/<commit>/ staged project and pinned upstream checkouts
+    jobs/<job>/    NIXL-only build files and environment
     results/<job>/ logs, metrics, prompt responses and source receipts
   mp/
+    sources/<commit>/ staged project and pinned upstream checkouts
     jobs/<job>/    shared LMCache MP runtime
     results/<job>/ shared LMCache MP results
   p2p/
+    sources/<commit>/ staged project and pinned upstream checkouts
     jobs/<job>/    LMCache peer-to-peer runtime
     results/<job>/ LMCache peer-to-peer results
 ```
 
-The common directory is reused across deployments. Each launcher uses a short private directory in `/tmp` for process sockets and transient files and removes it when the run exits.
+The common directory is reused across deployments. The staged checkout is tied to the Git commit and can be reused by a different Slurm job that sees the same mount. Each launcher uses a short private directory in `/tmp` for process sockets and transient files and removes it when the run exits.
 
-## 1. Start tmux and allocate two GPUs
+## 1. Start tmux and allocate two GPUs for the smoke test
+
+If you are staging from an existing `gpu-teach-01` shell, do Steps 2 and 3 now. Those steps require the shared mount and Git access. Return to this step on `teach-node-09` when you are ready for a GPU run on `gpu-grad-01`.
 
 On `teach-node-09`, start or attach to a tmux session.
 
@@ -38,12 +43,12 @@ Inside tmux, load Slurm and check the node. The example requests one GPU for P, 
 module unload slurm 2>/dev/null || true
 module load slurm &&
   command -v srun &&
-  scontrol -o show node gpu-teach-01 &&
-  srun -p all -A oana2026 -q research12h -N 1 -w gpu-teach-01 \
+  scontrol -o show node gpu-grad-01 &&
+  srun -p all -A oana2026 -q research12h -N 1 -w gpu-grad-01 \
     --gpus=2 -c 16 --mem=48G -t 04:00:00 --pty /bin/bash -l
 ```
 
-At the `gpu-teach-01` prompt, confirm the allocation and inspect the workspace filesystem. The archived cluster inventory lists 12 GB RTX A2000 cards. Use the live GPU query to confirm what the allocation sees.
+At the `gpu-grad-01` prompt, confirm the allocation, driver, and visibility of the shared workspace. Check that `findmnt` reports the same `/home/slurm/llminference` mount you used to stage the source.
 
 ```bash
 printf 'Host %s | job %s | GPUs %s\n' \
@@ -53,34 +58,24 @@ findmnt -T /home/slurm/llminference -no TARGET,FSTYPE,OPTIONS
 df -h /home/slurm/llminference
 ```
 
-**Driver preflight.** The pinned runtime uses CUDA 13.2. CUDA 13.x requires NVIDIA driver branch 580 or newer, and CUDA 13.2 ships with an R595 driver. The observed driver `555.42.06` on `gpu-teach-01` is below the CUDA 13.x minimum. The launcher checks the driver before building. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html) · [CUDA 13.2 release notes](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-toolkit-release-notes/index.html)
+**Driver preflight.** The pinned runtime uses CUDA 13.2. CUDA 13.x requires NVIDIA driver branch 580 or newer, and CUDA 13.2 ships with an R595 driver. The prior CUDA 13.2 runs on `gpu-grad-01` used driver `595.71.05`. Use `gpu-teach-01` for file staging with its current `555.42.06` driver. The GPU launcher checks the driver before building. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html) · [CUDA 13.2 release notes](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-toolkit-release-notes/index.html)
 
 Detach with `Ctrl+b`, then `d`. Reattach from `teach-node-09` with `tmux attach-session -t es2-upstream-pd`.
 
-## 2. Clone this branch inside the allocation
+## 2. Stage the branch on the shared filesystem
 
-Run this after the branch has been published. The public GitHub clone uses HTTPS. Run one deployment at a time. This step creates the common directory and this deployment’s job and results directories under `/home/slurm/llminference`. For a local Git bundle, see [Bundle staging](#bundle-staging).
+Run this on a node that can see `/home/slurm/llminference`. The step creates a checkout named for the selected Git commit so a later GPU allocation can use it. For an unpublished branch, load the [Git bundle](#bundle-staging) first. Published branches can be cloned over HTTPS.
 
 ```bash
 (
   set -euo pipefail
   umask 077
-  : "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
-  test "$(hostname -s)" = gpu-teach-01
   branch=evidence_store_2_upstream_pd
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   deployment="$workspace/nixl"
-  root="$deployment/jobs/$SLURM_JOB_ID"
-  source_dir="$root/source"
-  mkdir -p "$workspace/common" "$root" "$deployment/results/$SLURM_JOB_ID"
-  if ! [[ -w "$workspace/common" && -w "$root" && -w "$deployment/results/$SLURM_JOB_ID" ]]; then
-    printf "The workspace directories must be writable.\n" >&2
-    exit 1
-  fi
-  options="$(findmnt -T "$root" -no OPTIONS)"
-  case ",$options," in
-    *,noexec,*) printf "The job filesystem must allow execution.\n" >&2; exit 1 ;;
-  esac
+  mkdir -p "$workspace/common" "$deployment/sources"
+  exec 8>"$deployment/.stage.lock"
+  flock -n 8
   df -h "$workspace"
 
   clone_options=(--single-branch --no-tags --branch "$branch")
@@ -103,33 +98,43 @@ Run this after the branch has been published. The public GitHub clone uses HTTPS
     fi
   fi
   read -r expected _ <<< "$refs"
-  test -n "$expected"
+  [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+  source_dir="$deployment/sources/$expected"
 
   if [[ ! -d "$source_dir/.git" ]]; then
-    git clone "${clone_options[@]}" \
-      "$remote" "$source_dir"
+    git clone "${clone_options[@]}" "$remote" "$source_dir"
   fi
   if [[ "$(git -C "$source_dir" rev-parse HEAD)" != "$expected" ]]; then
-    printf 'The job checkout differs from the selected branch tip. Start with fresh job scratch.\n' >&2
+    printf 'The checkout %s differs from the selected branch tip.\n' "$source_dir" >&2
     exit 1
   fi
+  stage="$(mktemp "$deployment/source.commit.XXXXXX")"
+  trap 'rm -f -- "$stage"' EXIT
+  printf '%s\n' "$expected" > "$stage"
+  mv -- "$stage" "$deployment/source.commit"
   git -C "$source_dir" log -1 --oneline
+  printf 'Selected checkout %s\n' "$source_dir"
 )
 ```
 
 ## 3. Verify the upstream checkouts and stage the prompts
 
-The two submodules come from their official repositories and are pinned by the branch. The run checks the exact commits and tree IDs again before building. The first run fetches the manifest from its archived GitHub commit. Each deployment checks the SHA-256 of the copy in `common` before using it. [Source integrity rules](../AGENTS.md)
+The two submodules come from their official repositories and are pinned by the branch. The run checks the exact commits and tree IDs again before building. The first run fetches the manifest from its archived GitHub commit. Each deployment checks the SHA-256 of the copy in `common` before marking its checkout ready. You can then exit the staging allocation. The checkout and manifest remain on the shared mount. [Source integrity rules](../AGENTS.md)
 
 ```bash
 (
   set -euo pipefail
   umask 077
-  : "${SLURM_JOB_ID:?Run inside the allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   deployment="$workspace/nixl"
-  root="$deployment/jobs/$SLURM_JOB_ID"
-  cd "$root/source"
+  exec 8>"$deployment/.stage.lock"
+  flock -n 8
+  read -r commit < "$deployment/source.commit"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+  source_dir="$deployment/sources/$commit"
+  cd "$source_dir"
+  test "$(git rev-parse HEAD)" = "$commit"
+  git diff --exit-code HEAD -- .gitmodules
   for component in vllm lmcache; do
     checkout="third_party/checkouts/$component"
     if [[ ! -e "$checkout/.git" ]]; then
@@ -160,13 +165,17 @@ The two submodules come from their official repositories and are pinned by the b
     mv -- "$stage" "$manifest"
   fi
   printf '%s  %s\n' "$sha" "$manifest" | sha256sum -c -
-  df -h "$root"
+  stage="$(mktemp "$deployment/ready.commit.XXXXXX")"
+  trap 'rm -f -- "$stage"' EXIT
+  printf '%s\n' "$commit" > "$stage"
+  mv -- "$stage" "$deployment/ready.commit"
+  printf 'Ready for handoff: %s\n' "$source_dir"
 )
 ```
 
 ## 4. Build and run the smoke test
 
-Run from the same GPU shell. The first run needs `uv`, access to the pinned CUDA 13.2 wheels and model, and enough workspace space for downloads, the runtime, and the model. The launcher builds in the job directory and shares downloads through `common`. It defaults to 90% GPU memory utilization and one active sequence to fit the two-GPU smoke on the smaller cards. Set `ES2_PD_GPU_MEMORY_UTILIZATION` before launching if the allocation needs a different budget. A retry on the same allocation reuses a completed runtime and starts fresh processes. Set `ES2_PD_PORT_BASE` to a free loopback range if the default is busy. [Launcher](../scripts/upstream_pd_smoke.sh) · [Pinned CUDA install guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/getting_started/installation/gpu.cuda.inc.md#install-specific-revisions)
+Run in the GPU allocation from Step 1. A checkout prepared in Steps 2 and 3 on another node is ready to use once the same mount is visible. The first run needs `uv`, access to the pinned CUDA 13.2 wheels and model, and enough workspace space for downloads, the runtime, and the model. The launcher builds in the job directory and shares downloads through `common`. It defaults to 90% GPU memory utilization and one active sequence to fit the two-GPU smoke on the smaller cards. Set `ES2_PD_GPU_MEMORY_UTILIZATION` before launching if the allocation needs a different budget. A retry on the same allocation reuses a completed runtime and starts fresh processes. Set `ES2_PD_PORT_BASE` to a free loopback range if the default is busy. [Launcher](../scripts/upstream_pd_smoke.sh) · [Pinned CUDA install guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/getting_started/installation/gpu.cuda.inc.md#install-specific-revisions)
 
 ```bash
 (
@@ -175,7 +184,20 @@ Run from the same GPU shell. The first run needs `uv`, access to the pinned CUDA
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   deployment="$workspace/nixl"
   root="$deployment/jobs/$SLURM_JOB_ID"
-  cd "$root/source"
+  if ! cmp -s "$deployment/source.commit" "$deployment/ready.commit"; then
+    printf 'Staged sources are missing or incomplete on this node. Verify the mount and Steps 2 and 3.\n' >&2
+    exit 1
+  fi
+  read -r commit < "$deployment/ready.commit"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+  cd "$deployment/sources/$commit"
+  test "$(git rev-parse HEAD)" = "$commit"
+  git diff --exit-code HEAD --
+  mkdir -p "$root" "$deployment/results/$SLURM_JOB_ID"
+  options="$(findmnt -T "$root" -no OPTIONS)"
+  case ",$options," in
+    *,noexec,*) printf "The job filesystem must allow execution.\n" >&2; exit 1 ;;
+  esac
   bash scripts/upstream_pd_smoke.sh "$workspace/common/manifest.json" "$root" \
     "$deployment/results/$SLURM_JOB_ID"
 )
@@ -200,13 +222,13 @@ If a check fails, inspect the logs and metrics in the same results directory. A 
 
 ## 6. Keep the results and release the allocation
 
-The results are already saved in this deployment’s `results/<job>/` directory. Each attempt includes its manifest, exact project commit, GPU information, source receipts, logs, and metrics. Once you have checked the evidence, you can reclaim this job’s build and environment directory. The command prompts before removing it. Run `exit` from the GPU shell when you are done.
+The results are already saved in this deployment’s `results/<job>/` directory. Each attempt includes its manifest, exact project commit, GPU information, source receipts, logs, and metrics. Once you have checked the evidence, you can reclaim this job’s build and environment directory. The staged sources, shared downloads, and results persist. The command prompts before removing it. Run `exit` from the GPU shell when you are done.
 
 ```bash
 (
   set -euo pipefail
   : "${SLURM_JOB_ID:?Run inside the allocation}"
-  test "$(hostname -s)" = gpu-teach-01
+  case "$(hostname -s)" in gpu-grad-01|gpu-teach-01) ;; *) exit 1 ;; esac
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   deployment="$workspace/nixl"
   root="$deployment/jobs/$SLURM_JOB_ID"
@@ -247,7 +269,7 @@ If you are testing a local branch or GitHub cloning is unavailable on the comput
 )
 ```
 
-After Step 1, verify the staged files in the GPU shell, export both paths, and return to Step 2.
+On the staging node, verify the files, export both paths, and return to Step 2. The GPU job uses the staged checkout and does not need these exports.
 
 ```bash
 (
