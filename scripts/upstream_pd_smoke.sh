@@ -9,6 +9,12 @@ if [[ $# != 3 ]]; then
 fi
 : "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
 test "$(hostname -s)" = gpu-teach-01
+driver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | sort -u)"
+driver_major="${driver%%.*}"
+if ! [[ "$driver_major" =~ ^[0-9]+$ ]] || (( driver_major < 580 )); then
+  printf 'CUDA 13.2 requires NVIDIA driver branch 580 or newer. Found %s on %s.\n'     "$driver" "$(hostname -s)" >&2
+  exit 1
+fi
 IFS=, read -r p_gpu d_gpu extra_gpu <<< "${CUDA_VISIBLE_DEVICES:?Missing Slurm GPU assignment}"
 if [[ -z "$p_gpu" || -z "$d_gpu" || -n "$extra_gpu" || "$p_gpu" == "$d_gpu" ]]; then
   printf 'Expected two distinct Slurm GPU devices\n' >&2

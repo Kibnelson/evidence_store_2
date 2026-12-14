@@ -53,6 +53,8 @@ findmnt -T /home/slurm/llminference -no TARGET,FSTYPE,OPTIONS
 df -h /home/slurm/llminference
 ```
 
+**Driver preflight.** The pinned runtime uses CUDA 13.2. CUDA 13.x requires NVIDIA driver branch 580 or newer, and CUDA 13.2 ships with an R595 driver. The observed driver `555.42.06` on `gpu-teach-01` is below the CUDA 13.x minimum. The launcher checks the driver before building. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html) · [CUDA 13.2 release notes](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-toolkit-release-notes/index.html)
+
 Detach with `Ctrl+b`, then `d`. Reattach from `teach-node-09` with `tmux attach-session -t es2-upstream-pd-mp`.
 
 ## 2. Clone this branch inside the allocation
@@ -88,7 +90,17 @@ Run this after the branch has been published. The public GitHub clone uses HTTPS
   else
     remote=https://github.com/Kibnelson/evidence_store_2.git
     clone_options+=(--depth=1)
-    refs="$(git ls-remote --exit-code "$remote" "refs/heads/$branch")"
+    if refs="$(git ls-remote --exit-code "$remote" "refs/heads/$branch")"; then
+      :
+    else
+      status=$?
+      if [[ "$status" == 2 ]]; then
+        printf 'Branch %s is absent on GitHub. Publish it or use Bundle staging below.\n' "$branch" >&2
+      else
+        printf 'Could not read %s from %s. Check GitHub access or use Bundle staging.\n' "$branch" "$remote" >&2
+      fi
+      exit "$status"
+    fi
   fi
   read -r expected _ <<< "$refs"
   test -n "$expected"
