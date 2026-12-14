@@ -39,32 +39,9 @@ exec 9>"$root/.smoke.lock"
 flock -n 9
 df -h "$root"
 
-vllm_pin=b24eda7127a9c5c317f699db3f580135eec7322b
-lmcache_pin=042d47abdef0d460cf2cb0d5720e8a59280cda8a
-git -C "$source_dir" diff --exit-code HEAD -- .gitmodules
-for component in vllm lmcache; do
-  rel="third_party/checkouts/$component"
-  if [[ ! -e "$source_dir/$rel/.git" ]]; then
-    git -C "$source_dir" submodule update --init --checkout -- "$rel"
-  fi
-done
-verify_checkout() {
-  local rel="$1" pin="$2" tree="$3" checkout="$source_dir/$1"
-  if [[ "$(git -C "$source_dir" ls-files --stage -- "$rel")" != "160000 $pin 0"$'\t'"$rel" ||
-        "$(git -C "$source_dir" rev-parse "HEAD:$rel")" != "$pin" ||
-        "$(git -C "$checkout" rev-parse --show-toplevel)" != "$checkout" ||
-        "$(git -C "$checkout" rev-parse HEAD)" != "$pin" ||
-        "$(git -C "$checkout" rev-parse 'HEAD^{tree}')" != "$tree" ||
-        -n "$(git -C "$checkout" status --porcelain=v1 --untracked-files=all --ignored=matching)" ]] ||
-     git -C "$checkout" symbolic-ref -q HEAD >/dev/null; then
-    printf 'Source verification failed for %s\n' "$checkout" >&2
-    return 1
-  fi
-  printf '%s %s %s clean detached\n' "$rel" "$pin" "$tree"
-}
+source_helper="$source_dir/scripts/upstream_pd_sources.sh"
 verify_sources() {
-  verify_checkout third_party/checkouts/vllm "$vllm_pin" 02eb2d498f23077281956678e4123b5283ac751a &&
-    verify_checkout third_party/checkouts/lmcache "$lmcache_pin" a24b9ee5ff143fc3bf946407d0f2a4c4f96f36b3
+  bash "$source_helper" verify
 }
 
 results="$(mktemp -d "$results_dir/results.XXXXXX")"
@@ -96,15 +73,11 @@ export HF_HOME="$common/huggingface" HF_HUB_CACHE="$common/huggingface/hub"
 export XDG_CACHE_HOME="$root/cache"
 build="$root/build-vllm"
 venv="$root/venv"
-if [[ ! -d "$build/.git" ]]; then
-  git clone --no-local "$source_dir/third_party/checkouts/vllm" "$build"
-  git -C "$build" checkout --detach "$vllm_pin"
-fi
+bash "$source_helper" materialize vllm "$build"
+vllm_pin="$(git -C "$build" rev-parse HEAD)"
 check_build() {
-  test "$(git -C "$build" rev-parse HEAD)" = "$vllm_pin"
-  git -C "$build" diff --exit-code HEAD --
+  bash "$source_helper" check-build vllm "$build"
 }
-check_build
 if [[ ! -f "$root/runtime-ready" ]]; then
   (
     uv --no-config venv --python 3.12.14 "$venv"
@@ -173,7 +146,7 @@ launch_engine prefill "$p_gpu" "$p_port" kv_producer "$((base + 3))" "$((base + 
 launch_engine decode "$d_gpu" "$d_port" kv_consumer "$((base + 4))" "$((base + 6))"
 wait_http "${pids[0]}" "$p_port" health prefill
 wait_http "${pids[1]}" "$d_port" health decode
-proxy="$source_dir/third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
+proxy="$build/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 setsid "$venv/bin/python" -B "$proxy" --host 127.0.0.1 --port "$proxy_port" \
   --prefiller-hosts 127.0.0.1 --prefiller-ports "$p_port" \

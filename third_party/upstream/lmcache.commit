@@ -1,0 +1,25 @@
+tree a24b9ee5ff143fc3bf946407d0f2a4c4f96f36b3
+parent 0016d50c4265245a001239354f5d39f704ba3ae7
+author Qian Cao <talexcao@gmail.com> 1795029205 -0800
+committer GitHub <noreply@github.com> 1795029205 -0800
+gpgsig -----BEGIN PGP SIGNATURE-----
+ 
+ wsFcBAABCAAQBQJq/fjVCRC1aQ7uu5UhlAAAby8QAEiqUMhtQvsVlBDvd0v4jbWM
+ L87Xh10cJqyIs94hCKy7Rtb8v74vTt+thlbbALuQh7yhCguxl7jqieZBs1diHEHJ
+ Fu0UIwFJ02atjSMNE8x73AOSnbydjL4zDI10Y185sHK3X/UzoE2axOfA6Y5fvvRn
+ aI1eVOf2xY+P9QoPMaw+PSlShbg1InIOiWIXP5VZRMR+8KioGPVFFZrPmbb8qQXy
+ pO72Psn+fROTltmj70VElcNFZwNwAlmpgUmq+k7XoA5khdR9xf77Rmeuxm5wctpF
+ t5zhIw1GDtBUDHlCDkaM6uovFRkeyAATszXXapgAEPQ0EnICoF2A35Z/XdN2dQJi
+ NbumwgB2AuHjTq8xhfpzA2vTfwcwWEz/8J5rM5QAlIW0tRqSuGFf4qtA3cENsT15
+ fFuUnqohFtKAVX6y9v/bwl5qFhIPJbGBkfShQFRtz981GTFaABJunsRvAiUvcWBm
+ HltiLBbbvljYqxScsdYH9bNgH086QXltoUAfqx7RpcjuNVYSbtD56CJUTl8aXMx4
+ N7vS+KRz2QegUN9DW6tZdxiBDy/N+MQ+5VJCV66f1pQXpH4iF9kpms6JIGrcktJm
+ qHHlEcuJD9EY9QlO2WKywQg6OAqo7fKCpWVmf70wJYNVYGbrAm1i+rIEzW/y5A2q
+ 2psPB31WJ3e5Yr3XrJ2r
+ =60n6
+ -----END PGP SIGNATURE-----
+ 
+
+[Build] Ship the NIXL connector as lmcache-nixl, installed by lmcache[nixl] (#5400)
+
+Signed-off-by: aeon-x <talexcao@gmail.com>

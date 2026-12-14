@@ -12,15 +12,15 @@ The runbook creates `/home/slurm/llminference/$(id -un)/es2-upstream-pd` with th
 es2-upstream-pd/
   common/          frozen manifest, model files, uv downloads and Python installs
   nixl/
-    sources/<commit>/ staged project and pinned upstream checkouts
+    sources/<commit>/ staged project and tracked upstream source
     jobs/<job>/    NIXL-only build files and environment
     results/<job>/ logs, metrics, prompt responses and source receipts
   mp/
-    sources/<commit>/ staged project and pinned upstream checkouts
+    sources/<commit>/ staged project and tracked upstream source
     jobs/<job>/    shared LMCache MP runtime
     results/<job>/ shared LMCache MP results
   p2p/
-    sources/<commit>/ staged project and pinned upstream checkouts
+    sources/<commit>/ staged project and tracked upstream source
     jobs/<job>/    LMCache peer-to-peer runtime
     results/<job>/ LMCache peer-to-peer results
 ```
@@ -29,7 +29,7 @@ The common directory is reused across deployments. The staged checkout is tied t
 
 ## 1. Start tmux and allocate two GPUs for the smoke test
 
-If you are staging from an existing `gpu-teach-01` shell, do Steps 2 and 3 now. Those steps require the shared mount and Git access. Return to this step on `teach-node-09` when you are ready for a GPU run on `gpu-grad-01`.
+If you are staging from an existing `gpu-teach-01` shell, do Steps 2 and 3 now. Those steps use the shared mount, the project clone or bundle, and the frozen manifest. Return to this step on `teach-node-09` when you are ready for a GPU run on `gpu-grad-01`.
 
 On `teach-node-09`, start or attach to a tmux session.
 
@@ -64,7 +64,7 @@ Detach with `Ctrl+b`, then `d`. Reattach from `teach-node-09` with `tmux attach-
 
 ## 2. Stage the branch on the shared filesystem
 
-Run this on a node that can see `/home/slurm/llminference`. The step creates a checkout named for the selected Git commit so a later GPU allocation can use it. For an unpublished branch, load the [Git bundle](#bundle-staging) first. Published branches can be cloned over HTTPS.
+Run this on a node that can see `/home/slurm/llminference`. The step creates a checkout named for the selected Git commit so a later GPU allocation can use it. The project checkout already includes the full vLLM and LMCache source trees. For an unpublished branch, load a fresh [Git bundle](#bundle-staging) first. Published branches can be cloned over HTTPS. If you staged an earlier version that used submodules, refresh the bundle and rerun Steps 2 and 3 to select the commit with the tracked source files.
 
 ```bash
 (
@@ -117,9 +117,9 @@ Run this on a node that can see `/home/slurm/llminference`. The step creates a c
 )
 ```
 
-## 3. Verify the upstream checkouts and stage the prompts
+## 3. Verify the tracked upstream source and stage the prompts
 
-The two submodules come from their official repositories and are pinned by the branch. The run checks the exact commits and tree IDs again before building. The first run fetches the manifest from its archived GitHub commit. Each deployment checks the SHA-256 of the copy in `common` before marking its checkout ready. You can then exit the staging allocation. The checkout and manifest remain on the shared mount. [Source integrity rules](../AGENTS.md)
+Verify the tracked vLLM and LMCache file trees against their recorded upstream commits and tree IDs. This source check uses the files in the project checkout. The first run fetches the manifest from its archived GitHub commit or copies it from the bundle inbox. Each deployment checks the SHA-256 of the copy in `common` before marking its checkout ready. You can then exit the staging allocation. The checkout and manifest remain on the shared mount. [Upstream source provenance](../third_party/UPSTREAM.md) · [Source integrity rules](../AGENTS.md)
 
 ```bash
 (
@@ -134,20 +134,7 @@ The two submodules come from their official repositories and are pinned by the b
   source_dir="$deployment/sources/$commit"
   cd "$source_dir"
   test "$(git rev-parse HEAD)" = "$commit"
-  git diff --exit-code HEAD -- .gitmodules
-  for component in vllm lmcache; do
-    checkout="third_party/checkouts/$component"
-    if [[ ! -e "$checkout/.git" ]]; then
-      git submodule update --init --checkout --depth=1 -- "$checkout"
-    fi
-    test "$(git -C "$checkout" rev-parse HEAD)" = "$(git rev-parse "HEAD:$checkout")"
-    test -z "$(git -C "$checkout" status --porcelain=v1 --untracked-files=all --ignored=matching)"
-    if git -C "$checkout" symbolic-ref -q HEAD >/dev/null; then
-      printf '%s must be detached at the pinned commit.\n' "$checkout" >&2
-      exit 1
-    fi
-  done
-  git submodule status
+  bash scripts/upstream_pd_sources.sh verify
 
   manifest="$workspace/common/manifest.json"
   sha=7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f
@@ -175,7 +162,7 @@ The two submodules come from their official repositories and are pinned by the b
 
 ## 4. Build and run the smoke test
 
-Run in the GPU allocation from Step 1. A checkout prepared in Steps 2 and 3 on another node is ready to use once the same mount is visible. The first run needs `uv`, access to the pinned CUDA 13.2 wheels and model, and enough workspace space for downloads, the runtime, and the model. The launcher builds in the job directory and shares downloads through `common`. It defaults to 90% GPU memory utilization and one active sequence to fit the two-GPU smoke on the smaller cards. Set `ES2_PD_GPU_MEMORY_UTILIZATION` before launching if the allocation needs a different budget. A retry on the same allocation reuses a completed runtime and starts fresh processes. Set `ES2_PD_PORT_BASE` to a free loopback range if the default is busy. [Launcher](../scripts/upstream_pd_smoke.sh) · [Pinned CUDA install guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/getting_started/installation/gpu.cuda.inc.md#install-specific-revisions)
+Run in the GPU allocation from Step 1. A checkout prepared in Steps 2 and 3 on another node is ready to use once the same mount is visible. The first run needs `uv`, access to the pinned CUDA 13.2 wheels and model, and enough workspace space for downloads, the runtime, and the model. The launcher reconstructs the source it builds as detached scratch checkouts at the original upstream commits, with empty Git remote lists. It verifies the tracked snapshots before and after the run and shares package and model downloads through `common`. It defaults to 90% GPU memory utilization and one active sequence to fit the two-GPU smoke on the smaller cards. Set `ES2_PD_GPU_MEMORY_UTILIZATION` before launching if the allocation needs a different budget. A retry on the same allocation reuses a completed runtime and starts fresh processes. Set `ES2_PD_PORT_BASE` to a free loopback range if the default is busy. [Launcher](../scripts/upstream_pd_smoke.sh) · [Pinned CUDA install guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/getting_started/installation/gpu.cuda.inc.md#install-specific-revisions)
 
 ```bash
 (
@@ -216,7 +203,7 @@ cat "$results/sources-before.txt" "$results/sources-after.txt"
 
 - All five turns return the exact prompt token IDs and generated tokens.
 - `cold_turn_nixl_delta` shows positive decoder bytes and transfers with zero failures. Later turns may reuse KV on D’s GPU.
-- Both source receipts show clean, detached checkouts at the expected upstream commits.
+- Both source receipts show clean tracked source snapshots matching the expected upstream trees. The launcher verifies the exact detached commits of the scratch checkouts used for building.
 
 If a check fails, inspect the logs and metrics in the same results directory. A retry runs Step 4 again in the current allocation.
 
