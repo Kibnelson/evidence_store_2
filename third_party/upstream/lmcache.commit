@@ -1,0 +1,25 @@
+tree 9f21e82dd5254208b32c650a481c65be3b28ea07
+parent b1cc5335ddd7592cc3289e6fceab03c77f106805
+author travisVux <aflychicken06@gmail.com> 1796670220 +0700
+committer GitHub <noreply@github.com> 1796670220 +0000
+gpgsig -----BEGIN PGP SIGNATURE-----
+ 
+ wsFcBAABCAAQBQJrFwMMCRC1aQ7uu5UhlAAArTMQAC+6pwjYMvGrFLIkwKOclpBY
+ zM4h6fu47l1FAXh0uMv/EePsJrqsMKlXcKZ26L/LOahLO9GHB3oNyI5+i627P9hw
+ NnnunAzjHdobW9LQ2pT8In4rliLS4if7hcXrRbHqC1JNDsR7+ME8nnZmn4GY/el8
+ MeGEcvJRX5xRtnYjvzAqVlmor+xX9M8eFxewst4sKZVtwbKEMaZSjSq+Na4ePbD7
+ 6MEbEhokAkZcxqN5Ep4nTHZTQXKNpffWD2UmfRuhVYJF7/7J1nbefgO1lqGfhAkP
+ 20lczGdHhcunFgD//KNAS5lwusZMMSN21lnAd4cW39k+5nvy6gseVIkdPcP3RdtG
+ zlLhRWl43CGttoin2SBihTPQhCFYP4X7of8njgCdrMzowm7CLci+E3db0Cw5GBdB
+ JLwyMyiXfB7BGDiHxOuPTfNCia4Q+iEKzmZ0uGtgaDsdhoVcUxMeszH2Ky0CGtTh
+ cMo+zAGLrIVlGBgdMzvJ2be1vZFlXSoy1W0kBd2ONRUXRoNfqTN/tSgs89jsaESA
+ DKA9UzSz50DQYqAdPR/MU0PR7SQ2X30u15X4dyhoAiYiY2RmoMSt4mqo3Affz4I3
+ yAqD54sRgun5KUfRlHvp9IxPzx1IR5A9Mxk/56kVEdKx+STsZxPf7BdWxNIsXd8h
+ IzzAgz95rrbpSQdbMKor
+ =wB0p
+ -----END PGP SIGNATURE-----
+ 
+
+[CI][Bugfix] Enable vLLM in CUDA unit tests and fix Mamba connector UT (#7231)
+
+Co-authored-by: travisVux <348066121+travisVux@users.noreply.github.com>

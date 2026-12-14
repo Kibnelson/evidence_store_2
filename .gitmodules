@@ -1,6 +1,0 @@
-[submodule "vllm"]
-	path = third_party/checkouts/vllm
-	url = https://github.com/vllm-project/vllm.git
-[submodule "lmcache"]
-	path = third_party/checkouts/lmcache
-	url = https://github.com/LMCache/LMCache.git
