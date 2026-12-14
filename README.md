@@ -17,7 +17,7 @@ The shared-server wiring follows LMCache's general MP topology. The LMCache PD g
 
 ## Slurm smoke test
 
-Follow the [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) from workstation staging through the two-GPU allocation. The launcher starts fresh processes for each check.
+Start on the Slurm login node and follow the [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) from tmux and allocation through clone, source verification, and replay. The launcher starts fresh processes for each check.
 
 - `cache-probe/summary.json` verifies a store from engine A and a load from the shared server into engine B’s cold GPU. B must report at least 512 LMCache hit tokens, zero GPU prefix hits, and the same generated token IDs as A.
 - `pd/summary.json` verifies all five frozen MT-RAG prompts and a positive NIXL transfer with zero failures on the first cold turn.
