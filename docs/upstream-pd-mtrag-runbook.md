@@ -52,11 +52,17 @@ Run on the assigned GPU node. The smoke script builds in the job's scratch direc
   inputs="$HOME/es2-upstream-pd-mp-inputs"
   root="/tmp/$(id -un)/es2-upstream-pd-mp-$SLURM_JOB_ID"
   source_dir="$root/source"
+  branch=evidence_store_2_upstream_pd_mp
   mkdir -p "$root"
   (cd "$inputs" && sha256sum -c SHA256SUMS)
   if [[ ! -d "$source_dir/.git" && ! -f "$source_dir/.git" ]]; then
-    git clone --single-branch --no-tags --branch evidence_store_2_upstream_pd_mp \
+    git clone --single-branch --no-tags --branch "$branch" \
       "$inputs/upstream-pd.bundle" "$source_dir"
+  fi
+  read -r expected _ < <(git bundle list-heads "$inputs/upstream-pd.bundle" "refs/heads/$branch")
+  if [[ "$(git -C "$source_dir" rev-parse HEAD)" != "$expected" ]]; then
+    printf 'Local checkout differs from the staged bundle. Use a fresh job scratch directory.\n' >&2
+    exit 1
   fi
   cd "$source_dir"
   for component in vllm lmcache; do
