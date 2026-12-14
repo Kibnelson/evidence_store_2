@@ -1,85 +1,231 @@
-# MT-RAG smoke test for upstream PD with LMCache P2P
+# Test upstream PD with LMCache P2P on Slurm
 
-Use two Slurm GPUs on `gpu-grad-01`. Each of the two vLLM workers has its own LMCache server with a CPU cache. Both servers discover each other through one coordinator. The smoke uses localhost to test peer KV reads on one node. Cross-node RDMA throughput requires a separate multi-node test. [Upstream localhost P2P test](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/p2p.rst#L216-L289)
+Run one prefill and one decode worker on two GPUs, each with its own LMCache server. A coordinator lets the two servers discover each other for peer KV reads. The five-turn PD replay uses NIXL for the current request’s handoff. The peer probe exercises the localhost path for functional validation. [Pinned PD deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst) · [Pinned localhost P2P setup](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/p2p.rst#L216-L289)
 
-The workload is CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da` from MT-RAG. Its five frozen Chat prompts contain 702, 669, 723, 765, and 851 tokens. Each saved prompt contains the prior reference answers. The smoke submits the saved token IDs with the same Qwen3-4B model revision as the archived run. [Published MT-RAG manifest](https://github.com/Kibnelson/evidence_store_2/blob/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
+All three smoke tests replay the same five frozen Chat turns from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
-## 1. Stage the branch and workload
+## 1. Start tmux and allocate two GPUs
 
-Run from the `evidence_store_2_upstream_pd_p2p` worktree on your workstation. This uses the committed branch and a `gh` login with access to the archived manifest. The Git bundle keeps the branch runnable before it is published.
+On `teach-node-09`, start or attach to a tmux session.
+
+```bash
+tmux new-session -A -s es2-upstream-pd-p2p /bin/bash -il
+```
+
+Inside tmux, load Slurm and request one GPU for P and one for D.
+
+```bash
+module unload slurm 2>/dev/null || true
+module load slurm &&
+  command -v srun &&
+  srun -p all -A oana2026 -q research12h -N 1 -w gpu-grad-01 \
+    --gpus=2 -c 16 --mem=96G -t 04:00:00 --pty /bin/bash -l
+```
+
+At the `gpu-grad-01` prompt, confirm the allocation and check node-local disk space.
+
+```bash
+printf 'Host %s | job %s | GPUs %s\n' \
+  "$(hostname -s)" "${SLURM_JOB_ID:-unset}" "${CUDA_VISIBLE_DEVICES:-unset}"
+nvidia-smi --query-gpu=uuid,name,driver_version,memory.total --format=csv
+df -h /tmp
+```
+
+Detach with `Ctrl+b`, then `d`. Reattach from `teach-node-09` with `tmux attach-session -t es2-upstream-pd-p2p`.
+
+## 2. Clone this branch inside the allocation
+
+Run this after the branch has been published. The public GitHub clone uses HTTPS. Run one deployment at a time. Each deployment has its own job directory and runtime under `/tmp`. For a local Git bundle, see [Bundle staging](#bundle-staging).
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  : "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
+  test "$(hostname -s)" = gpu-grad-01
+  branch=evidence_store_2_upstream_pd_p2p
+  root="/tmp/$(id -un)/es2-upstream-pd-p2p-$SLURM_JOB_ID"
+  source_dir="$root/source"
+  mkdir -p "$root"
+
+  clone_options=(--single-branch --no-tags --branch "$branch")
+  if [[ -n "${ES2_PD_SOURCE_BUNDLE:-}" ]]; then
+    remote="$(realpath -e "$ES2_PD_SOURCE_BUNDLE")"
+    refs="$(git bundle list-heads "$remote" "refs/heads/$branch")"
+  else
+    remote=https://github.com/Kibnelson/evidence_store_2.git
+    clone_options+=(--depth=1)
+    refs="$(git ls-remote --exit-code "$remote" "refs/heads/$branch")"
+  fi
+  read -r expected _ <<< "$refs"
+  test -n "$expected"
+
+  if [[ ! -d "$source_dir/.git" ]]; then
+    git clone "${clone_options[@]}" \
+      "$remote" "$source_dir"
+  fi
+  if [[ "$(git -C "$source_dir" rev-parse HEAD)" != "$expected" ]]; then
+    printf 'The job checkout differs from the selected branch tip. Start with fresh job scratch.\n' >&2
+    exit 1
+  fi
+  git -C "$source_dir" log -1 --oneline
+  git -C "$source_dir" rev-parse HEAD > "$root/source-commit.txt"
+)
+```
+
+## 3. Verify the upstream checkouts and stage the prompts
+
+The two submodules come from their official repositories and are pinned by the branch. The run checks the exact commits and tree IDs again before building. The manifest is fetched from its archived GitHub commit and checked against its SHA-256. [Source integrity rules](../AGENTS.md)
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  root="/tmp/$(id -un)/es2-upstream-pd-p2p-${SLURM_JOB_ID:?Run inside the allocation}"
+  cd "$root/source"
+  for component in vllm lmcache; do
+    checkout="third_party/checkouts/$component"
+    if [[ ! -e "$checkout/.git" ]]; then
+      git submodule update --init --checkout --depth=1 -- "$checkout"
+    fi
+    test "$(git -C "$checkout" rev-parse HEAD)" = "$(git rev-parse "HEAD:$checkout")"
+    test -z "$(git -C "$checkout" status --porcelain=v1 --untracked-files=all --ignored=matching)"
+    if git -C "$checkout" symbolic-ref -q HEAD >/dev/null; then
+      printf '%s must be detached at the pinned commit.\n' "$checkout" >&2
+      exit 1
+    fi
+  done
+  git submodule status
+
+  manifest="$root/manifest.json"
+  sha=7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f
+  if [[ ! -e "$manifest" ]]; then
+    stage="$(mktemp "$root/manifest.XXXXXX")"
+    trap 'rm -f -- "$stage"' EXIT
+    if [[ -n "${ES2_PD_MANIFEST:-}" ]]; then
+      cp -- "$ES2_PD_MANIFEST" "$stage"
+    else
+      curl -fLsS --retry 3 --max-time 60 \
+        'https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json' \
+        -o "$stage"
+    fi
+    printf '%s  %s\n' "$sha" "$stage" | sha256sum -c -
+    mv -- "$stage" "$manifest"
+  fi
+  printf '%s  %s\n' "$sha" "$manifest" | sha256sum -c -
+  df -h "$root"
+)
+```
+
+## 4. Build and run the smoke test
+
+Run from the same GPU shell. The first run needs `uv`, access to the pinned CUDA 13.2 wheels and model, a C/C++ compiler for the LMCache build, and sufficient node-local space for downloads, the runtime, and the model. The launcher builds in scratch. A retry on the same allocation reuses a completed runtime and starts fresh processes. Set `ES2_PD_PORT_BASE` to a free loopback range if the default is busy. [Launcher](../scripts/upstream_pd_smoke.sh) · [Pinned CUDA install guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/getting_started/installation/gpu.cuda.inc.md#install-specific-revisions)
+
+```bash
+(
+  set -euo pipefail
+  root="/tmp/$(id -un)/es2-upstream-pd-p2p-${SLURM_JOB_ID:?Run inside the allocation}"
+  cd "$root/source"
+  bash scripts/upstream_pd_smoke.sh "$root/manifest.json" "$root"
+)
+```
+
+## 5. Read the results
+
+Paste the results directory printed by the launcher. Keep the `results` variable in this shell for Step 6.
+
+```bash
+read -r -p 'Results directory: ' results
+cat "$results/cache-probe/summary.json" "$results/pd/summary.json"
+cat "$results/sources-before.txt" "$results/sources-after.txt"
+```
+
+- Both LMCache servers register and discover each other. After engine A seeds the first prompt, engine B has zero GPU prefix hits and at least 512 LMCache hit tokens. The metrics show chunks read from the peer and loaded into B’s GPU. A and B generate the same token IDs.
+- Fresh workers replay all five turns and show positive NIXL bytes and transfers with zero failures on the first turn.
+- Both source receipts show clean, detached checkouts at the expected upstream commits.
+
+If a check fails, inspect the logs and metrics in the same results directory. A retry runs Step 4 again in the current allocation.
+
+## 6. Archive the results and release the allocation
+
+Save the selected attempt and its frozen input under your shared home directory before clearing node-local scratch. The archive includes the project commit, responses, native metrics, process logs, and source verification receipts.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  root="/tmp/$(id -un)/es2-upstream-pd-p2p-${SLURM_JOB_ID:?Run inside the allocation}"
+  results="$(realpath -e "${results:?Set results in Step 5}")"
+  test "$(dirname "$results")" = "$root"
+  case "$(basename "$results")" in results.*) ;; *) exit 1 ;; esac
+  archive_dir="$HOME/es2-upstream-pd-results/es2-upstream-pd-p2p-$SLURM_JOB_ID"
+  mkdir -p "$archive_dir"
+  archive="$archive_dir/$(basename "$results").tar.gz"
+  stage="$(mktemp "$archive_dir/archive.XXXXXX")"
+  trap 'rm -f -- "$stage"' EXIT
+  exec 9>"$root/.smoke.lock"
+  flock -n 9
+  tar -czf "$stage" -C "$root" source-commit.txt manifest.json "$(basename "$results")"
+  tar -tzf "$stage" >/dev/null
+  mv -- "$stage" "$archive"
+  sha256sum "$archive" > "$archive.sha256"
+  sha256sum -c "$archive.sha256"
+  printf 'Verified archive %s\n' "$archive"
+  du -xhd1 "$root"
+)
+```
+
+After the archive verifies, you can reclaim this job's scratch. The command prompts before removing the job directory. Run `exit` from the GPU shell when you are done with the allocation.
+
+```bash
+(
+  set -euo pipefail
+  test "$(hostname -s)" = gpu-grad-01
+  root="/tmp/$(id -un)/es2-upstream-pd-p2p-${SLURM_JOB_ID:?Run inside the allocation}"
+  results="$(realpath -e "${results:?Set results in Step 5}")"
+  test "$(dirname "$results")" = "$root"
+  archive="$HOME/es2-upstream-pd-results/es2-upstream-pd-p2p-$SLURM_JOB_ID/$(basename "$results").tar.gz"
+  sha256sum -c "$archive.sha256"
+  cd /tmp
+  exec 9>"$root/.smoke.lock"
+  flock -n 9
+  rm -rI -- "$root"
+  df -h /tmp
+)
+```
+
+## Bundle staging
+
+If you are testing a local branch or GitHub cloning is unavailable on the compute node, prepare this bundle from the branch's worktree on your workstation. It uses the same checksum-verified prompt manifest and the login node's shared home directory.
 
 ```bash
 (
   set -euo pipefail
   umask 077
   stage="$(mktemp -d "${TMPDIR:-/tmp}/es2-upstream-pd-p2p.XXXXXX")"
-  git bundle create "$stage/upstream-pd-p2p.bundle" evidence_store_2_upstream_pd_p2p
-  gh api -H 'Accept: application/vnd.github.raw+json' \
-    'repos/Kibnelson/evidence_store_2/contents/reports/lifecycle/mtrag-30750-nixl/manifest.json?ref=cdc7799812611f408781ec4c8570619dab301b9d' \
-    > "$stage/manifest.json"
+  git bundle create "$stage/source.bundle" evidence_store_2_upstream_pd_p2p
+  curl -fLsS --retry 3 --max-time 60 'https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json' -o "$stage/manifest.json"
   (
     cd "$stage"
     printf '%s  manifest.json\n' 7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f |
       shasum -a 256 -c -
-    shasum -a 256 upstream-pd-p2p.bundle manifest.json > SHA256SUMS
+    shasum -a 256 source.bundle manifest.json > SHA256SUMS
   )
   login="${ES2_SLURM_LOGIN:-nbore@teach-node-09.cs.mcgill.ca}"
   ssh "$login" 'umask 077; mkdir -p "$HOME/es2-upstream-pd-p2p-inputs"'
-  scp "$stage/upstream-pd-p2p.bundle" "$stage/manifest.json" "$stage/SHA256SUMS" \
+  scp "$stage/source.bundle" "$stage/manifest.json" "$stage/SHA256SUMS" \
     "$login:es2-upstream-pd-p2p-inputs/"
 )
 ```
 
-## 2. Request two GPUs
-
-Start a tmux session on `teach-node-09` so you can reconnect to the allocation.
-
-```bash
-tmux new-session -A -s es2-upstream-pd-p2p /bin/bash -il
-```
-
-Inside that session, load Slurm and start the job.
-
-```bash
-module unload slurm 2>/dev/null || true
-module load slurm &&
-  srun -p all -A oana2026 -q research12h -N 1 -w gpu-grad-01 \
-    --gpus=2 -c 16 --mem=96G -t 04:00:00 --pty /bin/bash -l
-```
-
-## 3. Build and run the smoke
-
-Run inside the allocation. The first run needs `uv`, a CUDA 13.2-capable driver, access to the pinned upstream sources and model, and node-local storage for the environment and model. The run directory is printed and each attempt starts with fresh cache servers and workers. Set `ES2_PD_PORT_BASE` to an unused loopback port range if other jobs already use the default ports. [Pinned vLLM installation guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/getting_started/installation/gpu.cuda.inc.md#install-specific-revisions)
+After Step 1, verify the staged files in the GPU shell, export both paths, and return to Step 2.
 
 ```bash
 (
   set -euo pipefail
-  umask 077
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
-  test "$(hostname -s)" = gpu-grad-01
-  root="/tmp/$(id -un)/es2-upstream-pd-p2p-$SLURM_JOB_ID"
-  inputs="$HOME/es2-upstream-pd-p2p-inputs"
-  source_dir="$root/source"
-  branch=evidence_store_2_upstream_pd_p2p
-  mkdir -p "$root"
-  df -h "$root"
-  (cd "$inputs" && sha256sum -c SHA256SUMS)
-  if [[ ! -d "$source_dir/.git" ]]; then
-    git clone --single-branch --no-tags --branch "$branch" \
-      "$inputs/upstream-pd-p2p.bundle" "$source_dir"
-  fi
-  read -r expected _ < <(git bundle list-heads "$inputs/upstream-pd-p2p.bundle" "refs/heads/$branch")
-  if [[ "$(git -C "$source_dir" rev-parse HEAD)" != "$expected" ]]; then
-    printf 'Local checkout differs from the staged bundle. Use a fresh job scratch directory.\n' >&2
-    exit 1
-  fi
-  cd "$source_dir"
-  bash scripts/upstream_pd_smoke.sh "$inputs/manifest.json" "$root"
-)
+  cd "$HOME/es2-upstream-pd-p2p-inputs"
+  sha256sum -c SHA256SUMS
+) &&
+  export ES2_PD_SOURCE_BUNDLE="$HOME/es2-upstream-pd-p2p-inputs/source.bundle" \
+    ES2_PD_MANIFEST="$HOME/es2-upstream-pd-p2p-inputs/manifest.json"
 ```
-
-## 4. Read the result
-
-1. **LMCache peer read.** The coordinator and two cache servers start first. Each server must report `p2p_state=registered` and exactly one peer, the other server. The smoke sends the first 702-token prompt directly to a fresh worker A. After A has populated its LMCache, the same prompt goes to cold worker B. These workers use `LMCacheMPConnector`. A starts with zero LMCache hits. B must report at least 512 LMCache tokens and zero local GPU hits. Its LMCache must record chunks read from the peer and chunks loaded into the engine. The two responses must return identical generated token IDs. [Upstream cold-peer check](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/p2p.rst#L256-L289) · [Upstream prefetch metrics](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/design/v1/mp_observability/METRICS.md#L193-L200)
-2. **Native PD handoff.** Fresh workers and cache processes then run `MultiConnector` with `NixlConnector` and `LMCacheMPConnector` against the five frozen prompts via the pinned vLLM proxy. All five turn responses must return their original prompt IDs. Positive decoder NIXL transfers and bytes with zero failures on cold turn 1 show that prefill's KV reached decode. [Upstream PD connector setup](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst#L66-L88) · [Pinned proxy](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py)
-3. **Evidence and source integrity.** Open `cache-probe/summary.json` for the peer-read proof and `pd/summary.json` for the five-turn replay. The final check reports both upstream source trees at the expected detached commits and clean before and after the run. The results directory also contains the cache status, coordinator membership, responses, metrics and process logs.

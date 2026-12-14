@@ -15,7 +15,7 @@ Run one vLLM prefill worker and one decode worker on two GPUs. Each worker conne
 
 ## Slurm smoke test
 
-Follow the [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) from workstation staging through the two-GPU allocation. The peer check exercises the localhost path on one node. It measures functional reuse.
+Start on the Slurm login node and follow the [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) from tmux and allocation through clone, source verification, and replay. The peer check verifies functional reuse over localhost on one node.
 
 - `cache-probe/summary.json` verifies a cold peer hit. The two servers must register and discover each other. Engine B must report at least 512 LMCache hit tokens and zero GPU prefix hits, with chunks read from the peer and loaded into B’s GPU. A and B must generate the same token IDs.
 - `pd/summary.json` verifies all five frozen MT-RAG prompts and a positive NIXL transfer with zero failures on the first cold turn. The launcher starts fresh workers and cache servers for this phase.
