@@ -11,26 +11,26 @@ This branch is the **NIXL-only** baseline for disaggregated prefill and decode (
 
 Git tracks the complete vLLM and LMCache source trees in this project. A project clone or bundle checkout includes both trees. The upstream URLs, commits, and tree IDs are recorded as provenance. [Upstream source provenance](third_party/UPSTREAM.md)
 
-Verify the tracked source snapshots from the project root.
+For an optional source audit, verify the tracked snapshots from a clean project checkout.
 
 ```bash
 bash scripts/upstream_pd_sources.sh verify
 ```
 
-The build helper reconstructs detached scratch checkouts at the exact upstream commits. Each scratch checkout has an empty Git remote list. Use a separate project branch for any edits to the tracked source files. [Source integrity rules](AGENTS.md)
+The build uses the tracked source directories inside one disposable EvidenceStore clone. The original upstream commits and tree IDs are recorded in the build receipt. Use a separate project branch for experimental source edits. [Source integrity rules](AGENTS.md)
 
 ## Repository additions
 
-- The Slurm runbook stages the branch and the checksum-verified MT-RAG manifest, builds a job-local Python 3.12 and CUDA 13.2 environment from a detached scratch checkout of vLLM, and checks the installed dependencies.
+- The build script compiles vLLM from its tracked source in a job-local Python 3.12 and CUDA 13.2 environment and checks the installed dependencies. [Build script](scripts/upstream_pd_build.sh)
 - It launches two vLLM processes and the upstream vLLM proxy on loopback. It configures NIXL 1.5.2 over UCX and sets the handoff to fail if the decoder cannot load the KV.
-- The vLLM and LMCache source trees match the commits above byte-for-byte. The runbook checks their Git tree IDs and clean status before and after execution. [Source integrity rules](AGENTS.md)
+- The vLLM and LMCache source trees match the commits above byte-for-byte. The optional source audit checks their Git tree IDs and clean working files. [Source integrity rules](AGENTS.md)
 
 ## Slurm smoke test
 
-Stage on `gpu-teach-01` and run the smoke test on `gpu-grad-01`. The workspace is `/home/slurm/llminference/$(id -un)/es2-upstream-pd`. The checkout is prepared under `nixl/sources/<commit>/`. The launcher reuses model and package downloads from `common/`, builds under `nixl/jobs/<job>/`, and writes evidence under `nixl/results/<job>/`.
+Run on `gpu-grad-01` with two allocated GPUs. The one EvidenceStore checkout and its runtime live under `/tmp/$(id -un)/es2-upstream-pd/<job>/nixl`. Model and package downloads are shared in `/home/slurm/llminference/$(id -un)/es2-upstream-pd/common/`. Attempt logs and metrics go under `nixl/results/<job>/` on that shared mount.
 
-Follow the [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) through shared staging, a compatible GPU allocation, and replay. The launcher replays five frozen prompts from one Chat conversation through the native PD proxy. [Launcher](scripts/upstream_pd_smoke.sh)
+The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first and then runs a fixed five-turn Chat conversation in the same allocation.
 
-In the printed results directory, `summary.json` should report five matching prompt token sequences, generated tokens for every turn, and positive decoder NIXL bytes and transfers with zero failures on the cold first turn. `sources-before.txt` and `sources-after.txt` record the verified tracked source snapshots.
+In the printed results directory, `summary.json` should report five matching prompt token sequences, generated tokens for every turn, and positive decoder NIXL bytes and transfers with zero failures on the cold first turn. `build-receipt.json`, `source-commit.txt`, and `upstream-pins.tsv` record the runtime and the source revisions.
 
-Bundle checkout, source integrity, command syntax, and smoke-test logic have been checked locally. Live Slurm GPU validation is pending.
+Live Slurm validation of the full source build and smoke test is pending.

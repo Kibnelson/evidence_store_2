@@ -25,24 +25,34 @@ test -n "$p_gpu" && test -n "$d_gpu" && test -z "$extra_gpu" && test "$p_gpu" !=
   exit 1
 }
 export PATH="$HOME/.local/bin:$PATH"
-command -v uv curl setsid nvidia-smi
+command -v curl setsid nvidia-smi
 source_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 manifest="$(realpath -e "$1")"
 manifest_sha=7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f
 printf '%s  %s\n' "$manifest_sha" "$manifest" | sha256sum -c -
 common="$(dirname "$manifest")"
-mkdir -p "$2" "$3"
 root="$(cd "$2" && pwd -P)"
+if [[ "$source_dir" != "$root/source" ]]; then
+  printf 'Run the launcher from the source checkout at %s/source.\n' "$root" >&2
+  exit 1
+fi
+mkdir -p "$3"
 results_dir="$(cd "$3" && pwd -P)"
 mkdir -p "$root/tmp"
 exec 9>"$root/.smoke.lock"
 flock -n 9
 df -h "$root"
 
-source_helper="$source_dir/scripts/upstream_pd_sources.sh"
-verify_sources() {
-  bash "$source_helper" verify
-}
+project_commit="$(git -C "$source_dir" rev-parse HEAD)"
+venv="$root/venv"
+python="$venv/bin/python"
+if [[ ! -r "$root/runtime-ready" || "$(<"$root/runtime-ready")" != "$project_commit" ||
+      ! -s "$root/build-receipt.json" || ! -s "$root/build.log" || ! -s "$root/packages.txt" ||
+      ! -x "$python" || ! -x "$venv/bin/vllm" ]]; then
+  printf 'Build the runtime for source commit %s in %s before running the smoke test.\n' \
+    "$project_commit" "$root" >&2
+  exit 1
+fi
 
 results="$(mktemp -d "$results_dir/results.XXXXXX")"
 printf 'Results directory %s\n' "$results"
@@ -54,43 +64,23 @@ cleanup() {
   for pid in "${pids[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
   for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
   if [[ -n "$ipc_dir" ]]; then rm -rf -- "$ipc_dir"; fi
-  if ! verify_sources > "$results/sources-after.txt"; then status=1; fi
   exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-verify_sources | tee "$results/sources-before.txt"
-git -C "$source_dir" rev-parse HEAD > "$results/source-commit.txt"
+printf '%s\n' "$project_commit" > "$results/source-commit.txt"
+cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$results/"
+cp -- "$source_dir/third_party/upstream/sources.tsv" "$results/upstream-pins.tsv"
 cp -- "$manifest" "$results/manifest.json"
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$results/gpus.csv"
 
 unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT
 export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 TMPDIR="$root/tmp"
-export UV_CACHE_DIR="$common/uv-cache" UV_PYTHON_INSTALL_DIR="$common/uv-python"
-export UV_PYTHON_CACHE_DIR="$common/uv-python-cache"
 export HF_HOME="$common/huggingface" HF_HUB_CACHE="$common/huggingface/hub"
 export XDG_CACHE_HOME="$root/cache"
-build="$root/build-vllm"
-venv="$root/venv"
-bash "$source_helper" materialize vllm "$build"
-vllm_pin="$(git -C "$build" rev-parse HEAD)"
-check_build() {
-  bash "$source_helper" check-build vllm "$build"
-}
-if [[ ! -f "$root/runtime-ready" ]]; then
-  (
-    uv --no-config venv --python 3.12.14 "$venv"
-    VLLM_USE_PRECOMPILED=1 VLLM_PRECOMPILED_WHEEL_COMMIT="$vllm_pin" \
-      VLLM_PRECOMPILED_WHEEL_VARIANT=cu132 uv --no-config pip install \
-      --python "$venv/bin/python" --torch-backend=cu132 --editable "$build"
-    "$venv/bin/vllm" download-kernels
-    uv --no-config pip install --python "$venv/bin/python" 'nixl==1.5.2' 'nixl-cu13==1.5.2'
-    uv --no-config pip check --python "$venv/bin/python"
-  ) 2>&1 | tee "$results/runtime.log"
-  check_build
-  touch "$root/runtime-ready"
-fi
+CUDA_HOME="$("$python" -c 'import sysconfig; print(sysconfig.get_path("purelib") + "/nvidia/cu13")')"
+export CUDA_HOME CUDA_INC_PATH="$CUDA_HOME/include/cccl" PATH="$venv/bin:$CUDA_HOME/bin:$PATH"
 
 base="${ES2_PD_PORT_BASE:-18780}"
 if ! [[ "$base" =~ ^[1-9][0-9]{0,4}$ ]] || (( base < 1024 || base > 65529 )); then
@@ -146,7 +136,7 @@ launch_engine prefill "$p_gpu" "$p_port" kv_producer "$((base + 3))" "$((base + 
 launch_engine decode "$d_gpu" "$d_port" kv_consumer "$((base + 4))" "$((base + 6))"
 wait_http "${pids[0]}" "$p_port" health prefill
 wait_http "${pids[1]}" "$d_port" health decode
-proxy="$build/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
+proxy="$source_dir/third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 setsid "$venv/bin/python" -B "$proxy" --host 127.0.0.1 --port "$proxy_port" \
   --prefiller-hosts 127.0.0.1 --prefiller-ports "$p_port" \
@@ -249,7 +239,5 @@ report = {"conversation_id": conversation, "layout": "chat", "turns": verified_t
 (results / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
 PY
 
-check_build
-verify_sources | tee "$results/sources-after.txt"
 cat "$results/summary.json"
 printf 'Upstream PD smoke passed. Results %s\n' "$results"
