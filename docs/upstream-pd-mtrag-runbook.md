@@ -153,7 +153,7 @@ For an optional source audit before the build, run the verifier from the job che
 
 ## 4. Build the runtime from source
 
-The build compiles vLLM from the tracked source in the job checkout. It needs `uv`, GCC and G++ 13 or newer, CUDA 13.2 build dependencies, network access for packages and pinned native build dependencies, and enough space in node-local `/tmp`. Both primary source trees come with the EvidenceStore clone. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
+The build compiles vLLM from the tracked source in the job checkout. It needs `uv`, GCC and G++ 13 or newer, network access for packages and pinned native build dependencies, and enough space in node-local `/tmp`. The build installs the CUDA 13.2 toolkit into the job environment and supplies the linker names for the CUDA runtime and NVRTC libraries. Both primary source trees come with the EvidenceStore clone. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
 
 ```bash
 (
@@ -172,7 +172,7 @@ Once the build succeeds, keep the allocation open for the smoke test. A subseque
 
 ## 5. Run the five-turn smoke test
 
-This test uses the fixed MT-RAG manifest staged in Step 3 and the runtime built in Step 4. Its first start may download the pinned model to `common/`. It defaults to 90% GPU memory utilization and one active sequence. Set `ES2_PD_GPU_MEMORY_UTILIZATION` if the allocation needs a different GPU memory budget, or `ES2_PD_PORT_BASE` if the default loopback range is busy. A retry starts fresh serving processes in the same runtime. [Smoke launcher](../scripts/upstream_pd_smoke.sh)
+This test uses the fixed MT-RAG manifest staged in Step 3 and the runtime built in Step 4. Its first start may download the pinned model to `common/`. The launcher supplies the installed CUDA wheel library directory when FlashInfer links its kernels. The test defaults to 90% GPU memory utilization and one active sequence. Set `ES2_PD_GPU_MEMORY_UTILIZATION` if the allocation needs a different GPU memory budget, or `ES2_PD_PORT_BASE` if the default loopback range is busy. A retry starts fresh serving processes in the same runtime. [Smoke launcher](../scripts/upstream_pd_smoke.sh)
 
 ```bash
 (
@@ -187,22 +187,63 @@ This test uses the fixed MT-RAG manifest staged in Step 3 and the runtime built 
 )
 ```
 
-## 6. Read the results and release the allocation
+## 6. Expand to 5, 10, 15, or 20 conversations
+
+After the five-turn smoke passes, use the same allocation and compiled runtime to replay the frozen CLAPNQ Chat cohort. The cohort starts with the smoke conversation and includes 19 more distinct conversations. The launcher starts a fresh prefill and decode pair with a 4,096-token context. The longest prompt uses 2,671 tokens, and each turn requests eight generated tokens.
+
+The cohort contains selected, tokenized MT-RAG turns using the CLAPNQ passages and EvidenceStore's archived retrieval rankings. Its metadata records the source revision, hashes, and rendering method. [IBM MT-RAG benchmark](https://github.com/IBM/mt-rag-benchmark/tree/e0970de1b1207c2a9506adf238e6e1a22037e38a) · [CLAPNQ dataset](https://huggingface.co/datasets/PrimeQA/clapnq) · [Apache 2.0 license](../third_party/checkouts/vllm/LICENSE)
+
+Run the block below for all 20 conversations and cumulative checkpoints at 5, 10, 15, and 20. Change `--conversations 20` to `5`, `10`, or `15` to stop at that checkpoint. [Frozen cohort](../workloads/upstream_pd_clapnq_20.json.gz)
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  deployment="$workspace/nixl"
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/nixl"
+  launcher="${ES2_PD_REPLAY_SOURCE:-$root/source}"
+  bash "$launcher/scripts/upstream_pd_smoke.sh" "$workspace/common/manifest.json" "$root" \
+    "$deployment/results/$SLURM_JOB_ID" --conversations 20
+)
+```
+
+If the smoke passed earlier in the current allocation using a checkout without the cohort, clone the published launcher separately. The replay checks that its upstream source trees match the built runtime and records both EvidenceStore commits.
+
+```bash
+root="/tmp/$(id -un)/es2-upstream-pd/${SLURM_JOB_ID:?Run inside the allocation}/nixl"
+git clone --depth=1 --single-branch --no-tags --branch evidence_store_2_upstream_pd \
+  https://github.com/Kibnelson/evidence_store_2.git "$root/replay-source" &&
+  export ES2_PD_REPLAY_SOURCE="$root/replay-source"
+```
+
+Then run the cohort command above in the same shell.
+
+| Checkpoint | Conversations verified | Turns verified |
+| --- | ---: | ---: |
+| `checkpoint-05.json` | 5 | 34 |
+| `checkpoint-10.json` | 10 | 69 |
+| `checkpoint-15.json` | 15 | 107 |
+| `checkpoint-20.json` | 20 | 147 |
+
+Each checkpoint records cumulative prompt verification and decoder NIXL transfer, byte, and failure counts. The first turn must transfer KV over NIXL. Every turn must return the exact frozen prompt token IDs and generated tokens, with zero NIXL failures across the replay. The attempt directory keeps its cohort, per-turn responses, and raw counter snapshots. A completed run writes `summary.json`.
+
+## 7. Read the results and release the allocation
 
 Paste the results directory printed by the launcher. It is already on the shared filesystem.
 
 ```bash
 read -r -p 'Results directory: ' results
 cat "$results/summary.json"
-cat "$results/source-commit.txt" "$results/upstream-pins.tsv" "$results/gpus.csv"
+cat "$results/source-commit.txt" "$results/launcher-commit.txt" "$results/upstream-pins.tsv" "$results/gpus.csv"
 cat "$results/build-receipt.json"
 ```
 
-- All five turns return the exact prompt token IDs and generated tokens.
+- The smoke summary contains five verified turns. A cohort summary reports the selected conversation count and cumulative verified turns.
 - `cold_turn_nixl_delta` shows positive decoder bytes and transfers with zero failures. Later turns may reuse KV on D’s GPU.
 - The build receipt and logs record the project commit, source pins, and runtime used for the test.
 
-If a check fails, inspect the logs and metrics in this results directory. Rerun Step 5 after addressing a serving or replay issue.
+If a check fails, inspect the logs, responses, and metrics in this results directory. Rerun the failed smoke or cohort command after addressing the issue.
 
 After checking the evidence, you can reclaim the deployment’s job-local clone and build directory. The shared downloads, manifest, and results stay on the NFS mount. This command prompts before removing job files. Run `exit` from the GPU shell when you are done.
 

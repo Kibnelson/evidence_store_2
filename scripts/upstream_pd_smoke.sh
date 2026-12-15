@@ -3,10 +3,16 @@ set -euo pipefail
 set +m
 umask 077
 
-if [[ $# != 3 ]]; then
-  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR\n' "$0" >&2
+if [[ $# != 3 && ( $# != 5 || "$4" != --conversations ) ]]; then
+  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--conversations 5|10|15|20]\n' "$0" >&2
   exit 2
 fi
+conversations="${5:-1}"
+case "$conversations" in
+  1) max_context=2048 ;;
+  5|10|15|20) max_context=4096 ;;
+  *) printf 'Conversation count must be 1, 5, 10, 15, or 20.\n' >&2; exit 2 ;;
+esac
 : "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
 host="$(hostname -s)"
 case "$host" in
@@ -26,16 +32,13 @@ test -n "$p_gpu" && test -n "$d_gpu" && test -z "$extra_gpu" && test "$p_gpu" !=
 }
 export PATH="$HOME/.local/bin:$PATH"
 command -v curl setsid nvidia-smi
-source_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+launcher_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 manifest="$(realpath -e "$1")"
 manifest_sha=7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f
 printf '%s  %s\n' "$manifest_sha" "$manifest" | sha256sum -c -
 common="$(dirname "$manifest")"
 root="$(cd "$2" && pwd -P)"
-if [[ "$source_dir" != "$root/source" ]]; then
-  printf 'Run the launcher from the source checkout at %s/source.\n' "$root" >&2
-  exit 1
-fi
+source_dir="$root/source"
 mkdir -p "$3"
 results_dir="$(cd "$3" && pwd -P)"
 mkdir -p "$root/tmp"
@@ -44,6 +47,7 @@ flock -n 9
 df -h "$root"
 
 project_commit="$(git -C "$source_dir" rev-parse HEAD)"
+launcher_commit="$(git -C "$launcher_dir" rev-parse HEAD)"
 venv="$root/venv"
 python="$venv/bin/python"
 if [[ ! -r "$root/runtime-ready" || "$(<"$root/runtime-ready")" != "$project_commit" ||
@@ -52,6 +56,14 @@ if [[ ! -r "$root/runtime-ready" || "$(<"$root/runtime-ready")" != "$project_com
   printf 'Build the runtime for source commit %s in %s before running the smoke test.\n' \
     "$project_commit" "$root" >&2
   exit 1
+fi
+if [[ "$launcher_dir" != "$source_dir" ]]; then
+  built_sources="$(git -C "$source_dir" rev-parse "$project_commit:third_party/checkouts")"
+  launcher_sources="$(git -C "$launcher_dir" rev-parse "$launcher_commit:third_party/checkouts")"
+  if [[ "$built_sources" != "$launcher_sources" ]]; then
+    printf 'The launcher and built runtime use different upstream source trees.\n' >&2
+    exit 1
+  fi
 fi
 
 results="$(mktemp -d "$results_dir/results.XXXXXX")"
@@ -70,9 +82,15 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 printf '%s\n' "$project_commit" > "$results/source-commit.txt"
+printf '%s\n' "$launcher_commit" > "$results/launcher-commit.txt"
 cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$results/"
 cp -- "$source_dir/third_party/upstream/sources.tsv" "$results/upstream-pins.tsv"
 cp -- "$manifest" "$results/manifest.json"
+replay_args=(--conversations "$conversations" --max-context "$max_context")
+if [[ "$conversations" != 1 ]]; then
+  cp -- "$launcher_dir/workloads/upstream_pd_clapnq_20.json.gz" "$results/cohort.json.gz"
+  replay_args+=(--cohort "$results/cohort.json.gz")
+fi
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$results/gpus.csv"
 
 unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT
@@ -117,8 +135,8 @@ launch_engine() {
   CUDA_VISIBLE_DEVICES="$gpu" VLLM_PORT="$internal_port" VLLM_NIXL_SIDE_CHANNEL_PORT="$side_port" \
     setsid "$venv/bin/vllm" serve "$model" --host 127.0.0.1 --port "$port" \
     --revision "$revision" --tokenizer-revision "$revision" \
-    --tensor-parallel-size 1 --max-model-len 2048 --max-num-seqs 1 \
-    --max-num-batched-tokens 2048 --gpu-memory-utilization "$gpu_memory" \
+    --tensor-parallel-size 1 --max-model-len "$max_context" --max-num-seqs 1 \
+    --max-num-batched-tokens "$max_context" --gpu-memory-utilization "$gpu_memory" \
     --enforce-eager --enable-prefix-caching \
     --kv-transfer-config "{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\"}" \
     > "$results/$actor.log" 2>&1 9>&- &
@@ -146,100 +164,12 @@ setsid "$venv/bin/python" -B "$proxy" --host 127.0.0.1 --port "$proxy_port" \
 pids+=("$!")
 wait_http "${pids[2]}" "$proxy_port" healthcheck proxy
 
-"$venv/bin/python" -B - "$manifest" "$results" "$proxy_port" "$d_port" \
-  "$model" "$revision" <<'PY'
-import hashlib
-import json
-import sys
-import time
-from pathlib import Path
-from urllib.request import ProxyHandler, Request, build_opener
+"$python" -B "$launcher_dir/scripts/upstream_pd_nixl_replay.py" \
+  "$results/manifest.json" "$results" "$proxy_port" "$d_port" "${replay_args[@]}"
 
-from prometheus_client.parser import text_string_to_metric_families
-
-manifest_path, results_path, proxy_port, decode_port, model, revision = sys.argv[1:]
-results = Path(results_path)
-raw = Path(manifest_path).read_bytes()
-manifest_digest = hashlib.sha256(raw).hexdigest()
-if manifest_digest != "7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f":
-    sys.exit("Unexpected MT-RAG manifest SHA-256")
-manifest = json.loads(raw)
-conversation = "1534a095279f2cb888fb0bea17bd70da"
-turns = manifest["layouts"]["chat"]
-if (manifest["conversation_id"], manifest["model"], manifest["model_revision"]) != (
-    conversation, model, revision
-) or [(turn["turn"], len(turn["token_ids"])) for turn in turns] != list(
-    enumerate([702, 669, 723, 765, 851], 1)
-):
-    sys.exit("Unexpected conversation, model revision, or turn lengths")
-
-http = build_opener(ProxyHandler({}))
-metric_names = {
-    "vllm:nixl_bytes_transferred_sum": "bytes",
-    "vllm:nixl_bytes_transferred_count": "transfers",
-    "vllm:nixl_num_failed_transfers_total": "failures",
-}
-
-
-def decode_metrics(filename):
-    with http.open(f"http://127.0.0.1:{decode_port}/metrics", timeout=10) as response:
-        payload = response.read().decode("utf-8")
-    (results / filename).write_text(payload)
-    totals = {}
-    for family in text_string_to_metric_families(payload):
-        for sample in family.samples:
-            if sample.name in metric_names:
-                name = metric_names[sample.name]
-                totals[name] = totals.get(name, 0) + int(sample.value)
-    if set(totals) != set(metric_names.values()):
-        sys.exit(f"Missing native NIXL metrics in {filename}")
-    return totals
-
-
-before = decode_metrics("decode-before.prom")
-verified_turns = []
-for turn in turns:
-    number, ids = turn["turn"], turn["token_ids"]
-    if hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode()).hexdigest() != turn["prompt_sha256"]:
-        sys.exit(f"Turn {number} prompt token hash mismatch")
-    payload = dict(model=model, prompt=ids, add_special_tokens=False, return_token_ids=True,
-                   stream=False, temperature=0, max_tokens=8, ignore_eos=True)
-    request = Request(f"http://127.0.0.1:{proxy_port}/v1/completions",
-                      json.dumps(payload).encode(), {"Content-Type": "application/json"})
-    with http.open(request, timeout=180) as response:
-        body = response.read()
-    (results / f"turn-{number}.json").write_bytes(body)
-    completion = json.loads(body)
-    choice = completion["choices"][0]
-    if choice["prompt_token_ids"] != ids or completion["usage"]["prompt_tokens"] != len(ids):
-        sys.exit(f"Turn {number} returned different prompt tokens")
-    if not choice["token_ids"]:
-        sys.exit(f"Turn {number} returned no decode tokens")
-    verified_turns.append({"turn": number, "prompt_tokens": len(ids),
-                           "prompt_sha256": turn["prompt_sha256"]})
-    print(f"Turn {number} verified: {len(ids)} prompt tokens", flush=True)
-    if number == 1:
-        deadline = time.monotonic() + 30
-        while True:
-            cold = decode_metrics("decode-after-turn-1.prom")
-            if cold["failures"] != before["failures"]:
-                sys.exit("NIXL reported a failed transfer on Turn 1")
-            if cold["bytes"] > before["bytes"] and cold["transfers"] > before["transfers"]:
-                break
-            if time.monotonic() >= deadline:
-                sys.exit("No positive decoder NIXL transfer delta on cold Turn 1")
-            time.sleep(1)
-
-time.sleep(2)
-after = decode_metrics("decode-after.prom")
-if after["failures"] != before["failures"]:
-    sys.exit("NIXL reported a failed transfer during the replay")
-report = {"conversation_id": conversation, "layout": "chat", "turns": verified_turns,
-          "model": model, "model_revision": revision, "manifest_sha256": manifest_digest,
-          "cold_turn_nixl_delta": {key: cold[key] - before[key] for key in before},
-          "run_nixl_delta": {key: after[key] - before[key] for key in before}}
-(results / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
-PY
-
-cat "$results/summary.json"
-printf 'Upstream PD smoke passed. Results %s\n' "$results"
+if [[ "$conversations" == 1 ]]; then
+  cat "$results/summary.json"
+  printf 'Upstream PD smoke passed. Results %s\n' "$results"
+else
+  printf 'Upstream PD replay passed for %s conversations. Results %s\n' "$conversations" "$results"
+fi

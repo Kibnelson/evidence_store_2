@@ -22,15 +22,15 @@ The build uses the tracked source directories inside one disposable EvidenceStor
 ## Repository additions
 
 - The build script compiles vLLM from its tracked source in a job-local Python 3.12 and CUDA 13.2 environment and checks the installed dependencies. [Build script](scripts/upstream_pd_build.sh)
-- It launches two vLLM processes and the upstream vLLM proxy on loopback. It configures NIXL 1.5.2 over UCX and sets the handoff to fail if the decoder cannot load the KV.
+- The smoke launcher starts two vLLM processes and the upstream vLLM proxy on loopback. It configures NIXL 1.5.2 over UCX and sets the handoff to fail if the decoder cannot load the KV.
 - The vLLM and LMCache source trees match the commits above byte-for-byte. The optional source audit checks their Git tree IDs and clean working files. [Source integrity rules](AGENTS.md)
 
 ## Slurm smoke test
 
 Run on `gpu-grad-01` with two allocated GPUs. The one EvidenceStore checkout and its runtime live under `/tmp/$(id -un)/es2-upstream-pd/<job>/nixl`. Model and package downloads are shared in `/home/slurm/llminference/$(id -un)/es2-upstream-pd/common/`. Attempt logs and metrics go under `nixl/results/<job>/` on that shared mount.
 
-The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first and then runs a fixed five-turn Chat conversation in the same allocation.
+The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first and then runs a fixed five-turn Chat conversation in the same allocation. A larger replay reuses the compiled runtime and supports cumulative checks at 5, 10, 15, and 20 distinct conversations.
 
-In the printed results directory, `summary.json` should report five matching prompt token sequences, generated tokens for every turn, and positive decoder NIXL bytes and transfers with zero failures on the cold first turn. `build-receipt.json`, `source-commit.txt`, and `upstream-pins.tsv` record the runtime and the source revisions.
+In the printed results directory, `summary.json` should report five matching prompt token sequences, generated tokens for every turn, and positive decoder NIXL bytes and transfers with zero failures on the cold first turn. `build-receipt.json`, `source-commit.txt`, `launcher-commit.txt`, and `upstream-pins.tsv` record the runtime and source revisions.
 
-Live Slurm validation of the full source build and smoke test is pending.
+Slurm job `31883` passed all five smoke turns with a source build and the NVRTC and FlashInfer linker settings that the current launchers supply.
