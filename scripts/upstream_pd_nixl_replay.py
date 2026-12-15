@@ -85,10 +85,12 @@ def load_conversations(manifest_path, cohort_path, count, max_context):
     return conversations, hashlib.sha256(raw).hexdigest()
 
 
-def decode_metrics(http, port, output):
+def fetch_metrics(http, port):
     with http.open(f"http://127.0.0.1:{port}/metrics", timeout=10) as response:
-        payload = response.read().decode("utf-8")
-    output.write_text(payload)
+        return response.read().decode("utf-8")
+
+
+def nixl_counters(payload, source):
     totals = {}
     for family in text_string_to_metric_families(payload):
         for sample in family.samples:
@@ -96,8 +98,14 @@ def decode_metrics(http, port, output):
                 name = METRIC_NAMES[sample.name]
                 totals[name] = totals.get(name, 0) + int(sample.value)
     if totals.keys() != set(METRIC_NAMES.values()):
-        raise ValueError(f"Missing native NIXL metrics in {output.name}")
+        raise ValueError(f"Missing native NIXL metrics in {source}")
     return totals
+
+
+def decode_metrics(http, port, output):
+    payload = fetch_metrics(http, port)
+    output.write_text(payload)
+    return nixl_counters(payload, output.name)
 
 
 def metrics_delta(before, after):
@@ -120,13 +128,13 @@ def cold_turn_delta(http, port, output, before):
         time.sleep(1)
 
 
-def replay_turn(http, port, output, turn):
+def replay_turn(http, port, output, turn, *, timeout=180):
     ids = turn["token_ids"]
     payload = dict(model=MODEL, prompt=ids, add_special_tokens=False, return_token_ids=True,
                    stream=False, temperature=0, max_tokens=OUTPUT_TOKENS, ignore_eos=True)
     request = Request(f"http://127.0.0.1:{port}/v1/completions",
                       json.dumps(payload).encode(), {"Content-Type": "application/json"})
-    with http.open(request, timeout=180) as response:
+    with http.open(request, timeout=timeout) as response:
         body = response.read()
     output.write_bytes(body)
     completion = json.loads(body)

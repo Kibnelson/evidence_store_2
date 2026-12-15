@@ -3,15 +3,17 @@ set -euo pipefail
 set +m
 umask 077
 
-if [[ $# != 3 && ( $# != 5 || "$4" != --conversations ) ]]; then
-  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--conversations 5|10|15|20]\n' "$0" >&2
+if [[ $# != 3 && ( $# != 5 || ( "$4" != --conversations && "$4" != --concurrent ) ) ]]; then
+  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--conversations 5|10|15|20 | --concurrent 5|10|15|20|25]\n' "$0" >&2
   exit 2
 fi
+mode="${4:---conversations}"
 conversations="${5:-1}"
-case "$conversations" in
-  1) max_context=2048 ;;
-  5|10|15|20) max_context=4096 ;;
-  *) printf 'Conversation count must be 1, 5, 10, 15, or 20.\n' >&2; exit 2 ;;
+case "$mode:$conversations" in
+  --conversations:1) max_context=2048 ;;
+  --conversations:5|--conversations:10|--conversations:15|--conversations:20) max_context=4096 ;;
+  --concurrent:5|--concurrent:10|--concurrent:15|--concurrent:20|--concurrent:25) max_context=4096 ;;
+  *) printf 'Unsupported conversation count for %s: %s\n' "$mode" "$conversations" >&2; exit 2 ;;
 esac
 : "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
 host="$(hostname -s)"
@@ -87,8 +89,17 @@ cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$result
 cp -- "$source_dir/third_party/upstream/sources.tsv" "$results/upstream-pins.tsv"
 cp -- "$manifest" "$results/manifest.json"
 replay_args=(--conversations "$conversations" --max-context "$max_context")
+client=upstream_pd_nixl_replay.py
+cohort=upstream_pd_clapnq_20.json.gz
+scheduler_args=(--max-model-len "$max_context")
+if [[ "$mode" == --concurrent ]]; then
+  client=upstream_pd_nixl_load.py
+  cohort=upstream_pd_clapnq_25.json.gz
+else
+  scheduler_args+=(--max-num-seqs 1 --max-num-batched-tokens "$max_context")
+fi
 if [[ "$conversations" != 1 ]]; then
-  cp -- "$launcher_dir/workloads/upstream_pd_clapnq_20.json.gz" "$results/cohort.json.gz"
+  cp -- "$launcher_dir/workloads/$cohort" "$results/cohort.json.gz"
   replay_args+=(--cohort "$results/cohort.json.gz")
 fi
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$results/gpus.csv"
@@ -108,6 +119,9 @@ if ! [[ "$base" =~ ^[1-9][0-9]{0,4}$ ]] || (( base < 1024 || base > 65529 )); th
   exit 1
 fi
 p_port=$base d_port=$((base + 1)) proxy_port=$((base + 2))
+if [[ "$mode" == --concurrent ]]; then
+  replay_args+=(--prefill-port "$p_port")
+fi
 "$venv/bin/python" - "$base" <<'PY'
 import socket
 import sys
@@ -135,8 +149,7 @@ launch_engine() {
   CUDA_VISIBLE_DEVICES="$gpu" VLLM_PORT="$internal_port" VLLM_NIXL_SIDE_CHANNEL_PORT="$side_port" \
     setsid "$venv/bin/vllm" serve "$model" --host 127.0.0.1 --port "$port" \
     --revision "$revision" --tokenizer-revision "$revision" \
-    --tensor-parallel-size 1 --max-model-len "$max_context" --max-num-seqs 1 \
-    --max-num-batched-tokens "$max_context" --gpu-memory-utilization "$gpu_memory" \
+    --tensor-parallel-size 1 "${scheduler_args[@]}" --gpu-memory-utilization "$gpu_memory" \
     --enforce-eager --enable-prefix-caching \
     --kv-transfer-config "{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\"}" \
     > "$results/$actor.log" 2>&1 9>&- &
@@ -164,10 +177,12 @@ setsid "$venv/bin/python" -B "$proxy" --host 127.0.0.1 --port "$proxy_port" \
 pids+=("$!")
 wait_http "${pids[2]}" "$proxy_port" healthcheck proxy
 
-"$python" -B "$launcher_dir/scripts/upstream_pd_nixl_replay.py" \
+"$python" -B "$launcher_dir/scripts/$client" \
   "$results/manifest.json" "$results" "$proxy_port" "$d_port" "${replay_args[@]}"
 
-if [[ "$conversations" == 1 ]]; then
+if [[ "$mode" == --concurrent ]]; then
+  printf 'Upstream PD replay passed for %s concurrent conversations. Results %s\n' "$conversations" "$results"
+elif [[ "$conversations" == 1 ]]; then
   cat "$results/summary.json"
   printf 'Upstream PD smoke passed. Results %s\n' "$results"
 else

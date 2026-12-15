@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Replay overlapping conversations and preserve both workers' native metrics."""
+
+import argparse
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+import gzip
+import json
+from pathlib import Path
+from threading import Barrier, Event
+import time
+from urllib.request import ProxyHandler, build_opener
+
+from prometheus_client.parser import text_string_to_metric_families
+
+from upstream_pd_nixl_replay import (
+    MODEL,
+    MODEL_REVISION,
+    fetch_metrics,
+    load_conversations,
+    metrics_delta,
+    nixl_counters,
+    replay_turn,
+    write_report,
+)
+
+
+SCRAPE_INTERVAL_SECONDS = 0.25
+SCHEDULER_GAUGES = (
+    "vllm:num_requests_running",
+    "vllm:num_requests_waiting",
+    "vllm:kv_cache_usage_perc",
+)
+LABELED_GAUGES = {
+    "vllm:num_requests_waiting_by_reason": "reason",
+    "vllm:num_requests_kv_fetch_by_stage": "stage",
+}
+
+
+def scrape(http, ports, stream, phase, peaks):
+    snapshots = {}
+    for role, port in ports.items():
+        payload = fetch_metrics(http, port)
+        stream.write(json.dumps({
+            "timestamp_unix_ns": time.time_ns(),
+            "worker": role,
+            "phase": phase,
+            "prometheus": payload,
+        }) + "\n")
+        for family in text_string_to_metric_families(payload):
+            for sample in family.samples:
+                label = LABELED_GAUGES.get(sample.name)
+                if sample.name in SCHEDULER_GAUGES:
+                    key = sample.name
+                elif label and label in sample.labels:
+                    key = f'{sample.name}{{{label}="{sample.labels[label]}"}}'
+                else:
+                    continue
+                previous = peaks[role].get(key, sample.value)
+                peaks[role][key] = max(previous, sample.value)
+        snapshots[role] = payload
+    stream.flush()
+    return snapshots
+
+
+def replay_conversation(conversation, proxy_port, output, start, stop):
+    http = build_opener(ProxyHandler({}))
+    start.wait(timeout=30)
+    receipts = []
+    for turn in conversation["turns"]:
+        if stop.is_set():
+            break
+        receipts.append(replay_turn(
+            http, proxy_port, output / f"turn-{turn['turn']}.json", turn, timeout=900
+        ))
+    identifier = conversation["conversation_id"]
+    if len(receipts) == len(conversation["turns"]):
+        print(f"Conversation {identifier}: {len(receipts)} turns verified", flush=True)
+    return {"conversation_id": identifier, "turns": receipts}
+
+
+def run(args):
+    conversations, cohort_digest = load_conversations(
+        args.manifest, args.cohort, args.conversations, args.max_context
+    )
+    results = args.results
+    ports = {"prefill": args.prefill_port, "decode": args.decode_port}
+    peaks = {role: {} for role in ports}
+    outputs = [results / "conversations" / row["conversation_id"] for row in conversations]
+    for output in outputs:
+        output.mkdir(parents=True)
+
+    http = build_opener(ProxyHandler({}))
+    start = Barrier(len(conversations) + 1)
+    stop = Event()
+    with gzip.open(results / "native-metrics.jsonl.gz", "wt", compresslevel=1) as stream:
+        before = scrape(http, ports, stream, "before", peaks)
+        with ThreadPoolExecutor(max_workers=len(conversations)) as executor:
+            futures = []
+            try:
+                for conversation, output in zip(conversations, outputs, strict=True):
+                    futures.append(executor.submit(
+                        replay_conversation, conversation, args.proxy_port, output, start, stop
+                    ))
+                print(f"Starting {len(conversations)} concurrent conversations", flush=True)
+                start.wait(timeout=30)
+                pending = set(futures)
+                while pending:
+                    scrape(http, ports, stream, "during", peaks)
+                    done, pending = wait(
+                        pending, timeout=SCRAPE_INTERVAL_SECONDS, return_when=FIRST_EXCEPTION
+                    )
+                    for future in done:
+                        future.result()
+            except BaseException:
+                stop.set()
+                start.abort()
+                raise
+        # The asynchronous NIXL statistics need a final scrape after publication.
+        time.sleep(2)
+        after = scrape(http, ports, stream, "after", peaks)
+
+    verified = [future.result() for future in futures]
+    for role in ports:
+        (results / f"{role}-before.prom").write_text(before[role])
+        (results / f"{role}-after.prom").write_text(after[role])
+    nixl = metrics_delta(nixl_counters(before["decode"], "decode baseline"),
+                         nixl_counters(after["decode"], "decode final scrape"))
+    if not nixl["bytes"] or not nixl["transfers"]:
+        raise ValueError("No positive decoder NIXL transfer delta during the concurrent replay")
+    write_report(results / "summary.json", {
+        "layout": "chat",
+        "model": MODEL,
+        "model_revision": MODEL_REVISION,
+        "max_model_len": args.max_context,
+        "cohort_sha256": cohort_digest,
+        "concurrent_conversations": args.conversations,
+        "conversations_verified": len(verified),
+        "turns_verified": sum(len(row["turns"]) for row in verified),
+        "metrics_scrape_interval_seconds": SCRAPE_INTERVAL_SECONDS,
+        "peak_native_gauges": peaks,
+        "run_nixl_delta": nixl,
+        "conversations": verified,
+    })
+    for role, gauges in peaks.items():
+        peak = gauges.get("vllm:num_requests_waiting")
+        print(f"{role} peak sampled waiting requests: {peak if peak is not None else 'unavailable'}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("results", type=Path)
+    parser.add_argument("proxy_port", type=int)
+    parser.add_argument("decode_port", type=int)
+    parser.add_argument("--prefill-port", type=int, required=True)
+    parser.add_argument("--cohort", type=Path, required=True)
+    parser.add_argument("--conversations", type=int, choices=(5, 10, 15, 20, 25), required=True)
+    parser.add_argument("--max-context", type=int, required=True)
+    args = parser.parse_args()
+    try:
+        run(args)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as error:
+        parser.exit(1, f"Concurrent MT-RAG replay failed: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

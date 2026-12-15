@@ -29,7 +29,7 @@ The build uses the tracked source directories inside one disposable EvidenceStor
 
 Run on `gpu-grad-01` with two allocated GPUs. The one EvidenceStore checkout and its runtime live under `/tmp/$(id -un)/es2-upstream-pd/<job>/nixl`. Model and package downloads are shared in `/home/slurm/llminference/$(id -un)/es2-upstream-pd/common/`. Attempt logs and metrics go under `nixl/results/<job>/` on that shared mount.
 
-The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first and then runs a fixed five-turn Chat conversation in the same allocation. A larger replay reuses the compiled runtime and supports cumulative checks at 5, 10, 15, and 20 distinct conversations.
+The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first and then runs a fixed five-turn Chat conversation in the same allocation. The serial replay supports checkpoints at 5, 10, 15, and 20 distinct conversations. The concurrent sweep starts 5, 10, 20, or 25 conversations together per load level and captures the native vLLM metrics from both workers.
 
 In the printed results directory, `summary.json` should report five matching prompt token sequences, generated tokens for every turn, and positive decoder NIXL bytes and transfers with zero failures on the cold first turn. `build-receipt.json`, `source-commit.txt`, `launcher-commit.txt`, and `upstream-pins.tsv` record the runtime and source revisions.
 

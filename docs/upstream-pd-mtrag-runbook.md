@@ -228,7 +228,48 @@ Then run the cohort command above in the same shell.
 
 Each checkpoint records cumulative prompt verification and decoder NIXL transfer, byte, and failure counts. The first turn must transfer KV over NIXL. Every turn must return the exact frozen prompt token IDs and generated tokens, with zero NIXL failures across the replay. The attempt directory keeps its cohort, per-turn responses, and raw counter snapshots. A completed run writes `summary.json`.
 
-## 7. Read the results and release the allocation
+## 7. Test concurrent conversations with native vLLM metrics
+
+Run this sweep to start 5, 10, 20, and 25 distinct conversations at once within each load level. Each conversation sends its next turn after receiving the previous response. Each load level starts a fresh prefill/decode pair in the same compiled runtime. vLLM uses its default scheduler limits, and all levels use the same model, 4,096-token context, and GPU memory setting.
+
+The first 20 conversations are the same as Step 6. The extended cohort adds five complete Chat conversations with archived retrieval ranks. Load levels use the first 5, 10, 20, and 25 conversations, yielding 34, 69, 147, and 191 turns. [Concurrent cohort](../workloads/upstream_pd_clapnq_25.json.gz)
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/nixl"
+  launcher="${ES2_PD_REPLAY_SOURCE:-$root/source}"
+  failures=0
+
+  for count in 5 10 20 25; do
+    printf '\nRunning %s concurrent conversations\n' "$count"
+    status=0
+    bash "$launcher/scripts/upstream_pd_smoke.sh" "$workspace/common/manifest.json" "$root" \
+      "$workspace/nixl/results/$SLURM_JOB_ID" --concurrent "$count" || status=$?
+    case "$status" in
+      0) ;;
+      130|143) exit "$status" ;;
+      *) printf '%s-conversation run exited with status %s\n' "$count" "$status" >&2
+         failures=$((failures + 1)) ;;
+    esac
+  done
+  test "$failures" -eq 0
+)
+```
+
+Each attempt has its own results directory. `native-metrics.jsonl.gz` keeps the full Prometheus output from P and D, sampled about four times per second. Completed runs also include final snapshots and a `summary.json` with the conversation count and peak sampled native gauges. Compare wait reasons, decode KV fetch stages, and KV cache usage to see where requests spent time waiting. [vLLM production metrics](https://docs.vllm.ai/en/stable/usage/metrics/)
+
+| Native metric | What it shows |
+| --- | --- |
+| `vllm:num_requests_running` | Requests in execution batches. |
+| `vllm:num_requests_waiting` and `vllm:num_requests_waiting_by_reason` | Queue depth and the split between capacity and deferred work. |
+| `vllm:request_queue_time_seconds` | Queue-time histogram, including waits between scrapes. |
+| `vllm:kv_cache_usage_perc` | KV cache usage as a fraction of capacity. |
+| `vllm:num_requests_kv_fetch_by_stage` | The decode worker's outstanding KV loads by stage. |
+
+## 8. Read the results and release the allocation
 
 Paste the results directory printed by the launcher. It is already on the shared filesystem.
 
