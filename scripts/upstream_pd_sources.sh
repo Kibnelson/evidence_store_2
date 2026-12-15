@@ -31,49 +31,12 @@ verify_snapshot() {
   printf '%s %s %s clean tracked snapshot\n' "$source_path" "$pin" "$tree"
 }
 
-verify_build() {
-  local build="$1"
-  if [[ "$(git -C "$build" rev-parse --show-toplevel)" != "$build" ||
-        "$(git -C "$build" rev-parse HEAD)" != "$pin" ||
-        "$(git -C "$build" rev-parse 'HEAD^{tree}')" != "$tree" ||
-        -n "$(git -C "$build" remote)" ]] ||
-     git -C "$build" symbolic-ref -q HEAD >/dev/null; then
-    printf 'Detached build checkout verification failed for %s\n' "$build" >&2
-    return 1
-  fi
-  git -C "$build" diff --exit-code HEAD --
-}
+if [[ $# != 1 || "$1" != verify ]]; then
+  printf 'Usage: %s verify\n' "$0" >&2
+  exit 2
+fi
 
-case "$#:${1:-}" in
-  1:verify)
-    for component in vllm lmcache; do
-      read_source "$component"
-      verify_snapshot
-    done
-    ;;
-  3:materialize|3:check-build)
-    read_source "$2"
-    build="$(cd "$(dirname "$3")" && pwd -P)/$(basename "$3")"
-    if [[ "$1" == materialize && ! -e "$build" ]]; then
-      verify_snapshot
-      stage="$(mktemp -d "$(dirname "$build")/.${2}-source.XXXXXX")"
-      trap 'rm -rf -- "$stage"' EXIT
-      git -C "$project" archive "HEAD:$source_path" | tar -xf - -C "$stage"
-      git init --quiet --template= "$stage"
-      git -C "$stage" config core.autocrlf false
-      git -C "$stage" add --all --force
-      test "$(git -C "$stage" write-tree)" = "$tree"
-      test "$(git -C "$stage" hash-object -w -t commit "$commit_file")" = "$pin"
-      # A single-commit shallow boundary keeps Git from looking for upstream history.
-      printf '%s\n' "$pin" > "$stage/.git/shallow"
-      git -C "$stage" checkout --quiet --detach "$pin"
-      verify_build "$stage"
-      mv -T -- "$stage" "$build"
-    fi
-    verify_build "$build"
-    ;;
-  *)
-    printf 'Usage: %s verify | materialize COMPONENT DIRECTORY | check-build COMPONENT DIRECTORY\n' "$0" >&2
-    exit 2
-    ;;
-esac
+for component in vllm lmcache; do
+  read_source "$component"
+  verify_snapshot
+done
