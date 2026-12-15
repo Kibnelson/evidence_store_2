@@ -44,7 +44,7 @@ module load slurm &&
   command -v srun &&
   scontrol -o show node gpu-grad-01 &&
   srun -p all -A oana2026 -q research12h -N 1 -w gpu-grad-01 \
-    --gpus=2 -c 16 --mem=48G -t 04:00:00 --pty /bin/bash -l
+    --gpus=2 -c 16 --mem=48G -t 12:00:00 --pty /bin/bash -l
 ```
 
 At the `gpu-grad-01` prompt, check the allocation, driver, and free space on node-local `/tmp`. Verify that the shared filesystem is mounted for downloads and results.
@@ -166,7 +166,9 @@ The build compiles vLLM from the tracked source in the job checkout and builds L
 )
 ```
 
-If the build stops, inspect `build.log` under the job root. Once the build succeeds, keep the allocation open for the smoke test. A subsequent campaign in this allocation can reuse the built runtime.
+If the build stops, inspect `build.log` under the job root. If Slurm ends the allocation, check its state from the login node with `sacct -j JOB_ID --format=JobID,State,Elapsed,Timelimit,ReqMem,MaxRSS`. After a timeout, start a new 12-hour allocation and repeat Steps 2 through 4. The new job uses fresh local build scratch and reuses the manifest and downloads on shared storage.
+
+Once the build succeeds, keep the allocation open for the smoke test. A subsequent campaign in the same allocation can reuse the built runtime.
 
 ## 5. Run the five-turn smoke test
 
