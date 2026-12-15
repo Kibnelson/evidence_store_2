@@ -90,10 +90,17 @@ python="$venv/bin/python"
   CUDA_HOME="$("$python" -c 'import sysconfig; print(sysconfig.get_path("purelib") + "/nvidia/cu13")')"
   export CUDA_HOME CUDAToolkit_ROOT="$CUDA_HOME" CUDA_INC_PATH="$CUDA_HOME/include/cccl"
   export PATH="$CUDA_HOME/bin:$PATH"
-  if [[ ! -e "$CUDA_HOME/lib/libcudart.so" ]]; then
-    test -f "$CUDA_HOME/lib/libcudart.so.13"
-    ln -s libcudart.so.13 "$CUDA_HOME/lib/libcudart.so"
-  fi
+  # The CUDA wheels can ship versioned libraries without the names CMake links against.
+  for library in libcudart libnvrtc; do
+    link="$CUDA_HOME/lib/$library.so"
+    if [[ ! -e "$link" ]]; then
+      if [[ ! -f "$link.13" ]]; then
+        printf 'CUDA 13.2 is missing %s and %s.\n' "$link" "$link.13" >&2
+        exit 1
+      fi
+      ln -sfn "$library.so.13" "$link"
+    fi
+  done
   cuda_version="$("$CUDA_HOME/bin/nvcc" --version)"
   printf '%s\n' "$cuda_version"
   if [[ "$cuda_version" != *'release 13.2,'* ]]; then
