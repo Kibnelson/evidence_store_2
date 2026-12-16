@@ -3,10 +3,20 @@ set -euo pipefail
 set +m
 umask 077
 
-if [[ $# != 3 ]]; then
-  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR\n' "$0" >&2
+if [[ $# != 3 && ( $# != 5 || "$4" != --concurrent ) ]]; then
+  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20]\n' "$0" >&2
   exit 2
 fi
+conversations="${5:-1}"
+case "${4:-smoke}:$conversations" in
+  smoke:1)
+    phases=(cache-probe pd)
+    scheduler_args=(--max-model-len 2048 --max-num-seqs 1 --max-num-batched-tokens 2048) ;;
+  --concurrent:5|--concurrent:10|--concurrent:20)
+    phases=(pd)
+    scheduler_args=(--max-model-len 4096) ;;
+  *) printf 'Unsupported concurrent conversation count: %s\n' "$conversations" >&2; exit 2 ;;
+esac
 : "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
 host="$(hostname -s)"
 case "$host" in
@@ -24,18 +34,19 @@ if [[ -z "$p_gpu" || -z "$d_gpu" || -n "$extra_gpu" || "$p_gpu" == "$d_gpu" ]]; 
   printf 'Expected two distinct Slurm GPU devices\n' >&2
   exit 1
 fi
-source_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-mode="$(cat "$source_dir/deployment")"
+launcher_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+mode="$(cat "$launcher_dir/deployment")"
 case "$mode" in mp|p2p) ;; *) exit 2 ;; esac
+if [[ "$conversations" != 1 && "$mode" != mp ]]; then
+  printf 'Concurrent replay is available for the shared MP deployment.\n' >&2
+  exit 2
+fi
 manifest="$(realpath "$1")"
 manifest_sha=7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f
 printf '%s  %s\n' "$manifest_sha" "$manifest" | sha256sum -c -
 common="$(dirname "$manifest")"
 root="$(cd "$2" && pwd -P)"
-if [[ "$source_dir" != "$root/source" ]]; then
-  printf 'Run the launcher from the source checkout at %s/source.\n' "$root" >&2
-  exit 1
-fi
+source_dir="$root/source"
 mkdir -p "$3"
 results_dir="$(cd "$3" && pwd -P)"
 exec 9>"$root/.smoke.lock"
@@ -45,6 +56,7 @@ command -v curl setsid nvidia-smi
 df -h "$root"
 
 project_commit="$(git -C "$source_dir" rev-parse HEAD)"
+launcher_commit="$(git -C "$launcher_dir" rev-parse HEAD)"
 venv="$root/venv"
 python="$venv/bin/python"
 if [[ ! -r "$root/runtime-ready" || "$(<"$root/runtime-ready")" != "$project_commit" ||
@@ -53,6 +65,14 @@ if [[ ! -r "$root/runtime-ready" || "$(<"$root/runtime-ready")" != "$project_com
   printf 'Build the runtime for source commit %s in %s before running the smoke test.\n' \
     "$project_commit" "$root" >&2
   exit 1
+fi
+if [[ "$launcher_dir" != "$source_dir" ]]; then
+  built_sources="$(git -C "$source_dir" rev-parse "$project_commit:third_party/checkouts")"
+  launcher_sources="$(git -C "$launcher_dir" rev-parse "$launcher_commit:third_party/checkouts")"
+  if [[ "$built_sources" != "$launcher_sources" || "$mode" != "$(cat "$source_dir/deployment")" ]]; then
+    printf 'Use a launcher with the same deployment and upstream source trees as the built runtime.\n' >&2
+    exit 1
+  fi
 fi
 
 report="$(mktemp -d "$results_dir/results.XXXXXX")"
@@ -76,9 +96,13 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 printf '%s\n' "$project_commit" > "$report/source-commit.txt"
+printf '%s\n' "$launcher_commit" > "$report/launcher-commit.txt"
 cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$report/"
 cp -- "$source_dir/third_party/upstream/sources.tsv" "$report/upstream-pins.tsv"
 cp -- "$manifest" "$report/manifest.json"
+if [[ "$conversations" != 1 ]]; then
+  cp -- "$launcher_dir/workloads/upstream_pd_clapnq_25.json.gz" "$report/cohort.json.gz"
+fi
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$report/gpus.csv"
 
 unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT
@@ -169,8 +193,7 @@ launch_engine() {
     VLLM_NIXL_SIDE_CHANNEL_PORT="$side_port" \
     "$venv/bin/vllm" serve "$model" --host 127.0.0.1 --port "$port" \
     --revision "$revision" --tokenizer-revision "$revision" \
-    --tensor-parallel-size 1 --max-model-len 2048 --max-num-seqs 1 \
-    --max-num-batched-tokens 2048 --gpu-memory-utilization "$gpu_memory" \
+    --tensor-parallel-size 1 "${scheduler_args[@]}" --gpu-memory-utilization "$gpu_memory" \
     --enforce-eager --enable-prefix-caching --kv-transfer-config "$connector"
 }
 
@@ -179,7 +202,7 @@ if [[ "$mode" == p2p ]]; then
 fi
 peer_probe=()
 if [[ "$mode" == p2p ]]; then peer_probe=(--require-p2p); fi
-for phase in cache-probe pd; do
+for phase in "${phases[@]}"; do
   results="$report/$phase"
   mkdir "$results"
   if [[ "$mode" == p2p ]]; then start_p2p; else start_shared_mp; fi
@@ -194,7 +217,7 @@ for phase in cache-probe pd; do
   curl --noproxy '*' --max-time 10 -fs "http://127.0.0.1:$((d_cache_port + 1))/status" \
     > "$results/cache-decode-status.json"
   if [[ "$phase" == cache-probe ]]; then
-    "$python" -B "$source_dir/scripts/upstream_pd_replay.py" "$manifest" "$results" \
+    "$python" -B "$launcher_dir/scripts/upstream_pd_replay.py" "$manifest" "$results" \
       "$p_port" "$d_port" "$model" "$revision" \
       --seed-metrics-port "$((p_cache_port + 1))" --reuse-metrics-port "$((d_cache_port + 1))" \
       "${peer_probe[@]}"
@@ -204,10 +227,21 @@ for phase in cache-probe pd; do
       --prefiller-hosts 127.0.0.1 --prefiller-ports "$p_port" \
       --decoder-hosts 127.0.0.1 --decoder-ports "$d_port"
     wait_http "$last_pid" "$proxy_port" healthcheck proxy
-    "$python" -B "$source_dir/scripts/upstream_pd_replay.py" "$manifest" "$results" \
-      "$proxy_port" "$d_port" "$model" "$revision"
+    if [[ "$conversations" == 1 ]]; then
+      "$python" -B "$launcher_dir/scripts/upstream_pd_replay.py" "$manifest" "$results" \
+        "$proxy_port" "$d_port" "$model" "$revision"
+    else
+      "$python" -B "$launcher_dir/scripts/upstream_pd_mp_load.py" "$report/manifest.json" "$results" \
+        "$proxy_port" "$d_port" --prefill-port "$p_port" --cache-port "$((p_cache_port + 1))" \
+        --cohort "$report/cohort.json.gz" --conversations "$conversations" --max-context 4096 \
+        --gpu-memory-utilization "$gpu_memory"
+    fi
   fi
   stop_processes
   base=$((base + 20))
 done
-printf 'Upstream %s cache and PD smoke passed. Results %s\n' "$mode" "$report"
+if [[ "$conversations" == 1 ]]; then
+  printf 'Upstream %s cache and PD smoke passed. Results %s\n' "$mode" "$report"
+else
+  printf 'Upstream MP PD replay passed for %s concurrent conversations. Results %s\n' "$conversations" "$report"
+fi

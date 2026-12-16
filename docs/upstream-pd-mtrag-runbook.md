@@ -187,9 +187,44 @@ This test uses the fixed MT-RAG manifest staged in Step 3 and the runtime built 
 )
 ```
 
-## 6. Read the results and release the allocation
+## 6. Run 5, 10, and 20 concurrent conversations
 
-Paste the results directory printed by the launcher. It is already on the shared filesystem.
+Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts a fresh P, D, and shared LMCache CPU server. The workers use a 4,096-token context and vLLM's default scheduler limits. LMCache uses 8 GiB and 256-token chunks. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [NIXL-only baseline](https://github.com/Kibnelson/evidence_store_2/blob/0355f354d062f702b2718f9fcb36f7079f77966d/reports/upstream-pd/nixl-concurrent-31883/README.md)
+
+Run in the same allocation after Step 5. The launcher can reuse that runtime through `ES2_PD_REPLAY_SOURCE` when the launcher checkout and built runtime have the same deployment and tracked upstream source trees. Both commits are recorded in the results.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp"
+  launcher="${ES2_PD_REPLAY_SOURCE:-$root/source}"
+  results_dir="$workspace/mp/results/$SLURM_JOB_ID"
+  mkdir -p "$results_dir"
+  campaign="$(mktemp -d "$results_dir/concurrent.XXXXXX")"
+  printf 'Campaign directory %s\n' "$campaign"
+
+  for count in 5 10 20; do
+    printf '\nRunning %s concurrent conversations\n' "$count"
+    bash "$launcher/scripts/upstream_pd_smoke.sh" "$workspace/common/manifest.json" \
+      "$root" "$campaign" --concurrent "$count"
+  done
+
+  "$root/venv/bin/python" -B "$launcher/scripts/upstream_pd_mp_report.py" \
+    "$campaign" --output "$campaign/README.md"
+  cat "$campaign/README.md"
+)
+```
+
+- Each `results.*/pd` contains the native Prometheus scrapes from P, D, and the shared LMCache server. `native-metrics.jsonl.gz` stores the time series, and `*-before.prom` and `*-after.prom` retain the endpoint snapshots. Compare queue depth, queue time, and GPU KV usage on both workers.
+- Shared LMCache metrics show tokens requested and found, chunks committed to CPU, chunks restored to a GPU, and peak CPU cache occupancy. A token found during lookup can still be supplied by another connector. The loaded-chunk counter records actual restores. [Pinned LMCache metric definitions](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/observability/metrics.rst)
+- Both connectors can check a request. The first connector with a match supplies the external KV. NIXL is first on D, and LMCache can supply a match when NIXL offers no tokens. The cache-only probe in Step 5 independently verifies cross-engine reuse from shared CPU. [Pinned vLLM connector selection](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py#L492-L539)
+- To build a side-by-side report, add `--nixl` with the directory of the published NIXL results. Add `--cache-probe` with the path to Step 5's `cache-probe/summary.json` to include the direct cross-engine reuse measurement. The report script also runs on a workstation with Python 3.10 or newer. [Report script](../scripts/upstream_pd_mp_report.py)
+
+## 7. Read the results and release the allocation
+
+For the concurrent campaign, read `README.md` from the campaign directory printed in Step 6. To review the original smoke, paste its results directory below. Both are already on the shared filesystem.
 
 ```bash
 read -r -p 'Results directory: ' results

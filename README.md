@@ -37,4 +37,6 @@ The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first
 - `pd/summary.json` verifies all five frozen MT-RAG prompts and a positive NIXL transfer with zero failures on the first cold turn.
 - `build-receipt.json`, `source-commit.txt`, and `upstream-pins.tsv` record the runtime and the source revisions. [Replay and pass checks](scripts/upstream_pd_replay.py)
 
-Live Slurm validation of the full source build and smoke test is pending.
+The source build and both smoke checks passed on `gpu-grad-01` in job `31926`. The cache probe restored 512 tokens in two chunks into the cold decode GPU. The five-turn PD replay recorded five NIXL transfers with zero failures.
+
+Step 6 of the runbook replays 5, 10, and 20 concurrent conversations. The report combines native queue and GPU KV metrics with shared LMCache lookup, CPU store, and GPU restore evidence. It can also compare against the matching NIXL-only cohort. [Concurrent replay and reporting](docs/upstream-pd-mtrag-runbook.md#6-run-5-10-and-20-concurrent-conversations)
