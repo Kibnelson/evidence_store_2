@@ -1,0 +1,3 @@
+uuid, name, driver_version, memory.total [MiB], compute_cap
+GPU-683e95a6-81fe-c256-8c35-a91c6e3d38ff, NVIDIA RTX A5000, 595.71.05, 24564 MiB, 8.6
+GPU-2680c039-8dff-cb93-2c6a-9e89e46586d7, NVIDIA RTX A5000, 595.71.05, 24564 MiB, 8.6

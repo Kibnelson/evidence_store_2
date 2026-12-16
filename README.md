@@ -40,3 +40,5 @@ The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first
 The source build and both smoke checks passed on `gpu-grad-01` in job `31926`. The cache probe restored 512 tokens in two chunks into the cold decode GPU. The five-turn PD replay recorded five NIXL transfers with zero failures.
 
 Step 6 of the runbook replays 5, 10, and 20 concurrent conversations. The report combines native queue and GPU KV metrics with shared LMCache lookup, CPU store, and GPU restore evidence. It can also compare against the matching NIXL-only cohort. [Concurrent replay and reporting](docs/upstream-pd-mtrag-runbook.md#6-run-5-10-and-20-concurrent-conversations)
+
+Job `31926` completed all three load levels. The shared cache found CPU matches at each level and recorded zero GPU restores during concurrent PD. [Shared MP and NIXL-only results](reports/upstream-pd/mp-concurrent-31926/README.md)

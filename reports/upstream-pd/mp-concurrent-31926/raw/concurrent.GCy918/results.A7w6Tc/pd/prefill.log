@@ -1,0 +1,384 @@
+W1215 23:59:52.287000 1306032 torch/_opaque_base.py:6] torch._opaque_base is deprecated, use torch._custom_class_base instead
+W1215 23:59:52.287000 1306032 torch/_library/opaque_object.py:288] register_opaque_type is deprecated, use register_custom_class instead
+W1215 23:59:52.288000 1306032 torch/_library/opaque_object.py:211] typ='value' is deprecated, use typ='constant' instead
+(APIServer pid=1306032) INFO 12-16 00:00:03 [startup.py:38] 
+(APIServer pid=1306032) INFO 12-16 00:00:03 [startup.py:38]        █     █     █▄   ▄█
+(APIServer pid=1306032) INFO 12-16 00:00:03 [startup.py:38]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.34.0rc1.dev849+source.gc25f92be2b18
+(APIServer pid=1306032) INFO 12-16 00:00:03 [startup.py:38]   █▄█▀ █     █     █     █  model   Qwen/Qwen3-4B-Instruct-2507
+(APIServer pid=1306032) INFO 12-16 00:00:03 [startup.py:38]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+(APIServer pid=1306032) INFO 12-16 00:00:03 [startup.py:38] 
+(APIServer pid=1306032) INFO 12-16 00:00:03 [startup.py:96] non-default args: {'model_tag': 'Qwen/Qwen3-4B-Instruct-2507', 'host': '127.0.0.1', 'port': 18780, 'model': 'Qwen/Qwen3-4B-Instruct-2507', 'revision': 'cdbee75f17c01a7cc42f958dc650907174af0554', 'tokenizer_revision': 'cdbee75f17c01a7cc42f958dc650907174af0554', 'max_model_len': 4096, 'enforce_eager': True, 'gpu_memory_utilization': 0.9, 'enable_prefix_caching': True, 'kv_transfer_config': KVTransferConfig(kv_connector='MultiConnector', engine_id='f83527ea-09c1-4a35-8fd6-9f92f7af8830', kv_buffer_device='cuda', kv_role='kv_producer', kv_port=14579, kv_connector_extra_config={'connectors': [{'kv_connector': 'NixlConnector', 'kv_role': 'kv_producer', 'kv_load_failure_policy': 'fail'}, {'kv_connector': 'LMCacheMPConnector', 'kv_connector_module_path': 'lmcache.integration.vllm.lmcache_mp_connector', 'kv_role': 'kv_both', 'kv_connector_extra_config': {'lmcache.mp.host': 'grpc://127.0.0.1', 'lmcache.mp.port': 18787, 'lmcache.mp.use_vmm_api': False, 'lmcache.mp.save_decode_cache': False}}]}, kv_connector_module_path=None, enable_permute_local_kv=False, kv_load_failure_policy='fail')}
+(APIServer pid=1306032) INFO 12-16 00:00:03 [model.py:766] Resolved architecture: Qwen3ForCausalLM
+(APIServer pid=1306032) INFO 12-16 00:00:03 [model.py:2313] Using max model len 4096
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Parse safetensors files:   0%|          | 0/3 [00:00<?, ?it/s]Parse safetensors files:  33%|███▎      | 1/3 [00:00<00:00,  7.02it/s]Parse safetensors files: 100%|██████████| 3/3 [00:00<00:00, 20.81it/s]
+(APIServer pid=1306032) WARNING 12-16 00:00:04 [vllm.py:1851] Enforce eager set, disabling torch.compile, CUDAGraphs, and JIT kernel warmup. This is equivalent to setting -cc.mode=none -cc.cudagraph_mode=none and --kernel_config.enable_jit_warmup=False
+(APIServer pid=1306032) WARNING 12-16 00:00:04 [vllm.py:1875] Inductor compilation was disabled by user settings, optimizations settings that are only active during inductor compilation will be ignored.
+(APIServer pid=1306032) INFO 12-16 00:00:04 [kernel.py:568] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['vllm_c', 'native'], rotary_embedding_query_only=['vllm_c', 'native'])
+(APIServer pid=1306032) INFO 12-16 00:00:04 [vllm.py:2073] Cudagraph is disabled under eager mode
+(APIServer pid=1306032) INFO 12-16 00:00:04 [nixl_utils.py:34] Setting UCX_RCACHE_MAX_UNRELEASED to '1024' to avoid a rare memory leak in UCX when using NIXL.
+(APIServer pid=1306032) INFO 12-16 00:00:04 [nixl_utils.py:75] NIXL is available
+[32;20m[2026-12-16 00:00:05,072] LMCache INFO:[0m torch_dev=<module 'torch.cuda' from '/tmp/nbore/es2-upstream-pd/31926/mp/venv/lib/python3.12/site-packages/torch/cuda/__init__.py'>, torch_device_type=cuda [3m(_device_detect.py:417:lmcache.v1.platform._device_detect)[0m
+[32;20m[2026-12-16 00:00:05,072] LMCache INFO:[0m Auto-selected backend [cuda] for accelerator 'cuda' from candidate backends [cuda, rocm]. [3m(__init__.py:158:lmcache.v1.platform)[0m
+(APIServer pid=1306032) INFO 12-16 00:00:05 [compilation.py:393] Enabled custom fusions: norm_quant, act_quant
+Fetching 10 files:   0%|          | 0/10 [00:00<?, ?it/s]Fetching 10 files: 100%|██████████| 10/10 [00:00<00:00, 2264.87it/s]
+(APIServer pid=1306032) INFO 12-16 00:00:07 [numa_utils.py:575] Automatic NUMA binding unavailable on this host; starting unbound. Enable debug logging for the skip reason.
+W1216 00:00:09.863000 1306260 torch/_opaque_base.py:6] torch._opaque_base is deprecated, use torch._custom_class_base instead
+W1216 00:00:09.864000 1306260 torch/_library/opaque_object.py:288] register_opaque_type is deprecated, use register_custom_class instead
+W1216 00:00:09.864000 1306260 torch/_library/opaque_object.py:211] typ='value' is deprecated, use typ='constant' instead
+(EngineCore pid=1306260) INFO 12-16 00:00:19 [core.py:153] Initializing a V1 LLM engine (v0.34.0rc1.dev849+source.gc25f92be2b18) with config: model='Qwen/Qwen3-4B-Instruct-2507', speculative_config=None, tokenizer='Qwen/Qwen3-4B-Instruct-2507', skip_tokenizer_init=False, tokenizer_mode=auto, revision=cdbee75f17c01a7cc42f958dc650907174af0554, tokenizer_revision=cdbee75f17c01a7cc42f958dc650907174af0554, trust_remote_code=False, dtype=torch.bfloat16, max_seq_len=4096, download_dir=None, load_format=auto, tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=False, quantization=None, quantization_config=None, enforce_eager=True, aux_output_config=AuxOutputConfig(enable_return_routed_experts=False, max_bytes=None), kv_cache_dtype=auto, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, per_request_spec_decode_metrics='none', kv_cache_metrics=False, kv_cache_metrics_sample=0.01, custom_histogram_buckets=None, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False, jit_monitor_mode='warn', jit_monitor_verbose=False), seed=0, served_model_name=Qwen/Qwen3-4B-Instruct-2507, enable_prefix_caching=True, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.NONE: 0>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'inductor', 'custom_ops': ['all'], 'ir_enable_torch_wrap': False, 'splitting_ops': [], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_token_budget': 5120, 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'cudagraph_decoder_replay': True, 'decoder_replay_cudagraph_capture_sizes': [], 'decoder_replay_trim_threshold': 768, 'compile_sizes': [], 'compile_ranges_endpoints': [2048], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.NONE: 0>, 'use_breakable_cudagraph': False, 'cudagraph_num_of_warmups': 0, 'cudagraph_capture_sizes': [], 'prefill_cudagraph_capture_token_sizes': None, 'max_prefill_cudagraph_capture_tokens': None, 'decode_cudagraph_capture_request_sizes': None, 'max_decode_cudagraph_capture_requests': None, 'max_decode_cudagraph_capture_tokens': None, 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': True, 'fuse_act_quant': True, 'fuse_attn_quant': False, 'fuse_allreduce_rms': False, 'enable_qk_norm_rope_fusion': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False, 'fuse_qk_norm_rope_kvcache': False}, 'max_cudagraph_capture_size': 0, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': False, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['vllm_c', 'native'], rotary_embedding_query_only=['vllm_c', 'native']), enable_flashinfer_autotune=True, enable_flashinfer_mm_encoder_autotune=False, enable_rocm_segmented_attn_autotune=False, enable_rocm_aiter_gemm_warmup=False, enable_cutedsl_warmup=True, enable_jit_warmup=False, monokernel=False, moe_backend='auto', step5_attention_backend='native', sparse_indexer_topk_backend='auto', flashinfer_sparse_mla_kernel='auto', linear_backend='auto', linear_backend_per_quant=None, rdna_hybrid_w4a16_prefill_dequant='disable', b12x_moe_uncompressed_scales=False)
+(EngineCore pid=1306260) INFO 12-16 00:00:22 [parallel_state.py:1981] world_size=1 rank=0 local_rank=0 distributed_init_method=file:///tmp/es2pd.isMj2U/vllm_dist_8f9ddfc8a0e94d8c9020cf3f1e721060 backend=nccl
+(EngineCore pid=1306260) INFO 12-16 00:00:22 [parallel_state.py:2461] rank 0 in world size 1 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, ETP rank 0, EP rank N/A, EPLB rank N/A
+(EngineCore pid=1306260) INFO 12-16 00:00:22 [cuda.py:239] NVIDIA Confidential Computing not detected via NVML
+(EngineCore pid=1306260) INFO 12-16 00:00:22 [model_runner.py:415] Loading model from scratch...
+(EngineCore pid=1306260) INFO 12-16 00:00:25 [flash_attn.py:1083] Using FlashAttention version 2
+(EngineCore pid=1306260) INFO 12-16 00:00:25 [base_loader.py:100] Initializing model took 2.475872 seconds
+(EngineCore pid=1306260) INFO 12-16 00:00:25 [weight_utils.py:1121] Filesystem type for checkpoints: NFS4. Checkpoint size: 7.49 GiB. Available RAM: 376.74 GiB.
+(EngineCore pid=1306260) INFO 12-16 00:00:25 [weight_utils.py:1082] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+Loading safetensors checkpoint shards:   0% Completed | 0/3 [00:00<?, ?it/s]
+(EngineCore pid=1306260) INFO 12-16 00:00:25 [weight_utils.py:1054] Prefetching checkpoint files: 10% (1/3)
+(EngineCore pid=1306260) INFO 12-16 00:00:26 [weight_utils.py:1054] Prefetching checkpoint files: 20% (2/3)
+(EngineCore pid=1306260) INFO 12-16 00:00:26 [weight_utils.py:1054] Prefetching checkpoint files: 30% (3/3)
+(EngineCore pid=1306260) INFO 12-16 00:00:26 [weight_utils.py:1077] Prefetching checkpoint files into page cache finished in 0.77s
+Loading safetensors checkpoint shards:  33% Completed | 1/3 [00:00<00:01,  1.24it/s]
+Loading safetensors checkpoint shards:  67% Completed | 2/3 [00:01<00:00,  1.54it/s]
+Loading safetensors checkpoint shards: 100% Completed | 3/3 [00:01<00:00,  2.11it/s]
+
+(EngineCore pid=1306260) INFO 12-16 00:00:26 [default_loader.py:570] Loading weights took 1.43 seconds
+(EngineCore pid=1306260) INFO 12-16 00:00:27 [utils.py:426] Backends selected for Qwen3ForCausalLM (Qwen/Qwen3-4B-Instruct-2507):
+(EngineCore pid=1306260) INFO 12-16 00:00:27 [utils.py:426]   layer     | count | backend                  | modules
+(EngineCore pid=1306260) INFO 12-16 00:00:27 [utils.py:426]   attention |    36 | FLASH_ATTN               | model.layers.[0-35].self_attn.attn
+(EngineCore pid=1306260) INFO 12-16 00:00:27 [utils.py:426]   linear    |   146 | unquantized [w=bfloat16] | model.embed_tokens, model.layers.[0-35].self_attn.{qkv_proj,o_proj}, model.layers.[0-35].mlp.{gate_up_proj,down_proj}, lm_head
+(EngineCore pid=1306260) INFO 12-16 00:00:27 [model_runner.py:455] Model loading took 7.64 GiB memory and 4.229271 seconds
+(EngineCore pid=1306260) INFO 12-16 00:00:27 [topk_topp_sampler.py:119] Using FlashInfer for top-p & top-k sampling.
+(EngineCore pid=1306260) INFO 12-16 00:00:27 [torch_utils.py:302] Reducing Torch threads from 16 to 1 for serving. Set OMP_NUM_THREADS in the external environment to override.
+(EngineCore pid=1306260) INFO 12-16 00:00:27 [utils.py:428] Using LBHNC KV cache layout.
+(EngineCore pid=1306260) INFO 12-16 00:00:28 [gpu_worker.py:847] Available KV cache memory: 12.86 GiB
+(EngineCore pid=1306260) INFO 12-16 00:00:28 [kv_cache_utils.py:1134] GPU KV cache size: 93,568 tokens, Maximum concurrency for 4,096 tokens per request: 22.84x
+(EngineCore pid=1306260) INFO 12-16 00:00:28 [nixl_utils.py:75] NIXL is available
+[32;20m[2026-12-16 00:00:28,652] LMCache INFO:[0m torch_dev=<module 'torch.cuda' from '/tmp/nbore/es2-upstream-pd/31926/mp/venv/lib/python3.12/site-packages/torch/cuda/__init__.py'>, torch_device_type=cuda [3m(_device_detect.py:417:lmcache.v1.platform._device_detect)[0m
+[32;20m[2026-12-16 00:00:28,652] LMCache INFO:[0m Auto-selected backend [cuda] for accelerator 'cuda' from candidate backends [cuda, rocm]. [3m(__init__.py:158:lmcache.v1.platform)[0m
+(EngineCore pid=1306260) INFO 12-16 00:00:28 [factory.py:62] Creating v1 connector with name: MultiConnector and engine_id: f83527ea-09c1-4a35-8fd6-9f92f7af8830
+(EngineCore pid=1306260) WARNING 12-16 00:00:28 [base.py:252] Initializing KVConnectorBase_V1. This API is experimental and subject to change in the future as we iterate the design.
+(EngineCore pid=1306260) WARNING 12-16 00:00:28 [base.py:252] Initializing KVConnectorBase_V1. This API is experimental and subject to change in the future as we iterate the design.
+(EngineCore pid=1306260) INFO 12-16 00:00:29 [base_worker.py:700] Initializing NIXL wrapper
+(EngineCore pid=1306260) INFO 12-16 00:00:29 [base_worker.py:701] Initializing NIXL worker f83527ea-09c1-4a35-8fd6-9f92f7af8830
+libibverbs: Warning: couldn't load driver 'libmlx4-rdmav34.so': libmlx4-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libcxgb4-rdmav34.so': libcxgb4-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libhfi1verbs-rdmav34.so': libhfi1verbs-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libmana-rdmav34.so': libmana-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libmlx5-rdmav34.so': libmlx5-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libocrdma-rdmav34.so': libocrdma-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libirdma-rdmav34.so': libirdma-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libqedr-rdmav34.so': libqedr-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libbnxt_re-rdmav34.so': libbnxt_re-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libmthca-rdmav34.so': libmthca-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libipathverbs-rdmav34.so': libipathverbs-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libsiw-rdmav34.so': libsiw-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'librxe-rdmav34.so': librxe-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libvmw_pvrdma-rdmav34.so': libvmw_pvrdma-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libhns-rdmav34.so': libhns-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'liberdma-rdmav34.so': liberdma-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libefa-rdmav34.so': libefa-rdmav34.so: cannot open shared object file: No such file or directory
+2026-12-16 00:00:30 NIXL INFO    _api.py:405 Backend UCX was instantiated
+2026-12-16 00:00:30 NIXL INFO    _api.py:281 Initialized NIXL agent: 29fa3d11-c91f-4a61-83e6-d2e1b642ab53
+(EngineCore pid=1306260) INFO 12-16 00:00:30 [base_worker.py:1085] Detected attention backend(s) ['FLASH_ATTN']
+(EngineCore pid=1306260) INFO 12-16 00:00:30 [base_worker.py:1089] Detected kv cache layout LBHNC
+(EngineCore pid=1306260) WARNING 12-16 00:00:30 [base.py:252] Initializing KVConnectorBase_V1. This API is experimental and subject to change in the future as we iterate the design.
+[33;20m[2026-12-16 00:00:30,359] LMCache WARNING:[0m vLLM lacks on_kv_cache_ready; keeping legacy KV registration and lazy heartbeat startup. Upgrade vLLM to a version with vllm-project/vllm#66574 to enable startup-ready registration. [3m(lmcache_mp_connector.py:662:lmcache.integration.vllm.lmcache_mp_connector)[0m
+[32;20m[2026-12-16 00:00:30,359] LMCache INFO:[0m Resolved LMCache MP geometry: group_tokens_per_block=[64], scheduler_block_size=64, cache_model_name=Qwen/Qwen3-4B-Instruct-2507, revision=cdbee75f17c01a7cc42f958dc650907174af0554 [3m(lmcache_mp_connector.py:819:lmcache.integration.vllm.lmcache_mp_connector)[0m
+[32;20m[2026-12-16 00:00:30,359] LMCache INFO:[0m lmcache.mp.mq_timeout = 300.0 [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:30,360] LMCache INFO:[0m lmcache.mp.heartbeat_interval = 10.0 [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:30,360] LMCache INFO:[0m lmcache.mp.nonblocking_lookup_status = True [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:30,360] LMCache INFO:[0m lmcache.mp.mp_transfer_mode = auto [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:30,360] LMCache INFO:[0m lmcache.mp.isolated_ipc = False [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:30,360] LMCache INFO:[0m lmcache.mp.use_vmm_api = False [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:30,479] LMCache INFO:[0m LMCache MP worker adapter created with instance_id=3689702891550306061 [3m(vllm_multi_process_adapter.py:1448:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+(EngineCore pid=1306260) INFO 12-16 00:00:30 [base_worker.py:1675] Registering KV_Caches. use_mla: False, kv_buffer_device: cuda, use_host_buffer: False
+[32;20m[2026-12-16 00:00:30,489] LMCache INFO:[0m Registering kv caches! [3m(lmcache_mp_connector.py:2455:lmcache.integration.vllm.lmcache_mp_connector)[0m
+[32;20m[2026-12-16 00:00:30,490] LMCache INFO:[0m Engine KV Format: EngineKVFormat.NL_X_NB_NH_BS_CS NL x [NB, NH, BS, CS] [3m(detection.py:69:lmcache.v1.common.kv_format.detection)[0m
+[32;20m[2026-12-16 00:00:30,490] LMCache INFO:[0m Engine KV Format: EngineKVFormat.NL_X_NB_NH_BS_CS NL x [NB, NH, BS, CS] [3m(detection.py:69:lmcache.v1.common.kv_format.detection)[0m
+[32;20m[2026-12-16 00:00:30,490] LMCache INFO:[0m Registering kv caches [3m(vllm_multi_process_adapter.py:1630:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:30,490] LMCache INFO:[0m Creating transfer context (device_type=cuda, mode=lmcache_driven) [3m(worker_transfer.py:1776:lmcache.v1.client.worker_transfer)[0m
+[32;20m[2026-12-16 00:00:30,495] LMCache INFO:[0m Wrapping 36 KV cache tensors for IPC [3m(kv_wrap.py:74:lmcache.v1.platform.kv_wrap)[0m
+(EngineCore pid=1306260) INFO 12-16 00:00:31 [gpu_worker.py:1230] Free memory on device (23.05/23.55 GiB) on startup. Desired GPU memory utilization is (0.9, 21.19 GiB). Actual usage is 7.81 GiB for consumed memory (weights + non-torch), 0.52 GiB for peak activation, and 0.0 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=13647807284` (12.71 GiB) to fit into requested memory, or `--kv-cache-memory=15643627520` (14.57 GiB) to fully utilize gpu memory. Current kv cache memory in use is 12.86 GiB.
+(EngineCore pid=1306260) INFO 12-16 00:00:32 [core.py:443] init engine (profile, create kv cache, warmup model) took 5.27 s
+Fetching 10 files:   0%|          | 0/10 [00:00<?, ?it/s]Fetching 10 files: 100%|██████████| 10/10 [00:00<00:00, 2255.24it/s]
+(EngineCore pid=1306260) INFO 12-16 00:00:32 [factory.py:62] Creating v1 connector with name: MultiConnector and engine_id: f83527ea-09c1-4a35-8fd6-9f92f7af8830
+(EngineCore pid=1306260) WARNING 12-16 00:00:32 [base.py:252] Initializing KVConnectorBase_V1. This API is experimental and subject to change in the future as we iterate the design.
+(EngineCore pid=1306260) WARNING 12-16 00:00:32 [base.py:252] Initializing KVConnectorBase_V1. This API is experimental and subject to change in the future as we iterate the design.
+(EngineCore pid=1306260) INFO 12-16 00:00:32 [base_scheduler.py:109] Initializing NIXL Scheduler f83527ea-09c1-4a35-8fd6-9f92f7af8830
+(EngineCore pid=1306260) WARNING 12-16 00:00:32 [base.py:252] Initializing KVConnectorBase_V1. This API is experimental and subject to change in the future as we iterate the design.
+[32;20m[2026-12-16 00:00:32,692] LMCache INFO:[0m Resolved LMCache MP geometry: group_tokens_per_block=[64], scheduler_block_size=64, cache_model_name=Qwen/Qwen3-4B-Instruct-2507, revision=cdbee75f17c01a7cc42f958dc650907174af0554 [3m(lmcache_mp_connector.py:819:lmcache.integration.vllm.lmcache_mp_connector)[0m
+
+ _     __  __    ____           _          
+| |   |  \/  |  / ___|__ _  ___| |__   ___      LMCache v0.1.dev1
+| |   | |\/| | | |   / _` |/ __| '_ \ / _ \     Website:  https://lmcache.ai/
+| |___| |  | | | |__| (_| | (__| | | |  __/     Recipes:  https://docs.lmcache.ai/recipes
+|_____|_|  |_|  \____\__,_|\___|_| |_|\___|     LinkedIn: https://www.linkedin.com/company/lmcache-lab
+Set LMCACHE_DISABLE_BANNER=1 to hide this banner.
+
+[32;20m[2026-12-16 00:00:32,692] LMCache INFO:[0m lmcache.mp.mq_timeout = 300.0 [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:32,692] LMCache INFO:[0m lmcache.mp.heartbeat_interval = 10.0 [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:32,693] LMCache INFO:[0m lmcache.mp.nonblocking_lookup_status = True [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:32,693] LMCache INFO:[0m lmcache.mp.mp_transfer_mode = auto [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:32,693] LMCache INFO:[0m lmcache.mp.isolated_ipc = False [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:32,693] LMCache INFO:[0m lmcache.mp.use_vmm_api = False [3m(vllm_multi_process_adapter.py:250:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+[32;20m[2026-12-16 00:00:32,695] LMCache INFO:[0m Bind GPU block pool in LMCacheMPConnector scheduler [3m(lmcache_mp_connector.py:1429:lmcache.integration.vllm.lmcache_mp_connector)[0m
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Parse safetensors files:   0%|          | 0/3 [00:00<?, ?it/s]Parse safetensors files:  33%|███▎      | 1/3 [00:00<00:00,  8.35it/s]Parse safetensors files: 100%|██████████| 3/3 [00:00<00:00, 24.39it/s]
+(EngineCore pid=1306260) WARNING 12-16 00:00:32 [vllm.py:1851] Enforce eager set, disabling torch.compile, CUDAGraphs, and JIT kernel warmup. This is equivalent to setting -cc.mode=none -cc.cudagraph_mode=none and --kernel_config.enable_jit_warmup=False
+(EngineCore pid=1306260) WARNING 12-16 00:00:32 [vllm.py:1875] Inductor compilation was disabled by user settings, optimizations settings that are only active during inductor compilation will be ignored.
+(EngineCore pid=1306260) INFO 12-16 00:00:32 [kernel.py:568] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['vllm_c', 'native'], rotary_embedding_query_only=['vllm_c', 'native'])
+(EngineCore pid=1306260) INFO 12-16 00:00:32 [vllm.py:2073] Cudagraph is disabled under eager mode
+(EngineCore pid=1306260) INFO 12-16 00:00:32 [compilation.py:393] Enabled custom fusions: norm_quant, act_quant
+(APIServer pid=1306032) INFO 12-16 00:00:32 [entry.py:135] Supported tasks: ['generate']
+(APIServer pid=1306032) INFO 12-16 00:00:33 [factories.py:106] Scale-out endpoints are disabled. Restart vllm serve with --enable-scale-out to enable them.
+(APIServer pid=1306032) INFO 12-16 00:00:33 [hf.py:754] Detected the chat template content format to be 'string'. You can set `--chat-template-content-format` to override this.
+(APIServer pid=1306032) WARNING 12-16 00:00:33 [model.py:2030] Default vLLM sampling parameters have been overridden by the model's `generation_config.json`: `{'temperature': 0.7, 'top_k': 20, 'top_p': 0.8}`. If this is not intended, please relaunch vLLM instance with `--generation-config vllm`.
+(APIServer pid=1306032) INFO 12-16 00:00:33 [entry.py:139] Starting vLLM server on http://127.0.0.1:18780
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:189] Available routes are:
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /openapi.json, Methods: GET, HEAD
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /docs, Methods: GET, HEAD
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /docs/oauth2-redirect, Methods: GET, HEAD
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /redoc, Methods: GET, HEAD
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /load, Methods: GET
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /version, Methods: GET
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /kv_event_sources, Methods: GET
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /health, Methods: GET
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /metrics, Methods: GET
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /tokenize, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /detokenize, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/models, Methods: GET
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/systemone, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/decisions, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /ping, Methods: GET
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /ping, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /invocations, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/chat/completions, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/chat/completions/batch, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/responses, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/responses/{response_id}, Methods: GET
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/responses/{response_id}/cancel, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/completions, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/messages, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/messages/count_tokens, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /generative_scoring, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /scale_elastic_ep, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /is_scaling_elastic_ep, Methods: POST
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/chat/completions/render, Methods: POST (disabled)
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/messages/render, Methods: POST (disabled)
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/completions/render, Methods: POST (disabled)
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/responses/render, Methods: POST (disabled)
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/chat/completions/derender, Methods: POST (disabled)
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /v1/completions/derender, Methods: POST (disabled)
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /inference/v1/generate, Methods: POST (disabled)
+(APIServer pid=1306032) INFO 12-16 00:00:33 [launcher.py:199] Route: /inference/v1/abort_requests, Methods: POST (disabled)
+INFO:     Started server process [1306032]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     127.0.0.1:39128 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39140 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39142 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 00:00:38,644] LMCache INFO:[0m PeriodicThread lmcache-heartbeat entering main loop (interval=10.0s) [3m(periodic_thread.py:312:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 00:00:38,645] LMCache INFO:[0m Started PeriodicThread: lmcache-heartbeat (level=critical, interval=10.0s, init_wait=0.0s) [3m(periodic_thread.py:254:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 00:00:38,869] LMCache INFO:[0m PeriodicThread lmcache-heartbeat entering main loop (interval=10.0s) [3m(periodic_thread.py:312:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 00:00:38,869] LMCache INFO:[0m Started PeriodicThread: lmcache-heartbeat (level=critical, interval=10.0s, init_wait=0.0s) [3m(periodic_thread.py:254:lmcache.v1.common.periodic_thread)[0m
+INFO:     127.0.0.1:39242 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 00:00:39,136] LMCache INFO:[0m Using external LMCacheMPConnector from lmcache.integration.vllm.lmcache_mp_connector [3m(lmcache_mp_connector.py:1204:vllm.distributed.kv_transfer.kv_connector.v1.lmcache_mp_connector)[0m
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58916 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:39 [loggers.py:347] Engine 000: Avg prompt throughput: 1242.9 tokens/s, Avg generation throughput: 1.0 tokens/s, Running: 4 reqs, Waiting: 5 reqs, Deferred: 5 reqs, Finished: 1 reqs, GPU KV cache usage: 4.6%, Prefix cache hit rate: 22.8%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:39 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 5, 'LMCache MP lookup avg latency (ms)': 288.76}
+INFO:     127.0.0.1:39168 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39184 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39194 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39198 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39204 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39216 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58920 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39218 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39220 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39232 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58930 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:40 [loggers.py:347] Engine 000: Avg prompt throughput: 7772.7 tokens/s, Avg generation throughput: 9.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 9 reqs, GPU KV cache usage: 10.1%, Prefix cache hit rate: 11.9%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:40 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 5, 'LMCache MP lookup avg latency (ms)': 610.311}
+INFO:     127.0.0.1:58942 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58944 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58960 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:41 [loggers.py:347] Engine 000: Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 0.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 10.1%, Prefix cache hit rate: 11.9%, External prefix cache hit rate: 0.0%
+INFO:     127.0.0.1:58964 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58972 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58982 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58994 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39168 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58998 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39184 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39194 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59000 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39198 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39204 - "POST /v1/completions HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:43 [loggers.py:347] Engine 000: Avg prompt throughput: 6243.5 tokens/s, Avg generation throughput: 6.0 tokens/s, Running: 3 reqs, Waiting: 1 reqs, Deferred: 1 reqs, Finished: 6 reqs, GPU KV cache usage: 9.9%, Prefix cache hit rate: 6.0%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:43 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 9, 'LMCache MP lookup avg latency (ms)': 209.785}
+INFO:     127.0.0.1:39216 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39218 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59002 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39220 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39232 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59014 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:44 [loggers.py:347] Engine 000: Avg prompt throughput: 5214.1 tokens/s, Avg generation throughput: 5.0 tokens/s, Running: 1 reqs, Waiting: 0 reqs, Finished: 5 reqs, GPU KV cache usage: 13.0%, Prefix cache hit rate: 5.9%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:44 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 3, 'LMCache MP lookup avg latency (ms)': 278.405}
+INFO:     127.0.0.1:59030 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59042 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59046 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:45 [loggers.py:347] Engine 000: Avg prompt throughput: 898.5 tokens/s, Avg generation throughput: 1.0 tokens/s, Running: 1 reqs, Waiting: 0 reqs, Finished: 1 reqs, GPU KV cache usage: 14.4%, Prefix cache hit rate: 6.6%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:45 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 1, 'LMCache MP lookup avg latency (ms)': 4.416}
+INFO:     127.0.0.1:59052 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59066 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59070 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39168 - "POST /v1/completions HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:46 [loggers.py:347] Engine 000: Avg prompt throughput: 3162.2 tokens/s, Avg generation throughput: 3.0 tokens/s, Running: 0 reqs, Waiting: 4 reqs, Deferred: 4 reqs, Finished: 3 reqs, GPU KV cache usage: 14.5%, Prefix cache hit rate: 6.8%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:46 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 2, 'LMCache MP lookup avg latency (ms)': 5.492}
+INFO:     127.0.0.1:39184 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59074 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39194 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39198 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39204 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59076 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39168 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39184 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59078 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:47 [loggers.py:347] Engine 000: Avg prompt throughput: 7116.4 tokens/s, Avg generation throughput: 7.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 7 reqs, GPU KV cache usage: 12.7%, Prefix cache hit rate: 7.7%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:47 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 7, 'LMCache MP lookup avg latency (ms)': 111.329}
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59090 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59092 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59102 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:48 [loggers.py:347] Engine 000: Avg prompt throughput: 1791.4 tokens/s, Avg generation throughput: 2.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 2 reqs, GPU KV cache usage: 14.6%, Prefix cache hit rate: 9.5%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:48 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 2, 'LMCache MP lookup avg latency (ms)': 3.649}
+INFO:     127.0.0.1:59108 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59118 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:49 [loggers.py:347] Engine 000: Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 0.0 tokens/s, Running: 1 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 15.0%, Prefix cache hit rate: 9.5%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:49 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 1, 'LMCache MP lookup avg latency (ms)': 3.266}
+INFO:     127.0.0.1:38502 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39168 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39184 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38516 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39168 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39194 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39198 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38528 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39204 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38504 - "POST /v1/completions HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:50 [loggers.py:347] Engine 000: Avg prompt throughput: 9463.4 tokens/s, Avg generation throughput: 9.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 9 reqs, GPU KV cache usage: 14.4%, Prefix cache hit rate: 12.3%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:50 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 8, 'LMCache MP lookup avg latency (ms)': 139.132}
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38540 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38548 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38556 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:51 [loggers.py:347] Engine 000: Avg prompt throughput: 963.3 tokens/s, Avg generation throughput: 1.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 1 reqs, GPU KV cache usage: 14.8%, Prefix cache hit rate: 12.9%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:51 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 1, 'LMCache MP lookup avg latency (ms)': 4.809}
+INFO:     127.0.0.1:38566 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38568 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38578 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:52 [loggers.py:347] Engine 000: Avg prompt throughput: 2066.1 tokens/s, Avg generation throughput: 1.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 1 reqs, GPU KV cache usage: 17.0%, Prefix cache hit rate: 12.9%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:52 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 1, 'LMCache MP lookup avg latency (ms)': 3.986}
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38592 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39168 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39184 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39194 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38608 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:53 [loggers.py:347] Engine 000: Avg prompt throughput: 4017.3 tokens/s, Avg generation throughput: 4.0 tokens/s, Running: 1 reqs, Waiting: 0 reqs, Finished: 4 reqs, GPU KV cache usage: 15.5%, Prefix cache hit rate: 15.0%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:53 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 5, 'LMCache MP lookup avg latency (ms)': 13.424}
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38618 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39168 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39184 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39194 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38630 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38646 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:54 [loggers.py:347] Engine 000: Avg prompt throughput: 3837.1 tokens/s, Avg generation throughput: 4.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 4 reqs, GPU KV cache usage: 15.3%, Prefix cache hit rate: 16.6%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:54 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 3, 'LMCache MP lookup avg latency (ms)': 19.267}
+INFO:     127.0.0.1:38648 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38650 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38652 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:55 [loggers.py:347] Engine 000: Avg prompt throughput: 4379.6 tokens/s, Avg generation throughput: 3.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 3 reqs, GPU KV cache usage: 16.4%, Prefix cache hit rate: 17.3%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:55 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 3, 'LMCache MP lookup avg latency (ms)': 4.483}
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38658 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39168 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39184 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38670 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:56 [loggers.py:347] Engine 000: Avg prompt throughput: 4247.2 tokens/s, Avg generation throughput: 4.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 4 reqs, GPU KV cache usage: 15.9%, Prefix cache hit rate: 19.5%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:56 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 4, 'LMCache MP lookup avg latency (ms)': 32.981}
+INFO:     127.0.0.1:38674 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38688 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38692 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:57 [loggers.py:347] Engine 000: Avg prompt throughput: 2859.7 tokens/s, Avg generation throughput: 2.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 2 reqs, GPU KV cache usage: 17.5%, Prefix cache hit rate: 19.8%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:57 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 2, 'LMCache MP lookup avg latency (ms)': 3.002}
+INFO:     127.0.0.1:38706 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38712 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38720 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:58 [loggers.py:347] Engine 000: Avg prompt throughput: 2315.6 tokens/s, Avg generation throughput: 3.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 3 reqs, GPU KV cache usage: 14.4%, Prefix cache hit rate: 21.7%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:58 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 3, 'LMCache MP lookup avg latency (ms)': 3.849}
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38722 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39168 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38734 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52722 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:00:59 [loggers.py:347] Engine 000: Avg prompt throughput: 2330.4 tokens/s, Avg generation throughput: 2.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 2 reqs, GPU KV cache usage: 12.5%, Prefix cache hit rate: 22.5%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:00:59 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 2, 'LMCache MP lookup avg latency (ms)': 23.789}
+INFO:     127.0.0.1:52734 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39154 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39168 - "POST /v1/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52740 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:01:00 [loggers.py:347] Engine 000: Avg prompt throughput: 1988.4 tokens/s, Avg generation throughput: 2.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 2 reqs, GPU KV cache usage: 0.0%, Prefix cache hit rate: 23.9%, External prefix cache hit rate: 0.0%
+(APIServer pid=1306032) INFO 12-16 00:01:00 [metrics.py:108] KV Transfer metrics: LMCacheMPConnector={'LMCache MP lookup count': 2, 'LMCache MP lookup avg latency (ms)': 20.9}
+INFO:     127.0.0.1:52744 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:01:01 [loggers.py:347] Engine 000: Avg prompt throughput: 0.0 tokens/s, Avg generation throughput: 0.0 tokens/s, Running: 0 reqs, Waiting: 0 reqs, Finished: 0 reqs, GPU KV cache usage: 0.0%, Prefix cache hit rate: 23.9%, External prefix cache hit rate: 0.0%
+INFO:     127.0.0.1:52748 - "GET /metrics HTTP/1.1" 200 OK
+(APIServer pid=1306032) INFO 12-16 00:01:03 [launcher.py:263] [shutdown] API server: shutdown triggered
+(EngineCore pid=1306260) INFO 12-16 00:01:03 [core.py:1698] [shutdown] EngineCore: trigger received signal=SIGTERM
+(APIServer pid=1306032) INFO 12-16 00:01:03 [launcher.py:276] [shutdown] API server: stopping engine client mode=abort timeout=0s
+(EngineCore pid=1306260) INFO 12-16 00:01:03 [core.py:1896] [shutdown] EngineCore: start mode=abort timeout=0s
+(EngineCore pid=1306260) INFO 12-16 00:01:03 [core.py:1927] [shutdown] EngineCore: request processing complete; starting resource teardown
+(EngineCore pid=1306260) INFO 12-16 00:01:03 [core.py:1746] [shutdown] EngineCore: exiting busy loop
+(APIServer pid=1306032) INFO 12-16 00:01:03 [core_client.py:825] [shutdown] MPClient: start timeout=0s
+[32;20m[2026-12-16 00:01:03,636] LMCache INFO:[0m Stopping PeriodicThread: lmcache-heartbeat [3m(periodic_thread.py:276:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 00:01:03,636] LMCache INFO:[0m PeriodicThread lmcache-heartbeat loop stopped [3m(periodic_thread.py:382:lmcache.v1.common.periodic_thread)[0m
+(APIServer pid=1306032) INFO 12-16 00:01:03 [core_client.py:827] [shutdown] MPClient: stopping engine manager
+[32;20m[2026-12-16 00:01:03,636] LMCache INFO:[0m Unregistering kv caches [3m(vllm_multi_process_adapter.py:2578:lmcache.integration.vllm.vllm_multi_process_adapter)[0m
+(APIServer pid=1306032) INFO 12-16 00:01:03 [utils.py:659] [shutdown] Process manager: send sigterm to process EngineCore
+(APIServer pid=1306032) WARNING 12-16 00:01:03 [utils.py:679] [shutdown] Process manager: force killing remaining processes count=1
+(APIServer pid=1306032) WARNING 12-16 00:01:03 [utils.py:684] [shutdown] Process manager: force killing remaining process EngineCore pid 1306260
+(APIServer pid=1306032) INFO 12-16 00:01:03 [core_client.py:829] [shutdown] MPClient: engine manager stopped
+(APIServer pid=1306032) INFO 12-16 00:01:03 [core_client.py:830] [shutdown] MPClient: cleaning up background resources
+(APIServer pid=1306032) INFO 12-16 00:01:03 [core_client.py:832] [shutdown] MPClient: complete
+(APIServer pid=1306032) INFO 12-16 00:01:03 [launcher.py:285] [shutdown] API server: engine client stopped
+(APIServer pid=1306032) INFO 12-16 00:01:03 [launcher.py:288] [shutdown] API server: signalling HTTP server shutdown
+(APIServer pid=1306032) INFO 12-16 00:01:03 [launcher.py:311] [shutdown] API server: shutting down FastAPI HTTP server
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+/home/slurm/llminference/nbore/es2-upstream-pd/common/uv-python/cpython-3.12.14-linux-x86_64-gnu/lib/python3.12/multiprocessing/resource_tracker.py:279: UserWarning: resource_tracker: There appear to be 1 leaked semaphore objects to clean up at shutdown
+  warnings.warn('resource_tracker: There appear to be %d '

@@ -1,0 +1,44 @@
+{
+  "conversation_id": "1534a095279f2cb888fb0bea17bd70da",
+  "layout": "chat",
+  "model": "Qwen/Qwen3-4B-Instruct-2507",
+  "model_revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+  "manifest_sha256": "7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f",
+  "turns": [
+    {
+      "turn": 1,
+      "prompt_tokens": 702,
+      "prompt_sha256": "949c7e62c753a4e1c381e4059d44adc04350ec8f848dd4aaf63e18215efe562c"
+    },
+    {
+      "turn": 2,
+      "prompt_tokens": 669,
+      "prompt_sha256": "fed0e0183b14d6e3a822b3e1bfea7893e5d3478442dd82b76422ec3625640a3c"
+    },
+    {
+      "turn": 3,
+      "prompt_tokens": 723,
+      "prompt_sha256": "802d6f3be97f0d311f42558be0a2d97bb3a70296eac2de8e535e8fc3d495fbc4"
+    },
+    {
+      "turn": 4,
+      "prompt_tokens": 765,
+      "prompt_sha256": "5539c3bce6df503902c72ef6d7c37b00e127afce99dc2d237fcd9be09e706a84"
+    },
+    {
+      "turn": 5,
+      "prompt_tokens": 851,
+      "prompt_sha256": "bd686cdc3021ad7f8128f08dea1ebb4ac29b460c35154adeeb8ee50fce81a3a4"
+    }
+  ],
+  "cold_turn_nixl_delta": {
+    "transfers": 1,
+    "bytes": 103809024,
+    "failures": 0
+  },
+  "run_nixl_delta": {
+    "transfers": 5,
+    "bytes": 537919488,
+    "failures": 0
+  }
+}

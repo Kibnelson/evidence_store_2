@@ -323,7 +323,7 @@ def render(output, mp, nixl, probe):
             "## Matched NIXL-only replay",
             "",
             "For each row, the cohort SHA-256, ordered prompt receipts, model revision, layout, and "
-            "context limit match across deployments. Negative GiB change means the shared MP run "
+            "context limit match across deployments. A negative byte change means the shared MP run "
             "transferred fewer bytes over NIXL.",
             "",
         ])
@@ -331,15 +331,16 @@ def render(output, mp, nixl, probe):
         for cohort, (path, summary) in nixl.items():
             baseline = summary["run_nixl_delta"]
             shared = mp[cohort][1]["run_nixl_delta"]
+            delta_bytes = shared["bytes"] - baseline["bytes"]
             rows.append([
                 link(cohort, path, output), baseline["transfers"], shared["transfers"],
                 f"{baseline['bytes'] / 2**30:.2f}", f"{shared['bytes'] / 2**30:.2f}",
-                f"{(shared['bytes'] - baseline['bytes']) / 2**30:+.2f}",
+                f"{delta_bytes:+,}" if delta_bytes else "0",
                 baseline["failures"], shared["failures"],
             ])
         lines.extend(table([
             "Conversations", "NIXL-only transfers", "Shared MP transfers", "NIXL-only GiB",
-            "Shared MP NIXL GiB", "GiB change", "NIXL-only failures", "Shared MP failures",
+            "Shared MP NIXL GiB", "Byte change", "NIXL-only failures", "Shared MP failures",
         ], rows))
 
     lines.extend([
