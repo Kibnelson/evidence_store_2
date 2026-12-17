@@ -58,12 +58,14 @@ export PATH="$HOME/.local/bin:$PATH"
 unset PYTHONPATH PYTHONHOME SETUPTOOLS_SCM_PRETEND_VERSION VLLM_DOCKER_BUILD_CONTEXT \
   VLLM_USE_PRECOMPILED VLLM_USE_PRECOMPILED_RUST VLLM_PRECOMPILED_WHEEL_LOCATION \
   VLLM_PRECOMPILED_WHEEL_COMMIT VLLM_PRECOMPILED_WHEEL_VARIANT
-export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 TMPDIR="$root/tmp"
+build_tmp="${ES2_PD_BUILD_TMPDIR:-$root/tmp}"
+mkdir -p -- "$build_tmp"
+TMPDIR="$(cd -- "$build_tmp" && pwd -P)"
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 TMPDIR
 export UV_CACHE_DIR="$common/uv-cache" UV_PYTHON_INSTALL_DIR="$common/uv-python"
 export UV_PYTHON_CACHE_DIR="$common/uv-python-cache" UV_LINK_MODE=copy
 export HF_HOME="$common/huggingface" HF_HUB_CACHE="$common/huggingface/hub"
 export XDG_CACHE_HOME="$root/cache"
-mkdir -p "$TMPDIR"
 
 vllm_source="$source_dir/third_party/checkouts/vllm"
 venv="$root/venv"
@@ -71,7 +73,8 @@ python="$venv/bin/python"
 
 (
   printf 'Building %s from EvidenceStore commit %s on %s\n' "$deployment" "$commit" "$host"
-  df -h "$root" "$common"
+  printf 'Build temporary directory %s\n' "$TMPDIR"
+  df -h "$root" "$common" "$TMPDIR"
   command -v uv
   if [[ -z "${CC:-}${CXX:-}" ]] && command -v gcc-13 g++-13 >/dev/null; then
     export CC=gcc-13 CXX=g++-13

@@ -161,6 +161,38 @@ The build compiles vLLM from the tracked source in the job checkout. It needs `u
 
 If the build stops, inspect `build.log` under the job root. If Slurm ends the allocation, check its state from the login node with `sacct -j JOB_ID --format=JobID,State,Elapsed,Timelimit,ReqMem,MaxRSS`. After a timeout, return to Step 1 and build in the new 12-hour allocation. The new job uses fresh local build scratch and reuses the manifest and downloads on shared storage.
 
+### Recover from a full build filesystem
+
+Check both filesystems if CMake reports `No space left on device` while compiling or copying a native extension.
+
+```bash
+df -h /tmp /home/slurm/llminference
+df -i /tmp /home/slurm/llminference
+du -xhd2 "/tmp/$(id -un)/es2-upstream-pd" | sort -hr | head -20
+```
+
+Set `ES2_PD_BUILD_TMPDIR` to move build intermediates and editable-wheel staging to a job-specific directory on the shared mount. The checkout, installed native extensions, and virtual environment still need space in node-local `/tmp`. The retry runs the source build again. Shared storage can take longer for compilation.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/nixl"
+  results="$workspace/nixl/results/$SLURM_JOB_ID"
+  mkdir -p "$results"
+  if [[ -s "$root/build.log" ]]; then
+    failed_log="$(mktemp "$results/build-failed.XXXXXX")"
+    cp -- "$root/build.log" "$failed_log"
+    printf 'Saved previous build log at %s\n' "$failed_log"
+  fi
+  cd "$root/source"
+  ES2_PD_DECODERS="${ES2_PD_DECODERS:-3}" \
+    ES2_PD_BUILD_TMPDIR="$workspace/nixl/build-tmp/$SLURM_JOB_ID" \
+    bash scripts/upstream_pd_build.sh "$root" "$workspace/common"
+)
+```
+
 Wait for `Runtime ready at .../nixl`. Keep that allocation open and continue to Step 5.
 
 ## 5. Run the five-turn smoke test
