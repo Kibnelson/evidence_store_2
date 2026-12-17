@@ -29,7 +29,7 @@ The build uses the tracked source directories inside one disposable EvidenceStor
 
 ## Slurm smoke test
 
-Run on `gpu-grad-01` with four allocated GPUs and `ES2_PD_DECODERS=3` for 1P+3D. The two-GPU deployment uses `ES2_PD_DECODERS=1`. The one EvidenceStore checkout and its runtime live under `/tmp/$(id -un)/es2-upstream-pd/<job>/mp`. Model and package downloads are shared in `/home/slurm/llminference/$(id -un)/es2-upstream-pd/common/`. Attempt logs and metrics go under `mp/results/<job>/` on that shared mount.
+Run on `gpu-grad-01` with four allocated GPUs and `ES2_PD_DECODERS=3` for 1P+3D. The two-GPU deployment uses `ES2_PD_DECODERS=1`. The EvidenceStore checkout and its runtime live under `/tmp/$(id -un)/es2-upstream-pd/<job>/mp`. Model and package downloads are shared in `/home/slurm/llminference/$(id -un)/es2-upstream-pd/common/`. Temporary build intermediates go under `mp/build-tmp/<job>/` and results go under `mp/results/<job>/` on that shared mount.
 
 The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first and then runs a fixed five-turn Chat conversation in the same allocation. The launcher starts fresh processes for each check.
 

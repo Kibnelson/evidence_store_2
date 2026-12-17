@@ -6,7 +6,7 @@ All three smoke tests replay the same five frozen Chat turns from MT-RAG CLAPNQ 
 
 ## Workspace layout
 
-The checkout, build files, and Python environment live on the GPU node for this Slurm allocation.
+The checkout, installed extensions, build receipts, and Python environment live on the GPU node for this Slurm allocation.
 
 ```text
 /tmp/<user>/es2-upstream-pd/<job>/<deployment>/
@@ -16,12 +16,13 @@ The checkout, build files, and Python environment live on the GPU node for this 
   runtime-ready       project commit for this runtime
 ```
 
-The shared filesystem keeps the inputs and results across allocations.
+The shared filesystem holds package and model downloads, build intermediates, and results.
 
 ```text
 /home/slurm/llminference/<user>/es2-upstream-pd/
   common/              frozen manifest, model and package downloads
   nixl/results/<job>/  NIXL-only results
+  mp/build-tmp/<job>/  build intermediates and wheel staging
   mp/results/<job>/    shared LMCache MP results
   p2p/results/<job>/   LMCache peer-to-peer results
 ```
@@ -54,7 +55,7 @@ export ES2_PD_DECODERS=3
 printf 'Host %s | job %s | GPUs %s\n' \
   "$(hostname -s)" "${SLURM_JOB_ID:-unset}" "${CUDA_VISIBLE_DEVICES:-unset}"
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv
-findmnt -T /home/slurm/llminference -no TARGET,FSTYPE,OPTIONS
+findmnt --mountpoint /home/slurm/llminference -no TARGET,FSTYPE,OPTIONS
 findmnt -T /tmp -no TARGET,FSTYPE,OPTIONS
 df -h /tmp /home/slurm/llminference
 ```
@@ -114,6 +115,7 @@ Copy the checked-in smoke manifest to the shared workspace and verify its SHA-25
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   common="$workspace/common"
   source_dir="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp/source"
+  findmnt --mountpoint /home/slurm/llminference -no TARGET,FSTYPE,OPTIONS
   mkdir -p "$common"
   exec 8>"$common/.manifest.lock"
   flock 8
@@ -144,7 +146,7 @@ For an optional source audit before the build, run the verifier from the job che
 
 ## 4. Build the runtime from source
 
-The build compiles vLLM from the tracked source in the job checkout and builds LMCache from its tracked source in the same checkout. It needs `uv`, GCC and G++ 13 or newer, CUDA 13.2 build dependencies, network access for packages and pinned native build dependencies, and enough space in node-local `/tmp`. Both primary source trees come with the EvidenceStore clone. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
+The build compiles vLLM and LMCache from the tracked job checkout. It uses `uv`, GCC and G++ 13 or newer, CUDA 13.2 build dependencies, and network access for packages and pinned native dependencies. Step 4 puts temporary build intermediates and wheel staging under `/home/slurm/llminference`. The checkout, installed native extensions, and virtual environment still need node-local `/tmp` space. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
 
 ```bash
 (
@@ -152,12 +154,17 @@ The build compiles vLLM from the tracked source in the job checkout and builds L
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp"
+  options="$(findmnt --mountpoint /home/slurm/llminference -no OPTIONS)"
+  case ",$options," in
+    *,ro,*|*,noexec,*) printf 'Shared build scratch must be writable and allow execution.\n' >&2; exit 1 ;;
+  esac
   cd "$root/source"
-  bash scripts/upstream_pd_build.sh "$root" "$workspace/common"
+  ES2_PD_BUILD_TMPDIR="$workspace/mp/build-tmp/$SLURM_JOB_ID" \
+    bash scripts/upstream_pd_build.sh "$root" "$workspace/common"
 )
 ```
 
-If the build stops, inspect `build.log` under the job root. If Slurm ends the allocation, check its state from the login node with `sacct -j JOB_ID --format=JobID,State,Elapsed,Timelimit,ReqMem,MaxRSS`. After a timeout, start a new 12-hour allocation and repeat Steps 2 through 4. The new job uses fresh local build scratch and reuses the manifest and downloads on shared storage.
+If the build reports `No space left on device`, check available bytes and inodes with `df -h /tmp /home/slurm/llminference` and `df -i /tmp /home/slurm/llminference`. Inspect `build.log` under the job root. If Slurm ends the allocation, check its state from the login node with `sacct -j JOB_ID --format=JobID,State,Elapsed,Timelimit,ReqMem,MaxRSS`. After a timeout, start a new 12-hour allocation and repeat Steps 2 through 4. The new job uses fresh build directories and reuses the manifest and downloads on shared storage.
 
 Once the build succeeds, keep the allocation open for the smoke test. A subsequent campaign in the same allocation can reuse the built runtime.
 
