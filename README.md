@@ -35,4 +35,6 @@ The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first
 - `pd/summary.json` verifies all five frozen MT-RAG prompts and a positive NIXL transfer with zero failures on the first cold turn. The launcher starts fresh workers and cache servers for this phase.
 - `build-receipt.json`, `source-commit.txt`, and `upstream-pins.tsv` record the runtime and the source revisions. [Replay and pass checks](scripts/upstream_pd_replay.py)
 
-Live Slurm validation of the full source build and smoke test is pending.
+The source build completed in job `31960`. Job `32099` reused it on the same node and passed the P2P probe and all five PD turns. Decode restored two peer chunks covering 512 tokens into its cold GPU. The five-turn PD phase recorded five NIXL transfers with zero failures.
+
+Step 6 replays 5, 10, and 20 concurrent conversations with the same worker count and prompts used for NIXL-only and shared MP. It collects native metrics from both LMCache servers and both vLLM workers. [Concurrent P2P replay and reporting](docs/upstream-pd-mtrag-runbook.md#6-run-5-10-and-20-concurrent-conversations)

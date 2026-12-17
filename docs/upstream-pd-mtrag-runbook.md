@@ -166,7 +166,7 @@ The build compiles vLLM from the tracked source in the job checkout and builds L
 )
 ```
 
-If the build stops, inspect `build.log` under the job root. If Slurm ends the allocation, check its state from the login node with `sacct -j JOB_ID --format=JobID,State,Elapsed,Timelimit,ReqMem,MaxRSS`. After a timeout, start a new 12-hour allocation and repeat Steps 2 through 4. The new job uses fresh local build scratch and reuses the manifest and downloads on shared storage.
+If the build stops, inspect `build.log` under the job root. If Slurm ends the allocation, check its state from the login node with `sacct -j JOB_ID --format=JobID,State,Elapsed,Timelimit,ReqMem,MaxRSS`. A new allocation on the same GPU node can reuse a completed runtime at its original path. Set `ES2_PD_RUNTIME_ROOT` to the earlier job's `p2p` directory when it still contains `runtime-ready` and the matching source checkout. Repeat Steps 2 through 4 if the build was incomplete or its scratch directory is unavailable.
 
 Once the build succeeds, keep the allocation open for the smoke test. A subsequent campaign in the same allocation can reuse the built runtime.
 
@@ -180,16 +180,52 @@ This test uses the fixed MT-RAG manifest staged in Step 3 and the runtime built 
   : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   deployment="$workspace/p2p"
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/p2p"
+  root="${ES2_PD_RUNTIME_ROOT:-/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/p2p}"
   cd "$root/source"
   bash scripts/upstream_pd_smoke.sh "$workspace/common/manifest.json" "$root" \
     "$deployment/results/$SLURM_JOB_ID"
 )
 ```
 
-## 6. Read the results and release the allocation
+## 6. Run 5, 10, and 20 concurrent conversations
 
-Paste the results directory printed by the launcher. It is already on the shared filesystem.
+Keep one prefill worker and one decode worker. Each worker has a 4 GiB LMCache CPU server. Each load level starts fresh workers, caches, and a coordinator, then submits the first turn of all its conversations together. Later turns follow in order within each conversation. The levels cover 34, 69, and 147 turns from the same frozen MT-RAG Chat cohort used for NIXL-only and shared MP. Use a 4,096-token context and the default vLLM scheduler limits. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [Shared MP and NIXL comparison](https://github.com/Kibnelson/evidence_store_2/blob/5836c73174870238dd57b2b0073d49b278862e9f/reports/upstream-pd/mp-concurrent-31926/README.md)
+
+When reusing a runtime built from an earlier revision, set `ES2_PD_REPLAY_SOURCE` to a checkout of the concurrent launcher. The launcher verifies that both checkouts use the same deployment and upstream source trees. Set `ES2_PD_P2P_PROBE` to the `cache-probe/summary.json` file from Step 5 to include the direct peer-probe evidence alongside the sweep.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="${ES2_PD_RUNTIME_ROOT:-/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/p2p}"
+  launcher="${ES2_PD_REPLAY_SOURCE:-$root/source}"
+  results_dir="$workspace/p2p/results/$SLURM_JOB_ID"
+  mkdir -p "$results_dir"
+  campaign="$(mktemp -d "$results_dir/concurrent.XXXXXX")"
+  printf 'Campaign directory %s\n' "$campaign"
+
+  for count in 5 10 20; do
+    printf '\nRunning %s concurrent conversations\n' "$count"
+    bash "$launcher/scripts/upstream_pd_smoke.sh" "$workspace/common/manifest.json" \
+      "$root" "$campaign" --concurrent "$count"
+  done
+
+  report_args=()
+  if [[ -n "${ES2_PD_P2P_PROBE:-}" ]]; then
+    report_args+=(--cache-probe "$ES2_PD_P2P_PROBE")
+  fi
+  "$root/venv/bin/python" -B "$launcher/scripts/upstream_pd_p2p_report.py" \
+    "$campaign" --output "$campaign/README.md" "${report_args[@]}"
+  cat "$campaign/README.md"
+)
+```
+
+Each attempt preserves native scrapes from both vLLM workers and both LMCache servers. The report shows chunks read from a peer into CPU memory, chunks restored from CPU to GPU, decoder NIXL traffic, and worker queueing. Add `--nixl` and `--mp` to compare with the archived NIXL-only and shared MP campaigns. The comparison checks the frozen cohort and ordered prompt receipts. [Report script](../scripts/upstream_pd_p2p_report.py)
+
+## 7. Read the results and release the allocation
+
+For the concurrent campaign, open the campaign `README.md` on the shared filesystem. To review the smoke, paste the smoke results directory printed by the launcher.
 
 ```bash
 read -r -p 'Results directory: ' results
