@@ -283,23 +283,20 @@ If a check fails, inspect the logs, responses, and metrics. The launcher creates
 
 ## 8. Publish the report to GitHub and verify a fresh pull
 
-Use a shell with access to `/home/slurm/llminference`, Python 3, and GitHub SSH write access. Enter the completed job ID, the smoke attempt path ending in `results.*`, and the campaign directory ending in `concurrent-1p3d.*`. The packager checks the smoke and all three cohorts, including the NIXL build and launcher receipts, prompt receipts, per-decoder completions, and transfer counters. It produces a readable report, summary JSONs, and a checksummed archive of the raw evidence.
+Run this block in the GPU shell after the sweep completes. It uses `$SLURM_JOB_ID` to find the completed smoke attempt and 5-, 10-, and 20-conversation campaign on `/home/slurm/llminference`. From a different shell with the shared mount, set `ES2_PD_RESULTS_JOB` to the completed job ID first. The packager checks the build and launcher receipts, prompt receipts, per-decoder completions, and transfer counters. It produces a readable report, summary JSONs, and a checksummed archive of the raw evidence. The push uses your GitHub SSH credentials.
 
 ```bash
 (
   set -euo pipefail
   umask 077
-  read -r -p "Completed Slurm job ID [${SLURM_JOB_ID:-}]: " job
-  job="${job:-${SLURM_JOB_ID:-}}"
-  [[ "$job" =~ ^[0-9]+$ ]]
-  read -r -p 'Smoke attempt directory: ' smoke
-  read -r -p 'Concurrent campaign directory: ' campaign
-  if [[ ! -d "$smoke" || ! -d "$campaign" ]]; then
-    printf 'Check the smoke and campaign paths printed in Steps 5 and 6.\n' >&2
+  job="${ES2_PD_RESULTS_JOB:-${SLURM_JOB_ID:-}}"
+  if [[ ! "$job" =~ ^[0-9]+$ ]]; then
+    printf 'Run inside the completed allocation or set ES2_PD_RESULTS_JOB to its job ID.\n' >&2
     exit 1
   fi
 
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  job_results="$workspace/nixl/results/$job"
   github=https://github.com/Kibnelson/evidence_store_2.git
   push_url=git@github.com:Kibnelson/evidence_store_2.git
   branch="results/upstream-pd-nixl-1p3d-$job"
@@ -312,6 +309,10 @@ Use a shell with access to `/home/slurm/llminference`, Python 3, and GitHub SSH 
     printf 'Use the GitHub readback below.\n'
     exit 0
   fi
+  if [[ ! -d "$job_results" ]]; then
+    printf 'Results directory is unavailable at %s\n' "$job_results" >&2
+    exit 1
+  fi
 
   stage="$(mktemp -d "$workspace/nixl/publish-$job.XXXXXX")"
   repo="$stage/source"
@@ -320,7 +321,7 @@ Use a shell with access to `/home/slurm/llminference`, Python 3, and GitHub SSH 
   git -C "$repo" sparse-checkout set --cone scripts third_party/upstream "$report"
   git -C "$repo" switch -c "$branch"
   python3 -B "$repo/scripts/upstream_pd_nixl_results.py" \
-    "$smoke" "$campaign" "$repo/$report" "$job"
+    --results-dir "$job_results" "$repo/$report" "$job"
   (cd "$repo/$report" && sha256sum -c SHA256SUMS)
   git -C "$repo" add -- "$report"
   git -C "$repo" diff --cached --check

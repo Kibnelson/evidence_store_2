@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 
 
 RUNS = {1: (5, 2048), 5: (34, 4096), 10: (69, 4096), 20: (147, 4096)}
+CAMPAIGN_COUNTS = RUNS.keys() - {1}
 DECODERS = ("decode0", "decode1", "decode2")
 WORKERS = ("prefill", *DECODERS)
 MANIFEST_SHA = "7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f"
@@ -182,6 +183,60 @@ def write_readme(package, job, attempts, receipt, gpus, archive_name, failed_log
     (package / "README.md").write_text("\n".join(rows), encoding="utf-8")
 
 
+def campaign_attempts(campaign):
+    attempts = {}
+    for path in sorted(campaign.glob("results.*/pd/summary.json")):
+        summary = read_json(path)
+        count = summary["concurrent_conversations"]
+        require(type(count) is int and count in CAMPAIGN_COUNTS and count not in attempts,
+                f"Unexpected or duplicate cohort in {path}")
+        attempt = path.parents[1]
+        attempts[count] = attempt, Path(campaign.name, attempt.name), summary
+    require(attempts.keys() == CAMPAIGN_COUNTS,
+            f"Expected one completed 5-, 10-, and 20-conversation attempt in {campaign}")
+    return attempts
+
+
+def completed_summary(summary, count):
+    turns, context = RUNS[count]
+    return (isinstance(summary, dict) and summary.get("deployment") == "nixl"
+            and summary.get("concurrent_conversations") == count
+            and summary.get("conversations_verified") == count and summary.get("turns_verified") == turns
+            and summary.get("max_model_len") == context)
+
+
+def discover_attempts(results_dir):
+    campaigns = []
+    for campaign in sorted(results_dir.glob("concurrent-1p3d.*")):
+        try:
+            attempts = campaign_attempts(campaign)
+        except (OSError, KeyError, ValueError, TypeError):
+            continue
+        if all(completed_summary(summary, count) for count, (_, _, summary) in attempts.items()):
+            campaigns.append((campaign, attempts))
+    require(campaigns, f"No complete 5-, 10-, and 20-conversation NIXL campaign found in {results_dir}")
+    require(len(campaigns) == 1, "Multiple complete NIXL campaigns. Use explicit smoke and campaign paths. "
+            + ", ".join(str(path) for path, _ in campaigns))
+    campaign, attempts = campaigns[0]
+    receipts = [read_json(attempt / "build-receipt.json") for attempt, _, _ in attempts.values()]
+    require(all(receipt == receipts[0] for receipt in receipts), f"Build receipts differ in {campaign}")
+
+    smokes = []
+    for path in sorted(results_dir.glob("smoke-1p3d.*/results.*/pd/summary.json")):
+        attempt = path.parents[1]
+        try:
+            summary = read_json(path)
+            receipt = read_json(attempt / "build-receipt.json")
+        except (OSError, ValueError):
+            continue
+        if completed_summary(summary, 1) and receipt == receipts[0]:
+            smokes.append(attempt)
+    require(smokes, f"No verified five-turn smoke with the same build receipt as {campaign}")
+    require(len(smokes) == 1, "Multiple matching NIXL smoke attempts. Use explicit smoke and campaign paths. "
+            + ", ".join(map(str, smokes)))
+    return smokes[0], campaign
+
+
 def package_results(smoke, campaign, output, job):
     smoke, campaign, output = smoke.resolve(), campaign.resolve(), output.resolve()
     require(job > 0, "JOB_ID must be a positive Slurm job ID")
@@ -189,14 +244,8 @@ def package_results(smoke, campaign, output, job):
             f"Output directory must be new or empty: {output}")
     require(not output.is_relative_to(smoke) and not output.is_relative_to(campaign),
             "Output directory must be outside the input captures")
-    attempts = {1: (smoke, Path(smoke.parent.name, smoke.name), read_json(smoke / "pd/summary.json"))}
-    for path in sorted(campaign.glob("results.*/pd/summary.json")):
-        summary = read_json(path)
-        count = summary["concurrent_conversations"]
-        require(type(count) is int and count in RUNS and count not in attempts, f"Unexpected or duplicate cohort in {path}")
-        attempt = path.parents[1]
-        attempts[count] = attempt, Path(campaign.name, attempt.name), summary
-    require(attempts.keys() == RUNS.keys(), "Expected a smoke and one completed 5-, 10-, and 20-conversation attempt")
+    attempts = campaign_attempts(campaign)
+    attempts[1] = smoke, Path(smoke.parent.name, smoke.name), read_json(smoke / "pd/summary.json")
     attempts = dict(sorted(attempts.items()))
     require(digest(smoke / "cohort.json.gz") == COHORT_SHA, "Unexpected frozen cohort SHA-256")
     with gzip.open(smoke / "cohort.json.gz", "rt", encoding="utf-8") as stream:
@@ -245,13 +294,23 @@ def package_results(smoke, campaign, output, job):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("smoke_attempt", type=Path)
-    parser.add_argument("campaign", type=Path)
+    parser.add_argument("--results-dir", type=Path, help="Slurm job results directory for automatic discovery")
+    parser.add_argument("smoke_attempt", type=Path, nargs="?")
+    parser.add_argument("campaign", type=Path, nargs="?")
     parser.add_argument("output_dir", type=Path)
     parser.add_argument("job_id", type=int)
     args = parser.parse_args()
+    smoke, campaign = args.smoke_attempt, args.campaign
+    if args.results_dir is not None and (smoke is not None or campaign is not None):
+        parser.error("Use --results-dir or explicit smoke and campaign paths")
+    if args.results_dir is None and (smoke is None or campaign is None):
+        parser.error("Provide smoke and campaign paths or --results-dir")
     try:
-        package_results(args.smoke_attempt, args.campaign, args.output_dir, args.job_id)
+        if args.results_dir is not None:
+            smoke, campaign = discover_attempts(args.results_dir)
+            print(f"Selected smoke {smoke}", flush=True)
+            print(f"Selected campaign {campaign}", flush=True)
+        package_results(smoke, campaign, args.output_dir, args.job_id)
     except (OSError, KeyError, ValueError, TypeError, IndexError, ArithmeticError, tarfile.TarError) as error:
         parser.exit(1, f"NIXL results verification failed: {error}\n")
     print(f"Verified NIXL results and wrote {args.output_dir / 'README.md'}")
