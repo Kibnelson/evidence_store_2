@@ -1,0 +1,342 @@
+[32;20m[2026-12-16 21:53:33,593] LMCache INFO:[0m torch_dev=<module 'torch.cuda' from '/tmp/nbore/es2-upstream-pd/31960/p2p/venv/lib/python3.12/site-packages/torch/cuda/__init__.py'>, torch_device_type=cuda [3m(_device_detect.py:417:lmcache.v1.platform._device_detect)[0m
+[32;20m[2026-12-16 21:53:33,594] LMCache INFO:[0m Auto-selected backend [cuda] for accelerator 'cuda' from candidate backends [cuda, rocm]. [3m(__init__.py:158:lmcache.v1.platform)[0m
+
+ _     __  __    ____           _          
+| |   |  \/  |  / ___|__ _  ___| |__   ___      LMCache v0.1.dev1
+| |   | |\/| | | |   / _` |/ __| '_ \ / _ \     Website:  https://lmcache.ai/
+| |___| |  | | | |__| (_| | (__| | | |  __/     Recipes:  https://docs.lmcache.ai/recipes
+|_____|_|  |_|  \____\__,_|\___|_| |_|\___|     LinkedIn: https://www.linkedin.com/company/lmcache-lab
+Set LMCACHE_DISABLE_BANNER=1 to hide this banner.
+
+[32;20m[2026-12-16 21:53:36,059] LMCache INFO:[0m Discovered API module: cache_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,060] LMCache INFO:[0m Discovered API module: env_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,061] LMCache INFO:[0m Discovered API module: loglevel_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,061] LMCache INFO:[0m Discovered API module: metrics_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,063] LMCache INFO:[0m Discovered API module: periodic_thread_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,064] LMCache INFO:[0m Discovered API module: run_script_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,065] LMCache INFO:[0m Discovered API module: thread_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,066] LMCache INFO:[0m Discovered API module: common_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,067] LMCache INFO:[0m Discovered API module: config_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,068] LMCache INFO:[0m Discovered API module: info_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,071] LMCache INFO:[0m Discovered API module: l1_reconfigure_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,073] LMCache INFO:[0m Discovered API module: quota_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,077] LMCache INFO:[0m Discovered API module: reconfigure_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:53:36,094] LMCache INFO:[0m CudaPinMemoryBackend: using torch cudart [3m(pin_memory.py:91:lmcache.v1.platform.devices.cuda.pin_memory)[0m
+[32;20m[2026-12-16 21:53:36,094] LMCache INFO:[0m Starting LMCache HTTP server on http://127.0.0.1:18788 [3m(http_server.py:358:lmcache.v1.multiprocess.http_server)[0m
+INFO:     Started server process [1334371]
+INFO:     Waiting for application startup.
+[32;20m[2026-12-16 21:53:36,126] LMCache INFO:[0m Starting LMCache HTTP server... (accelerator available: True) [3m(http_server.py:149:lmcache.v1.multiprocess.http_server)[0m
+[32;20m[2026-12-16 21:53:36,136] LMCache INFO:[0m gRPC OpenTelemetry runtime metrics are enabled [3m(otel_init.py:369:lmcache.v1.mp_observability.otel_init)[0m
+[32;20m[2026-12-16 21:53:36,136] LMCache INFO:[0m OTel MeterProvider initialised with Prometheus fallback (standalone metrics HTTP server disabled; /metrics must be exposed by the caller), resource={'telemetry.sdk.language': 'python', 'telemetry.sdk.name': 'opentelemetry', 'telemetry.sdk.version': '1.46.1', 'service.instance.id': 'prefill', 'service.name': 'unknown_service:python'} [3m(otel_init.py:160:lmcache.v1.mp_observability.otel_init)[0m
+[32;20m[2026-12-16 21:53:37,719] LMCache INFO:[0m Starting L1EvictionController... [3m(eviction_controller.py:53:lmcache.v1.distributed.storage_controllers.eviction_controller)[0m
+[32;20m[2026-12-16 21:53:37,719] LMCache INFO:[0m Starting L2EvictionController... [3m(eviction_controller.py:250:lmcache.v1.distributed.storage_controllers.eviction_controller)[0m
+[32;20m[2026-12-16 21:53:37,720] LMCache INFO:[0m Starting StoreController... [3m(store_controller.py:346:lmcache.v1.distributed.storage_controllers.store_controller)[0m
+[32;20m[2026-12-16 21:53:37,720] LMCache INFO:[0m Starting PrefetchController... [3m(prefetch_controller.py:945:lmcache.v1.distributed.storage_controllers.prefetch_controller)[0m
+[32;20m[2026-12-16 21:53:37,720] LMCache INFO:[0m Using blake3 hash function [3m(token_hasher.py:113:lmcache.v1.common.token_hasher)[0m
+[32;20m[2026-12-16 21:53:37,721] LMCache INFO:[0m Computed NONE_HASH=b"~>\xff\x9e\xf7a:P4\x0e\xb1&w\xee\x03\xb8:\xc7Y\xfc\xba\x9b\xb3'\x05\xf0rH\xd5mG;" using hash function [3m(token_hasher.py:214:lmcache.v1.common.token_hasher)[0m
+[32;20m[2026-12-16 21:53:37,721] LMCache INFO:[0m TokenHasher initialized: chunk_size=256, hash_algorithm=blake3 [3m(token_hasher.py:101:lmcache.v1.common.token_hasher)[0m
+[32;20m[2026-12-16 21:53:37,722] LMCache INFO:[0m PeriodicThread SessionManager-cleanup-thread-779cfbce0260 entering main loop (interval=60.0s) [3m(periodic_thread.py:312:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:53:37,722] LMCache INFO:[0m Started PeriodicThread: SessionManager-cleanup-thread-779cfbce0260 (level=medium, interval=60.0s, init_wait=0.0s) [3m(periodic_thread.py:254:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:53:37,762] LMCache INFO:[0m PeriodicThread DeviceHostFuncDispatcher entering main loop (interval=0.0s) [3m(periodic_thread.py:312:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:53:37,762] LMCache INFO:[0m Started PeriodicThread: DeviceHostFuncDispatcher (level=high, interval=0.0s, init_wait=0.0s) [3m(periodic_thread.py:254:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:53:37,762] LMCache INFO:[0m LMCache fd channel listening on /dev/shm/lmcache_fd_18787.sock [3m(fd_channel.py:107:lmcache.v1.platform.fd_channel)[0m
+[32;20m[2026-12-16 21:53:37,763] LMCache INFO:[0m LMCache KV load policy: DEFAULT [3m(kv_load_policy.py:144:lmcache.v1.multiprocess.kv_load_policy)[0m
+libibverbs: Warning: couldn't load driver 'libmlx4-rdmav34.so': libmlx4-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libcxgb4-rdmav34.so': libcxgb4-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libhfi1verbs-rdmav34.so': libhfi1verbs-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libmana-rdmav34.so': libmana-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libmlx5-rdmav34.so': libmlx5-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libocrdma-rdmav34.so': libocrdma-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libirdma-rdmav34.so': libirdma-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libqedr-rdmav34.so': libqedr-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libbnxt_re-rdmav34.so': libbnxt_re-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libmthca-rdmav34.so': libmthca-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libipathverbs-rdmav34.so': libipathverbs-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libsiw-rdmav34.so': libsiw-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'librxe-rdmav34.so': librxe-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libvmw_pvrdma-rdmav34.so': libvmw_pvrdma-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libhns-rdmav34.so': libhns-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'liberdma-rdmav34.so': liberdma-rdmav34.so: cannot open shared object file: No such file or directory
+libibverbs: Warning: couldn't load driver 'libefa-rdmav34.so': libefa-rdmav34.so: cannot open shared object file: No such file or directory
+2026-12-16 21:53:39 NIXL INFO    _api.py:405 Backend UCX was instantiated
+2026-12-16 21:53:39 NIXL INFO    _api.py:281 Initialized NIXL agent: bda68cf9-a97e-452b-861f-6759fae49c6e
+[32;20m[2026-12-16 21:53:39,053] LMCache INFO:[0m PeriodicThread p2p-controller-thread entering main loop (interval=5.0s) [3m(periodic_thread.py:312:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:53:39,053] LMCache INFO:[0m Started PeriodicThread: p2p-controller-thread (level=medium, interval=5.0s, init_wait=0.0s) [3m(periodic_thread.py:254:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:53:39,054] LMCache INFO:[0m PeriodicThread lmcache-mp-worker-reaper entering main loop (interval=30.0s) [3m(periodic_thread.py:312:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:53:39,054] LMCache INFO:[0m Started PeriodicThread: lmcache-mp-worker-reaper (level=medium, interval=30.0s, init_wait=0.0s) [3m(periodic_thread.py:254:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:53:39,055] LMCache INFO:[0m Composed 5 engine modules: lmcache_driven_transfer(dependencies=[]); lookup(dependencies=[]); p2p_controller(dependencies=[]); kv_events(dependencies=[lmcache_driven_transfer, engine_driven_transfer]); management(dependencies=[]) [3m(server.py:291:lmcache.v1.multiprocess.server)[0m
+[32;20m[2026-12-16 21:53:39,066] LMCache INFO:[0m pygrpc-native is not installed; using the aio gRPC server [3m(server_builder.py:41:lmcache.v1.multiprocess.transport.grpc_impl.server_builder)[0m
+[32;20m[2026-12-16 21:53:39,066] LMCache INFO:[0m Created AffinityThreadPool 'grpc-affinity' with 1 worker slots: up to 1 distinct affinity keys each bind to their own thread before slots are shared. Compare this against the number of clients expected to connect to confirm routing. [3m(affinity_pool.py:60:lmcache.v1.multiprocess.affinity_pool)[0m
+[32;20m[2026-12-16 21:53:39,082] LMCache INFO:[0m Initializing MP usage context. [3m(mp.py:93:lmcache.usage_telemetry.mp)[0m
+[32;20m[2026-12-16 21:53:39,085] LMCache INFO:[0m Initializing MP continuous usage reporting. [3m(mp_continuous.py:212:lmcache.usage_telemetry.mp_continuous)[0m
+[32;20m[2026-12-16 21:53:39,085] LMCache INFO:[0m Started PeriodicThread: lmcache-usage-continuous (level=low, interval=600.0s, init_wait=600.0s) [3m(periodic_thread.py:254:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:53:39,099] LMCache INFO:[0m Initializing L2 connector usage reporting. [3m(l2_usage.py:243:lmcache.usage_telemetry.l2_usage)[0m
+[32;20m[2026-12-16 21:53:39,100] LMCache INFO:[0m Started PeriodicThread: lmcache-usage-l2 (level=low, interval=600.0s, init_wait=600.0s) [3m(periodic_thread.py:254:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:53:39,100] LMCache INFO:[0m Initializing L1 usage reporting. [3m(l1_usage.py:154:lmcache.usage_telemetry.l1_usage)[0m
+[32;20m[2026-12-16 21:53:39,100] LMCache INFO:[0m Started PeriodicThread: lmcache-usage-l1 (level=low, interval=600.0s, init_wait=600.0s) [3m(periodic_thread.py:254:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:53:39,100] LMCache INFO:[0m pygrpc-native is not installed; using the aio gRPC server [3m(server_builder.py:41:lmcache.v1.multiprocess.transport.grpc_impl.server_builder)[0m
+[32;20m[2026-12-16 21:53:39,100] LMCache INFO:[0m Created AffinityThreadPool 'grpc-affinity' with 1 worker slots: up to 1 distinct affinity keys each bind to their own thread before slots are shared. Compare this against the number of clients expected to connect to confirm routing. [3m(affinity_pool.py:60:lmcache.v1.multiprocess.affinity_pool)[0m
+[32;20m[2026-12-16 21:53:39,106] LMCache INFO:[0m LMCache gRPC cache server is running on 127.0.0.1:18787 [3m(server.py:484:lmcache.v1.multiprocess.server)[0m
+[32;20m[2026-12-16 21:53:39,107] LMCache INFO:[0m LMCache gRPC cache server (aio) is running on grpc://127.0.0.1:18787 [3m(aio_server.py:250:lmcache.v1.multiprocess.transport.grpc_impl.aio_server)[0m
+[32;20m[2026-12-16 21:53:39,108] LMCache INFO:[0m LMCache gRPC cache server (aio) is running on grpc://127.0.0.1:18790 [3m(aio_server.py:250:lmcache.v1.multiprocess.transport.grpc_impl.aio_server)[0m
+[32;20m[2026-12-16 21:53:39,108] LMCache INFO:[0m LMCache cache server is running... [3m(server.py:502:lmcache.v1.multiprocess.server)[0m
+[32;20m[2026-12-16 21:53:39,112] LMCache INFO:[0m LMCache HTTP server initialized [3m(http_server.py:241:lmcache.v1.multiprocess.http_server)[0m
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:18788 (Press CTRL+C to quit)
+[32;20m[2026-12-16 21:53:39,141] LMCache INFO:[0m Registered with coordinator as prefill [3m(registrar.py:140:lmcache.v1.mp_coordinator.registrar)[0m
+[32;20m[2026-12-16 21:53:40,495] LMCache INFO:[0m Checking memory allocator consistency [3m(tensor_memory_allocator.py:275:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:40,495] LMCache INFO:[0m  - Total active allocations: 0 [3m(tensor_memory_allocator.py:276:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:40,495] LMCache INFO:[0m  - Total allocated size: 0.000000 MB [3m(tensor_memory_allocator.py:277:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:40,495] LMCache INFO:[0m  - Total free size: 4096.000000 MB [3m(tensor_memory_allocator.py:284:lmcache.v1.memory_management)[0m
+INFO:     127.0.0.1:51060 - "GET /status HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:53:40,623] LMCache INFO:[0m Checking memory allocator consistency [3m(tensor_memory_allocator.py:275:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:40,623] LMCache INFO:[0m  - Total active allocations: 0 [3m(tensor_memory_allocator.py:276:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:40,623] LMCache INFO:[0m  - Total allocated size: 0.000000 MB [3m(tensor_memory_allocator.py:277:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:40,623] LMCache INFO:[0m  - Total free size: 4096.000000 MB [3m(tensor_memory_allocator.py:284:lmcache.v1.memory_management)[0m
+INFO:     127.0.0.1:51074 - "GET /status HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:53:41,678] LMCache INFO:[0m Checking memory allocator consistency [3m(tensor_memory_allocator.py:275:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:41,678] LMCache INFO:[0m  - Total active allocations: 0 [3m(tensor_memory_allocator.py:276:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:41,678] LMCache INFO:[0m  - Total allocated size: 0.000000 MB [3m(tensor_memory_allocator.py:277:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:41,678] LMCache INFO:[0m  - Total free size: 4096.000000 MB [3m(tensor_memory_allocator.py:284:lmcache.v1.memory_management)[0m
+INFO:     127.0.0.1:51082 - "GET /status HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:53:42,737] LMCache INFO:[0m Checking memory allocator consistency [3m(tensor_memory_allocator.py:275:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:42,737] LMCache INFO:[0m  - Total active allocations: 0 [3m(tensor_memory_allocator.py:276:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:42,737] LMCache INFO:[0m  - Total allocated size: 0.000000 MB [3m(tensor_memory_allocator.py:277:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:42,737] LMCache INFO:[0m  - Total free size: 4096.000000 MB [3m(tensor_memory_allocator.py:284:lmcache.v1.memory_management)[0m
+INFO:     127.0.0.1:51090 - "GET /status HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:53:43,827] LMCache INFO:[0m Checking memory allocator consistency [3m(tensor_memory_allocator.py:275:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:43,828] LMCache INFO:[0m  - Total active allocations: 0 [3m(tensor_memory_allocator.py:276:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:43,828] LMCache INFO:[0m  - Total allocated size: 0.000000 MB [3m(tensor_memory_allocator.py:277:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:43,828] LMCache INFO:[0m  - Total free size: 4096.000000 MB [3m(tensor_memory_allocator.py:284:lmcache.v1.memory_management)[0m
+INFO:     127.0.0.1:51106 - "GET /status HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:53:44,139] LMCache INFO:[0m L2 adapter 0 (p2p) uses L1 _default [3m(storage_manager.py:1679:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:53:44,139] LMCache INFO:[0m StoreController attached adapter 0 [3m(store_controller.py:575:lmcache.v1.distributed.storage_controllers.store_controller)[0m
+[32;20m[2026-12-16 21:53:44,139] LMCache INFO:[0m PrefetchController attached adapter 0 [3m(prefetch_controller.py:1152:lmcache.v1.distributed.storage_controllers.prefetch_controller)[0m
+[32;20m[2026-12-16 21:53:44,139] LMCache INFO:[0m Added L2 adapter 0 (p2p) [3m(storage_manager.py:1239:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:53:44,890] LMCache INFO:[0m Checking memory allocator consistency [3m(tensor_memory_allocator.py:275:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:44,890] LMCache INFO:[0m  - Total active allocations: 0 [3m(tensor_memory_allocator.py:276:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:44,890] LMCache INFO:[0m  - Total allocated size: 0.000000 MB [3m(tensor_memory_allocator.py:277:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:53:44,890] LMCache INFO:[0m  - Total free size: 4096.000000 MB [3m(tensor_memory_allocator.py:284:lmcache.v1.memory_management)[0m
+INFO:     127.0.0.1:51108 - "GET /status HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:34,483] LMCache INFO:[0m Engine KV Format: EngineKVFormat.NL_X_NB_NH_BS_CS NL x [NB, NH, BS, CS] [3m(detection.py:69:lmcache.v1.common.kv_format.detection)[0m
+[32;20m[2026-12-16 21:54:34,483] LMCache INFO:[0m Engine KV Format: EngineKVFormat.NL_X_NB_NH_BS_CS NL x [NB, NH, BS, CS] [3m(detection.py:69:lmcache.v1.common.kv_format.detection)[0m
+[32;20m[2026-12-16 21:54:34,483] LMCache INFO:[0m Group 0 first-layer tensor: layer_idx=0 shape=(1462, 8, 64, 256) stride=(131072, 16384, 256, 1) is_contiguous=True dtype=torch.bfloat16 device=cuda:0 storage_offset=0 numel=191627264 storage_nbytes=13797163008 padding_per_block=0 [3m(utils.py:649:lmcache.v1.common.utils)[0m
+[32;20m[2026-12-16 21:54:34,483] LMCache INFO:[0m KV layer groups: ---
+KernelGroupInfo(layers=36, indices=0-35, shape_desc=(kv=1, nl=36, nb=1462, bs=64, nh=8, hs=256, element_size=2, block_stride_elems=131072), dtype=torch.bfloat16, tokens_per_block=64, slots_per_block=64, engine_group_idx=0, sw_size_tokens=-1)
+--- [3m(kv_layer_groups.py:473:lmcache.v1.common.kv_layer_groups)[0m
+[32;20m[2026-12-16 21:54:35,035] LMCache INFO:[0m Using blake3 hash function [3m(token_hasher.py:113:lmcache.v1.common.token_hasher)[0m
+[32;20m[2026-12-16 21:54:35,035] LMCache INFO:[0m Computed NONE_HASH=b"~>\xff\x9e\xf7a:P4\x0e\xb1&w\xee\x03\xb8:\xc7Y\xfc\xba\x9b\xb3'\x05\xf0rH\xd5mG;" using hash function [3m(token_hasher.py:214:lmcache.v1.common.token_hasher)[0m
+[32;20m[2026-12-16 21:54:35,035] LMCache INFO:[0m TokenHasher initialized: chunk_size=256, hash_algorithm=blake3 [3m(token_hasher.py:101:lmcache.v1.common.token_hasher)[0m
+[32;20m[2026-12-16 21:54:35,035] LMCache INFO:[0m Registered KV cache for GPU ID 3406058923618535118 with 36 layers [3m(lmcache_driven_transfer.py:733:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:35,035] LMCache INFO:[0m Initialized cuda stream on device cuda:0 [3m(cache_context.py:473:lmcache.v1.platform.devices.cuda.cache_context)[0m
+[32;20m[2026-12-16 21:54:43,311] LMCache INFO:[0m Checking memory allocator consistency [3m(tensor_memory_allocator.py:275:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:54:43,311] LMCache INFO:[0m  - Total active allocations: 0 [3m(tensor_memory_allocator.py:276:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:54:43,312] LMCache INFO:[0m  - Total allocated size: 0.000000 MB [3m(tensor_memory_allocator.py:277:lmcache.v1.memory_management)[0m
+[32;20m[2026-12-16 21:54:43,312] LMCache INFO:[0m  - Total free size: 4096.000000 MB [3m(tensor_memory_allocator.py:284:lmcache.v1.memory_management)[0m
+INFO:     127.0.0.1:33870 - "GET /status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:33872 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:33884 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:46,256] LMCache INFO:[0m AffinityThreadPool: affinity_key=-5257628845962908850 assigned to worker slot 0 of 1 (thread grpc-affinity-0); 1 distinct key(s) now bound [3m(affinity_pool.py:108:lmcache.v1.multiprocess.affinity_pool)[0m
+[33;20m[2026-12-16 21:54:46,257] LMCache WARNING:[0m Layout EngineKVFormat.NL_X_NB_NH_BS_CS with 8 heads per rank in kernel group 0 is not eligible for the direct copy path (only layouts whose paged block is one contiguous token-major run qualify); using the block transfer kernel [3m(direct_copy.py:94:lmcache.v1.multiprocess.object_group_transfer.direct_copy)[0m
+INFO:     127.0.0.1:33894 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:46,516] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.260 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:46,518] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:46,535] LMCache INFO:[0m Stored 1280 of 1280 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:46,537] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:46,547] LMCache INFO:[0m Prefetch request completed (L1+L2): 4/4 retained keys (4 L1, 0 L2) in 0.9 ms (external_request_id=p2p-0, prefetch_request_id=10) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:46,552] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:46,553] LMCache INFO:[0m Stored 256 of 256 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:46,554] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:46,740] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/5 retained keys (3 L1, 0 L2) in 2.3 ms (external_request_id=p2p-1, prefetch_request_id=11) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:46,766] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:33910 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:46,778] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.012 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:46,780] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:46,948] LMCache INFO:[0m Prefetch request completed (L1+L2): 4/4 retained keys (4 L1, 0 L2) in 0.8 ms (external_request_id=p2p-4, prefetch_request_id=14) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:33924 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:47,182] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.007 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:47,185] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 1.4 ms (external_request_id=p2p-5, prefetch_request_id=15) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:47,185] LMCache INFO:[0m Prefetch request completed (L1+L2): 2/2 retained keys (2 L1, 0 L2) in 1.4 ms (external_request_id=p2p-6, prefetch_request_id=16) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:47,266] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 1.8 ms (external_request_id=p2p-7, prefetch_request_id=17) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:47,267] LMCache INFO:[0m Prefetch request completed (L1+L2): 2/2 retained keys (2 L1, 0 L2) in 1.3 ms (external_request_id=p2p-8, prefetch_request_id=18) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:33932 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:33942 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:33956 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:33966 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43478 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:49,554] LMCache INFO:[0m Stored 1280 of 1280 requested tokens in 0.004 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:43492 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:49,903] LMCache INFO:[0m Stored 1280 of 1280 requested tokens in 0.007 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:49,926] LMCache INFO:[0m Stored 1280 of 1280 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:43508 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:50,210] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:50,211] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:50,212] LMCache INFO:[0m Stored 256 of 256 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:50,230] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:50,231] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:50,232] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:50,427] LMCache INFO:[0m Stored 1280 of 1280 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:50,430] LMCache INFO:[0m Stored 256 of 256 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:50,431] LMCache INFO:[0m Stored 256 of 256 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:43520 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:50,608] LMCache INFO:[0m Prefetch request completed (L1+L2): 1/4 retained keys (1 L1, 0 L2) in 1.8 ms (external_request_id=p2p-14, prefetch_request_id=35) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:50,608] LMCache INFO:[0m Prefetch request completed (L1+L2): 2/2 retained keys (2 L1, 0 L2) in 0.8 ms (external_request_id=p2p-15, prefetch_request_id=36) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:50,638] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:50,822] LMCache INFO:[0m Prefetch request completed (L1+L2): 2/3 retained keys (2 L1, 0 L2) in 2.5 ms (external_request_id=p2p-16, prefetch_request_id=37) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:50,884] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 0.7 ms (external_request_id=p2p-18, prefetch_request_id=39) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:50,899] LMCache INFO:[0m Stored 1280 of 1280 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:43536 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:51,022] LMCache INFO:[0m Prefetch request completed (L1+L2): 5/5 retained keys (5 L1, 0 L2) in 1.0 ms (external_request_id=p2p-19, prefetch_request_id=40) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:43546 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:51,689] LMCache INFO:[0m Stored 1536 of 1536 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:43552 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43556 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43570 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:52,924] LMCache INFO:[0m Stored 1280 of 1280 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:53,074] LMCache INFO:[0m Prefetch request completed (L1+L2): 5/5 retained keys (5 L1, 0 L2) in 0.8 ms (external_request_id=p2p-21, prefetch_request_id=44) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:43576 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:53,230] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:53,231] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:53,252] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:53,253] LMCache INFO:[0m Stored 256 of 256 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:53,441] LMCache INFO:[0m Prefetch request completed (L1+L2): 4/4 retained keys (4 L1, 0 L2) in 0.7 ms (external_request_id=p2p-22, prefetch_request_id=48) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:43578 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:53,564] LMCache INFO:[0m Prefetch request completed (L1+L2): 4/4 retained keys (4 L1, 0 L2) in 2.9 ms (external_request_id=p2p-23, prefetch_request_id=49) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:53,565] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 2.2 ms (external_request_id=p2p-24, prefetch_request_id=50) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:53,691] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.005 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:53,709] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:53,711] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:43582 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:53,947] LMCache INFO:[0m L1 memory usage 0.91 above watermark 0.80; triggering eviction. [3m(eviction_controller.py:179:lmcache.v1.distributed.storage_controllers.eviction_controller)[0m
+[32;20m[2026-12-16 21:54:53,965] LMCache INFO:[0m Prefetch request completed (L1+L2): 2/2 retained keys (2 L1, 0 L2) in 1.1 ms (external_request_id=p2p-26, prefetch_request_id=57) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:53,987] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:53,988] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:54,105] LMCache INFO:[0m Prefetch request completed (L1+L2): 2/2 retained keys (2 L1, 0 L2) in 1.6 ms (external_request_id=p2p-28, prefetch_request_id=60) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:54,105] LMCache INFO:[0m Prefetch request completed (L1+L2): 2/2 retained keys (2 L1, 0 L2) in 0.8 ms (external_request_id=p2p-29, prefetch_request_id=61) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:54,124] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:54,218] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 0.9 ms (external_request_id=p2p-30, prefetch_request_id=62) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:43594 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43610 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:55,061] LMCache INFO:[0m Stored 2048 of 2048 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:43626 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43630 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:55,830] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:55,939] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 1.5 ms (external_request_id=p2p-32, prefetch_request_id=66) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:55,949] LMCache INFO:[0m L1 memory usage 0.90 above watermark 0.80; triggering eviction. [3m(eviction_controller.py:179:lmcache.v1.distributed.storage_controllers.eviction_controller)[0m
+[32;20m[2026-12-16 21:54:55,997] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.007 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:43632 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:56,104] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:56,105] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:56,105] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:56,350] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:56,363] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 1.4 ms (external_request_id=p2p-34, prefetch_request_id=72) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:56,365] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 1.3 ms (external_request_id=p2p-35, prefetch_request_id=73) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:43638 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:56,413] LMCache INFO:[0m Prefetch request completed (L1+L2): 4/4 retained keys (4 L1, 0 L2) in 3.4 ms (external_request_id=p2p-36, prefetch_request_id=74) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:56,728] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:56,745] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:56,747] LMCache INFO:[0m Stored 1536 of 1536 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:43642 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:56,950] LMCache INFO:[0m L1 memory usage 0.92 above watermark 0.80; triggering eviction. [3m(eviction_controller.py:179:lmcache.v1.distributed.storage_controllers.eviction_controller)[0m
+[32;20m[2026-12-16 21:54:57,020] LMCache INFO:[0m Stored 1536 of 1536 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:57,026] LMCache INFO:[0m Prefetch request completed (L1+L2): 6/6 retained keys (6 L1, 0 L2) in 1.3 ms (external_request_id=p2p-39, prefetch_request_id=81) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:43648 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:57,226] LMCache INFO:[0m Prefetch request completed (L1+L2): 6/6 retained keys (6 L1, 0 L2) in 14.1 ms (external_request_id=p2p-40, prefetch_request_id=82) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:43664 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:57,955] LMCache INFO:[0m Stored 2048 of 2048 requested tokens in 0.003 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:57,972] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:43668 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:58,308] LMCache INFO:[0m Prefetch request completed (L1+L2): 8/8 retained keys (8 L1, 0 L2) in 1.3 ms (external_request_id=p2p-41, prefetch_request_id=86) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:58,308] LMCache INFO:[0m Prefetch request completed (L1+L2): 4/4 retained keys (4 L1, 0 L2) in 0.9 ms (external_request_id=p2p-42, prefetch_request_id=87) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:54:58,331] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:58,420] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 0.6 ms (external_request_id=p2p-43, prefetch_request_id=88) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:43670 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:58,705] LMCache INFO:[0m Stored 512 of 512 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:58,766] LMCache INFO:[0m Prefetch request completed (L1+L2): 2/2 retained keys (2 L1, 0 L2) in 0.7 ms (external_request_id=p2p-44, prefetch_request_id=90) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:43682 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:58,952] LMCache INFO:[0m L1 memory usage 0.94 above watermark 0.80; triggering eviction. [3m(eviction_controller.py:179:lmcache.v1.distributed.storage_controllers.eviction_controller)[0m
+[32;20m[2026-12-16 21:54:59,141] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.003 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:59,161] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:59,162] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:59,163] LMCache INFO:[0m Stored 256 of 256 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:54:59,215] LMCache INFO:[0m Stored 256 of 256 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:55210 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:59,467] LMCache INFO:[0m Prefetch request completed (L1+L2): 2/2 retained keys (2 L1, 0 L2) in 0.9 ms (external_request_id=p2p-48, prefetch_request_id=98) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:55226 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:54:59,953] LMCache INFO:[0m L1 memory usage 0.86 above watermark 0.80; triggering eviction. [3m(eviction_controller.py:179:lmcache.v1.distributed.storage_controllers.eviction_controller)[0m
+INFO:     127.0.0.1:55230 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:00,244] LMCache INFO:[0m Stored 1536 of 1536 requested tokens in 0.022 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:00,394] LMCache INFO:[0m Stored 1536 of 1536 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:55240 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55250 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:01,183] LMCache INFO:[0m Stored 1792 of 1792 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:01,389] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.002 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:01,412] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.005 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:01,413] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:55254 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:01,667] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 1.8 ms (external_request_id=p2p-53, prefetch_request_id=109) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:55264 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:01,955] LMCache INFO:[0m L1 memory usage 0.94 above watermark 0.80; triggering eviction. [3m(eviction_controller.py:179:lmcache.v1.distributed.storage_controllers.eviction_controller)[0m
+[32;20m[2026-12-16 21:55:02,138] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.003 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:02,163] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:02,164] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:55266 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:02,625] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:02,723] LMCache INFO:[0m Prefetch request completed (L1+L2): 4/4 retained keys (4 L1, 0 L2) in 0.8 ms (external_request_id=p2p-58, prefetch_request_id=118) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:55272 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:02,956] LMCache INFO:[0m L1 memory usage 0.89 above watermark 0.80; triggering eviction. [3m(eviction_controller.py:179:lmcache.v1.distributed.storage_controllers.eviction_controller)[0m
+[32;20m[2026-12-16 21:55:03,276] LMCache INFO:[0m Stored 1280 of 1280 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:55274 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:03,414] LMCache INFO:[0m Prefetch request completed (L1+L2): 5/5 retained keys (5 L1, 0 L2) in 0.8 ms (external_request_id=p2p-59, prefetch_request_id=120) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:55:03,614] LMCache INFO:[0m Stored 2048 of 2048 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:55284 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:03,957] LMCache INFO:[0m L1 memory usage 0.83 above watermark 0.80; triggering eviction. [3m(eviction_controller.py:179:lmcache.v1.distributed.storage_controllers.eviction_controller)[0m
+[32;20m[2026-12-16 21:55:04,101] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:55290 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:04,227] LMCache INFO:[0m Prefetch request completed (L1+L2): 4/4 retained keys (4 L1, 0 L2) in 1.2 ms (external_request_id=p2p-61, prefetch_request_id=124) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:55:04,397] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:04,498] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 1.0 ms (external_request_id=p2p-62, prefetch_request_id=126) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:55300 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:04,759] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:04,856] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 1.1 ms (external_request_id=p2p-63, prefetch_request_id=128) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:55308 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:05,383] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:05,482] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 0.7 ms (external_request_id=p2p-64, prefetch_request_id=130) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:55316 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:05,936] LMCache INFO:[0m Stored 768 of 768 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:05,959] LMCache INFO:[0m L1 memory usage 0.81 above watermark 0.80; triggering eviction. [3m(eviction_controller.py:179:lmcache.v1.distributed.storage_controllers.eviction_controller)[0m
+[32;20m[2026-12-16 21:55:06,002] LMCache INFO:[0m Prefetch request completed (L1+L2): 3/3 retained keys (3 L1, 0 L2) in 1.1 ms (external_request_id=p2p-65, prefetch_request_id=132) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:55324 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:06,139] LMCache INFO:[0m Stored 1024 of 1024 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+[32;20m[2026-12-16 21:55:06,280] LMCache INFO:[0m Prefetch request completed (L1+L2): 4/4 retained keys (4 L1, 0 L2) in 0.6 ms (external_request_id=p2p-66, prefetch_request_id=134) [3m(storage_manager.py:628:lmcache.v1.distributed.storage_manager)[0m
+INFO:     127.0.0.1:55328 - "GET /metrics HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:06,885] LMCache INFO:[0m Stored 1280 of 1280 requested tokens in 0.001 seconds [3m(lmcache_driven_transfer.py:1128:lmcache.v1.multiprocess.modules.lmcache_driven_transfer)[0m
+INFO:     127.0.0.1:55334 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55350 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     127.0.0.1:35500 - "GET /metrics HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+[32;20m[2026-12-16 21:55:10,576] LMCache INFO:[0m Shutting down LMCache HTTP server... [3m(http_server.py:246:lmcache.v1.multiprocess.http_server)[0m
+[32;20m[2026-12-16 21:55:10,577] LMCache INFO:[0m Stopping PeriodicThread: lmcache-usage-l1 [3m(periodic_thread.py:276:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:10,577] LMCache INFO:[0m PeriodicThread lmcache-usage-l1 stopped during init_wait [3m(periodic_thread.py:306:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:10,641] LMCache INFO:[0m Stopping PeriodicThread: lmcache-usage-l2 [3m(periodic_thread.py:276:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:10,641] LMCache INFO:[0m PeriodicThread lmcache-usage-l2 stopped during init_wait [3m(periodic_thread.py:306:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:10,673] LMCache INFO:[0m Stopping PeriodicThread: lmcache-usage-continuous [3m(periodic_thread.py:276:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:10,673] LMCache INFO:[0m PeriodicThread lmcache-usage-continuous stopped during init_wait [3m(periodic_thread.py:306:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:10,743] LMCache INFO:[0m Stopping PeriodicThread: lmcache-mp-worker-reaper [3m(periodic_thread.py:276:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:10,743] LMCache INFO:[0m PeriodicThread lmcache-mp-worker-reaper loop stopped [3m(periodic_thread.py:382:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:10,743] LMCache INFO:[0m Stopping PeriodicThread: p2p-controller-thread [3m(periodic_thread.py:276:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:10,744] LMCache INFO:[0m PeriodicThread p2p-controller-thread loop stopped [3m(periodic_thread.py:382:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:10,744] LMCache INFO:[0m StoreController draining adapter 0 (no new stores routed) [3m(store_controller.py:586:lmcache.v1.distributed.storage_controllers.store_controller)[0m
+[32;20m[2026-12-16 21:55:10,744] LMCache INFO:[0m PrefetchController draining adapter 0 (no new lookups routed) [3m(prefetch_controller.py:1161:lmcache.v1.distributed.storage_controllers.prefetch_controller)[0m
+[32;20m[2026-12-16 21:55:10,747] LMCache INFO:[0m PrefetchController detached adapter 0 [3m(prefetch_controller.py:1201:lmcache.v1.distributed.storage_controllers.prefetch_controller)[0m
+[32;20m[2026-12-16 21:55:11,244] LMCache INFO:[0m StoreController detached adapter 0 [3m(store_controller.py:612:lmcache.v1.distributed.storage_controllers.store_controller)[0m
+[32;20m[2026-12-16 21:55:11,245] LMCache INFO:[0m Deleted L2 adapter 0 [3m(storage_manager.py:1306:lmcache.v1.distributed.storage_manager)[0m
+[32;20m[2026-12-16 21:55:12,221] LMCache INFO:[0m Stopping PeriodicThread: DeviceHostFuncDispatcher [3m(periodic_thread.py:276:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:12,221] LMCache INFO:[0m PeriodicThread DeviceHostFuncDispatcher loop stopped [3m(periodic_thread.py:382:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:12,252] LMCache INFO:[0m Stopping PeriodicThread: SessionManager-cleanup-thread-779cfbce0260 [3m(periodic_thread.py:276:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:12,252] LMCache INFO:[0m PeriodicThread SessionManager-cleanup-thread-779cfbce0260 loop stopped [3m(periodic_thread.py:382:lmcache.v1.common.periodic_thread)[0m
+[32;20m[2026-12-16 21:55:14,088] LMCache INFO:[0m MPCacheServer closed [3m(server.py:148:lmcache.v1.multiprocess.server)[0m
+[32;20m[2026-12-16 21:55:14,139] LMCache INFO:[0m LMCache HTTP server stopped [3m(http_server.py:264:lmcache.v1.multiprocess.http_server)[0m
+INFO:     Application shutdown complete.
+INFO:     Finished server process [1334371]

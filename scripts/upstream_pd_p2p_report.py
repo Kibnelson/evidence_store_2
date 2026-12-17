@@ -16,7 +16,7 @@ WORKERS = (("prefill", "P"), ("decode", "D"))
 NIXL_COUNTS = ("transfers", "bytes", "failures")
 CACHE_COUNTS = (
     ("lookup_requests", "Lookups"),
-    ("lookup_hit_tokens", "Lookup hit tokens"),
+    ("lookup_hit_tokens", "Local CPU lookup-hit tokens"),
     ("store_requests_completed", "Store samples"),
     ("chunks_written_to_cpu", "Chunks written to CPU"),
     ("chunks_loaded_from_peer", "Peer chunks staged in CPU"),
@@ -258,10 +258,13 @@ def render(output, runs, probe):
     lines.extend([
         "## LMCache activity", "",
         "Each P2P worker has its own LMCache server. Peer chunks count transfers into the receiving server's "
-        "CPU cache. GPU restores count LMCache loads from a server to a GPU. Lookup hits count matching tokens "
-        "and can occur alongside NIXL handoff. Store samples count completed transfers with measured payload.",
-        "The Shared MP row gives the combined totals from one server. Each column is an aggregate of the run.", "",
+        "CPU cache. GPU restores count LMCache loads from a server to a GPU. CPU writes can include peer "
+        "chunks admitted to the local cache. Store samples count completed GPU-to-CPU transfers with "
+        "measured payload.",
     ])
+    if "Shared MP" in runs:
+        lines.append("The Shared MP row gives the combined totals from one server.")
+    lines.append("")
     lines.extend(table([
         "Conversations", "Deployment", "Cache server", *(label for _, label in CACHE_COUNTS),
         "CPU budget GiB", "Peak CPU GiB", "Transfer drain status",

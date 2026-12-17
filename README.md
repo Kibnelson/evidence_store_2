@@ -38,3 +38,5 @@ The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first
 The source build completed in job `31960`. Job `32099` reused it on the same node and passed the P2P probe and all five PD turns. Decode restored two peer chunks covering 512 tokens into its cold GPU. The five-turn PD phase recorded five NIXL transfers with zero failures.
 
 Step 6 replays 5, 10, and 20 concurrent conversations with the same worker count and prompts used for NIXL-only and shared MP. It collects native metrics from both LMCache servers and both vLLM workers. [Concurrent P2P replay and reporting](docs/upstream-pd-mtrag-runbook.md#6-run-5-10-and-20-concurrent-conversations)
+
+Job `32099` passed all three load levels. D staged peer KV in CPU memory at every level, and direct NIXL byte totals matched the earlier 1P + 1D runs exactly. [P2P, shared MP, and NIXL-only results](reports/upstream-pd/p2p-concurrent-32099/README.md)

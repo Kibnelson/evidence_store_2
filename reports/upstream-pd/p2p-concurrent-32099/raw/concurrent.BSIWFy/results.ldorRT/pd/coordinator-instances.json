@@ -1,0 +1,22 @@
+{
+  "instances": [
+    {
+      "instance_id": "prefill",
+      "ip": "127.0.0.1",
+      "http_port": 18788,
+      "registration_time": 1797475906.303636,
+      "metadata": {},
+      "p2p_advertised_url": "127.0.0.1:18789",
+      "mq_port": 18790
+    },
+    {
+      "instance_id": "decode",
+      "ip": "127.0.0.1",
+      "http_port": 18792,
+      "registration_time": 1797475906.3172402,
+      "metadata": {},
+      "p2p_advertised_url": "127.0.0.1:18793",
+      "mq_port": 18794
+    }
+  ]
+}

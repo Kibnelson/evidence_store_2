@@ -1,0 +1,125 @@
+[32;20m[2026-12-16 21:55:31,443] LMCache INFO:[0m torch_dev=<module 'torch.cuda' from '/tmp/nbore/es2-upstream-pd/31960/p2p/venv/lib/python3.12/site-packages/torch/cuda/__init__.py'>, torch_device_type=cuda [3m(_device_detect.py:417:lmcache.v1.platform._device_detect)[0m
+[32;20m[2026-12-16 21:55:31,443] LMCache INFO:[0m Auto-selected backend [cuda] for accelerator 'cuda' from candidate backends [cuda, rocm]. [3m(__init__.py:158:lmcache.v1.platform)[0m
+
+ _     __  __    ____           _          
+| |   |  \/  |  / ___|__ _  ___| |__   ___      LMCache v0.1.dev1
+| |   | |\/| | | |   / _` |/ __| '_ \ / _ \     Website:  https://lmcache.ai/
+| |___| |  | | | |__| (_| | (__| | | |  __/     Recipes:  https://docs.lmcache.ai/recipes
+|_____|_|  |_|  \____\__,_|\___|_| |_|\___|     LinkedIn: https://www.linkedin.com/company/lmcache-lab
+Set LMCACHE_DISABLE_BANNER=1 to hide this banner.
+
+[32;20m[2026-12-16 21:55:32,116] LMCache INFO:[0m OTel MeterProvider initialised with Prometheus fallback (standalone metrics HTTP server disabled; /metrics must be exposed by the caller), resource={'telemetry.sdk.language': 'python', 'telemetry.sdk.name': 'opentelemetry', 'telemetry.sdk.version': '1.46.1', 'service.instance.id': 'gpu-grad-01.cs.mcgill.ca:18795', 'service.name': 'lmcache-mp-coordinator'} [3m(otel_init.py:160:lmcache.v1.mp_observability.otel_init)[0m
+[32;20m[2026-12-16 21:55:32,179] LMCache INFO:[0m Using blake3 hash function [3m(token_hasher.py:113:lmcache.v1.common.token_hasher)[0m
+[32;20m[2026-12-16 21:55:32,179] LMCache INFO:[0m Computed NONE_HASH=b"~>\xff\x9e\xf7a:P4\x0e\xb1&w\xee\x03\xb8:\xc7Y\xfc\xba\x9b\xb3'\x05\xf0rH\xd5mG;" using hash function [3m(token_hasher.py:214:lmcache.v1.common.token_hasher)[0m
+[32;20m[2026-12-16 21:55:32,179] LMCache INFO:[0m TokenHasher initialized: chunk_size=256, hash_algorithm=blake3 [3m(token_hasher.py:101:lmcache.v1.common.token_hasher)[0m
+[32;20m[2026-12-16 21:55:32,180] LMCache INFO:[0m Starting with no metadata: <not configured> [3m(metadata.py:107:lmcache.v1.mp_coordinator.persistence.metadata)[0m
+[32;20m[2026-12-16 21:55:32,180] LMCache INFO:[0m No checkpoint at <not configured>; starting cold [3m(checkpoint.py:258:lmcache.v1.mp_coordinator.persistence.checkpoint)[0m
+[32;20m[2026-12-16 21:55:32,233] LMCache INFO:[0m Discovered API module: cache_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:55:32,238] LMCache INFO:[0m Discovered API module: directory_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:55:32,239] LMCache INFO:[0m Discovered API module: events_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:55:32,239] LMCache INFO:[0m Discovered API module: health_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:55:32,242] LMCache INFO:[0m Discovered API module: instances_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:55:32,244] LMCache INFO:[0m Discovered API module: instances_usage_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:55:32,244] LMCache INFO:[0m Discovered API module: metrics_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+[32;20m[2026-12-16 21:55:32,325] LMCache INFO:[0m Discovered API module: status_api [3m(router_discovery.py:53:lmcache.v1.server_common.router_discovery)[0m
+INFO:     Started server process [1336279]
+INFO:     Waiting for application startup.
+[32;20m[2026-12-16 21:55:32,419] LMCache INFO:[0m MP coordinator listening on http://127.0.0.1:18795 [3m(app.py:293:lmcache.v1.mp_coordinator.app)[0m
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:18795 (Press CTRL+C to quit)
+INFO:     127.0.0.1:43898 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53444 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53432 - "GET /instances HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:42,968] LMCache INFO:[0m Registered instance decode at 127.0.0.1:18792 [3m(instances_api.py:79:lmcache.v1.mp_coordinator.http_apis.instances_api)[0m
+INFO:     127.0.0.1:53454 - "POST /instances HTTP/1.1" 200 OK
+[32;20m[2026-12-16 21:55:42,968] LMCache INFO:[0m Registered instance prefill at 127.0.0.1:18788 [3m(instances_api.py:79:lmcache.v1.mp_coordinator.http_apis.instances_api)[0m
+INFO:     127.0.0.1:53456 - "POST /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53474 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53476 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53478 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53486 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53492 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38554 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38560 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53486 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38568 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38582 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38586 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38594 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38604 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54504 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54510 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38594 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54518 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54526 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54538 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54548 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54518 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:48536 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:48520 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:48548 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:48562 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:48566 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:48576 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:48578 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:48584 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60422 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60428 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60430 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60434 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60438 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60448 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60456 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60458 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38468 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38484 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38502 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38500 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38516 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38526 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38540 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38556 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50348 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50360 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50364 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50380 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50396 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50400 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50364 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50380 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:46616 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:46620 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:46636 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:46640 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:46658 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:46646 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:46670 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:46678 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37450 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37456 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37464 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37466 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37476 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37488 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37500 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37508 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51734 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51748 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51758 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51764 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51770 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51780 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51790 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51806 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42182 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42190 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42198 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42204 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42214 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42224 - "GET /instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42230 - "PUT /instances/decode/heartbeat HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42246 - "PUT /instances/prefill/heartbeat HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [1336279]

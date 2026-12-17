@@ -1,0 +1,32 @@
+{
+  "build_mode": "source",
+  "project_commit": "35f200af9844ccdcad95d582f2e98e664e8c6d27",
+  "upstream_base": {
+    "vllm": {
+      "commit": "b24eda7127a9c5c317f699db3f580135eec7322b",
+      "tree": "02eb2d498f23077281956678e4123b5283ac751a"
+    },
+    "lmcache": {
+      "commit": "bb3d7b6e935ae95811e72adf7741a97e816784b3",
+      "tree": "9f21e82dd5254208b32c650a481c65be3b28ea07"
+    }
+  },
+  "deployment": "p2p",
+  "slurm_job_id": "31960",
+  "host": "gpu-grad-01",
+  "versions": {
+    "vllm": "0.34.0rc1.dev849+source.g35f200af9844",
+    "torch": "2.14.0+cu132",
+    "nixl": "1.5.2",
+    "nixl-cu13": "1.5.2",
+    "lmcache": "0.1.dev1"
+  },
+  "native_extensions": {
+    "vllm": "/tmp/nbore/es2-upstream-pd/31960/p2p/source/third_party/checkouts/vllm/vllm/_C_stable_libtorch.abi3.so",
+    "lmcache": "/tmp/nbore/es2-upstream-pd/31960/p2p/venv/lib/python3.12/site-packages/lmcache/cuda_ops.cpython-312-x86_64-linux-gnu.so"
+  },
+  "torch_cuda": "13.2",
+  "cuda_architectures": "8.6",
+  "nvcc": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2026 NVIDIA Corporation\nBuilt on Thu_Mar_19_11:12:51_PM_PDT_2026\nCuda compilation tools, release 13.2, V13.2.78\nBuild cuda_13.2.r13.2/compiler.37668154_0",
+  "cxx": "g++-13 (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0"
+}
