@@ -280,7 +280,13 @@ module load slurm &&
 
 Inside the allocation, set `ES2_PD_DECODERS=3` and use the updated launcher. Set `ES2_PD_RUNTIME_ROOT` to reuse an existing completed P2P runtime on the same node, and `ES2_PD_REPLAY_SOURCE` to the updated launcher checkout if it is separate. The launcher checks that the runtime covers the allocated GPUs' CUDA architectures. If you need to build, keep `ES2_PD_DECODERS=3` set during Step 4.
 
-Four-worker startup uses `TOKENIZERS_PARALLELISM=false` and `RAYON_NUM_THREADS=1` by default. This keeps the tokenizer's startup work within the shared CPU allocation. Set both variables explicitly when retrying with an earlier launcher that failed to create its Rayon thread pool. Use the same settings for the four-GPU baselines.
+Four-worker startup defaults to `TOKENIZERS_PARALLELISM=false` and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It also sets `VLLM_NO_USAGE_STATS=1` to skip the optional usage-reporting thread. The launcher still collects the native Prometheus counters. To retry in the same allocation with an earlier launcher after a thread-creation error, set these variables when you invoke it. Use the same settings for the four-GPU baselines.
+
+```bash
+TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VLLM_NO_USAGE_STATS=1 \
+  bash "$HOME/es2-p2p-1p3d/run-1p3d.sh"
+```
 
 The four-GPU launcher configures the pinned upstream PD test proxy and connectors. The smoke checks, frozen prompt replay, and metric collection run in the EvidenceStore harness. Each attempt records the runtime source commit, launcher commit, and pinned upstream trees. [Upstream runtime and EvidenceStore configuration](../README.md#upstream-pd-runtime-and-evidencestore-configuration)
 
