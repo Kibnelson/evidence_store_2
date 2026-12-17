@@ -65,7 +65,7 @@ Detach with `Ctrl+b`, then `d`. Reattach from `teach-node-09` with `tmux attach-
 
 ## 2. Clone EvidenceStore in the GPU allocation
 
-Run Steps 2–5 on `gpu-grad-01`. The selected branch already includes the full vLLM and LMCache source trees. Use a fresh [Git bundle](#bundle-staging) to test an unpublished revision, or clone the published branch from EvidenceStore on GitHub.
+Run Steps 2–5 on `gpu-grad-01`. Clone the published EvidenceStore branch directly into node-local scratch. The checkout includes the full vLLM and LMCache source trees and the frozen MT-RAG workloads.
 
 ```bash
 (
@@ -85,20 +85,12 @@ Run Steps 2–5 on `gpu-grad-01`. The selected branch already includes the full 
     *,noexec,*) printf 'The job filesystem must allow execution.\n' >&2; exit 1 ;;
   esac
 
-  clone_options=(--single-branch --no-tags --branch "$branch")
-  if [[ -n "${ES2_PD_SOURCE_BUNDLE:-}" ]]; then
-    remote="$(realpath -e "$ES2_PD_SOURCE_BUNDLE")"
-    refs="$(git bundle list-heads "$remote" "refs/heads/$branch")"
-  else
-    remote=https://github.com/Kibnelson/evidence_store_2.git
-    clone_options+=(--depth=1)
-    refs="$(git ls-remote --exit-code "$remote" "refs/heads/$branch")"
-  fi
-
+  remote=https://github.com/Kibnelson/evidence_store_2.git
+  refs="$(git ls-remote --exit-code "$remote" "refs/heads/$branch")"
   read -r expected _ <<< "$refs"
   [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
   if [[ ! -d "$source_dir/.git" ]]; then
-    git clone "${clone_options[@]}" "$remote" "$source_dir"
+    git clone --depth=1 --single-branch --no-tags --branch "$branch" "$remote" "$source_dir"
   fi
   if [[ "$(git -C "$source_dir" rev-parse HEAD)" != "$expected" ]]; then
     printf 'The job checkout differs from the selected branch tip. Use a fresh job checkout for the new revision.\n' >&2
@@ -112,14 +104,16 @@ Run Steps 2–5 on `gpu-grad-01`. The selected branch already includes the full 
 
 ## 3. Stage the frozen prompts
 
-The manifest is shared by all three deployments. This step installs or reuses it and checks the archived SHA-256.
+Copy the checked-in smoke manifest to the shared workspace and verify its SHA-256. All three branches carry the same manifest. [Frozen smoke manifest](../workloads/upstream_pd_mtrag_smoke.json)
 
 ```bash
 (
   set -euo pipefail
   umask 077
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   common="$workspace/common"
+  source_dir="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp/source"
   mkdir -p "$common"
   exec 8>"$common/.manifest.lock"
   flock 8
@@ -129,11 +123,7 @@ The manifest is shared by all three deployments. This step installs or reuses it
   if [[ ! -e "$manifest" ]]; then
     stage="$(mktemp "$common/manifest.XXXXXX")"
     trap 'rm -f -- "$stage"' EXIT
-    if [[ -n "${ES2_PD_MANIFEST:-}" ]]; then
-      cp -- "$ES2_PD_MANIFEST" "$stage"
-    else
-      curl -fLsS --retry 3 --max-time 60 'https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json' -o "$stage"
-    fi
+    cp -- "$source_dir/workloads/upstream_pd_mtrag_smoke.json" "$stage"
     printf '%s  %s\n' "$sha" "$stage" | sha256sum -c -
     mv -- "$stage" "$manifest"
   fi
@@ -192,7 +182,7 @@ The smoke starts one 8 GiB LMCache server and the requested workers. It seeds th
 
 Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers and one shared LMCache CPU server. The workers use a 4,096-token context and vLLM's default scheduler limits. The proxy routes decode requests round-robin. LMCache uses an 8 GiB total budget and 256-token chunks. In the four-GPU case, the launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [NIXL-only baseline](https://github.com/Kibnelson/evidence_store_2/blob/0355f354d062f702b2718f9fcb36f7079f77966d/reports/upstream-pd/nixl-concurrent-31883/README.md)
 
-Run in the same allocation after both smoke phases in Step 5 pass. The launcher can reuse that runtime through `ES2_PD_REPLAY_SOURCE` when the launcher checkout and built runtime have the same deployment and tracked upstream source trees. Both commits are recorded in the results.
+Run in the same allocation after both smoke phases in Step 5 pass. Use the launcher and runtime from this branch checkout. Both commits are recorded in the results.
 
 ```bash
 (
@@ -200,7 +190,7 @@ Run in the same allocation after both smoke phases in Step 5 pass. The launcher 
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp"
-  launcher="${ES2_PD_REPLAY_SOURCE:-$root/source}"
+  launcher="$root/source"
   results_dir="$workspace/mp/results/$SLURM_JOB_ID"
   mkdir -p "$results_dir"
   campaign="$(mktemp -d "$results_dir/concurrent.XXXXXX")"
@@ -264,50 +254,4 @@ After checking the evidence, you can reclaim the deployment’s job-local clone 
   rm -rI -- "$root"
   df -h /tmp
 )
-```
-
-## Bundle staging
-
-If the branch is unpublished or GitHub cloning is unavailable from the GPU node, prepare a fresh bundle from the updated branch on your workstation. You can upload it before allocating GPUs. The bundle and manifest go into `$HOME/es2-upstream-pd-inputs` through the login node. Step 2 clones the bundle into node-local scratch and Step 3 copies the manifest to the shared workspace.
-
-```bash
-(
-  set -euo pipefail
-  umask 077
-  stage="$(mktemp -d "${TMPDIR:-/tmp}/es2-upstream-pd-mp.XXXXXX")"
-  git bundle create "$stage/source.bundle" evidence_store_2_upstream_pd_mp
-  curl -fLsS --retry 3 --max-time 60 'https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json' -o "$stage/manifest.json"
-  (
-    cd "$stage"
-    printf '%s  manifest.json\n' 7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f |
-      shasum -a 256 -c -
-    shasum -a 256 source.bundle manifest.json > SHA256SUMS
-  )
-  login="${ES2_SLURM_LOGIN:-nbore@teach-node-09.cs.mcgill.ca}"
-  tar -czf - -C "$stage" source.bundle manifest.json SHA256SUMS |
-    ssh "$login" '
-      set -eu
-      umask 077
-      inbox="$HOME/es2-upstream-pd-inputs"
-      mkdir -p "$inbox"
-      upload="$(mktemp -d "$inbox/.incoming.XXXXXX")"
-      trap "rm -rf -- \"\$upload\"" EXIT
-      tar -xzf - -C "$upload"
-      (cd "$upload" && sha256sum -c SHA256SUMS)
-      mv -- "$upload/source.bundle" "$upload/manifest.json" "$upload/SHA256SUMS" "$inbox/"
-      printf "Verified bundle inbox %s\n" "$inbox"
-    '
-)
-```
-
-After the upload prints `Verified bundle inbox`, run this block in the GPU allocation shell. Verify the upload and export both paths, then return to Step 2.
-
-```bash
-(
-  set -euo pipefail
-  cd "$HOME/es2-upstream-pd-inputs"
-  sha256sum -c SHA256SUMS
-) &&
-  export ES2_PD_SOURCE_BUNDLE="$HOME/es2-upstream-pd-inputs/source.bundle" \
-    ES2_PD_MANIFEST="$HOME/es2-upstream-pd-inputs/manifest.json"
 ```

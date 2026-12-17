@@ -11,7 +11,7 @@ The shared-server wiring follows LMCache's general MP topology. The LMCache PD g
 
 ## Source snapshots
 
-Git tracks the complete vLLM and LMCache source trees in this project. A project clone or bundle checkout includes both trees. The upstream URLs, commits, and tree IDs are recorded as provenance. [Upstream source provenance](third_party/UPSTREAM.md)
+Git tracks the complete vLLM and LMCache source trees in this project. A project clone includes both trees and the frozen MT-RAG workloads. The upstream URLs, commits, and tree IDs are recorded as provenance. [Upstream source provenance](third_party/UPSTREAM.md)
 
 For an optional source audit, verify the tracked snapshots from a clean project checkout.
 
