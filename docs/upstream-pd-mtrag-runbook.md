@@ -1,6 +1,6 @@
 # Test upstream PD with NIXL on Slurm
 
-Follow Steps 1–7 in order to run one prefill worker (P) and three decoders (D0–D2). The upstream vLLM proxy routes decode requests round-robin, and vLLM's `NixlConnector` moves prompt KV over NIXL with the UCX backend. [Pinned NIXL deployment guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/nixl_connector_usage.md#basic-usage-on-the-same-host)
+Follow Steps 1–9 in order to run one prefill worker (P) and three decoders (D0–D2), review the run, and publish its evidence. The upstream vLLM proxy routes decode requests round-robin, and vLLM's `NixlConnector` moves prompt KV over NIXL with the UCX backend. [Pinned NIXL deployment guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/nixl_connector_usage.md#basic-usage-on-the-same-host)
 
 The smoke test replays five frozen Chat turns from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
@@ -252,7 +252,7 @@ Each load level starts fresh workers with a 4,096-token context and the default 
 
 Expect one `Upstream PD replay passed` message for each cohort. Each attempt keeps its `pd/summary.json` and raw metrics under the printed campaign directory.
 
-## 7. Review the results and release the allocation
+## 7. Review the results
 
 Paste an attempt directory printed by the launcher. It ends in `results.*` under the smoke or campaign directory and is already on shared storage.
 
@@ -281,7 +281,95 @@ cat "$results/build-receipt.json"
 
 If a check fails, inspect the logs, responses, and metrics. The launcher creates a fresh attempt on retry. To compare deployments, pass the NIXL campaign directory as `--nixl` to the report generator in the P2P checkout along with the matched MP and P2P campaigns. [Three-way comparison instructions](https://github.com/Kibnelson/evidence_store_2/blob/evidence_store_2_upstream_pd_p2p/docs/upstream-pd-mtrag-runbook.md#9-compare-the-three-branch-runs)
 
-After checking the evidence, you can reclaim the deployment’s job-local clone and build directory. The shared downloads, manifest, and results stay on the NFS mount. This command prompts before removing job files. Run `exit` from the GPU shell when you are done.
+## 8. Publish the report to GitHub and verify a fresh pull
+
+Use a shell with access to `/home/slurm/llminference`, Python 3, and GitHub SSH write access. Enter the completed job ID, the smoke attempt path ending in `results.*`, and the campaign directory ending in `concurrent-1p3d.*`. The packager checks the smoke and all three cohorts, including the NIXL build and launcher receipts, prompt receipts, per-decoder completions, and transfer counters. It produces a readable report, summary JSONs, and a checksummed archive of the raw evidence.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  read -r -p "Completed Slurm job ID [${SLURM_JOB_ID:-}]: " job
+  job="${job:-${SLURM_JOB_ID:-}}"
+  [[ "$job" =~ ^[0-9]+$ ]]
+  read -r -p 'Smoke attempt directory: ' smoke
+  read -r -p 'Concurrent campaign directory: ' campaign
+  if [[ ! -d "$smoke" || ! -d "$campaign" ]]; then
+    printf 'Check the smoke and campaign paths printed in Steps 5 and 6.\n' >&2
+    exit 1
+  fi
+
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  github=https://github.com/Kibnelson/evidence_store_2.git
+  push_url=git@github.com:Kibnelson/evidence_store_2.git
+  branch="results/upstream-pd-nixl-1p3d-$job"
+  ref="refs/heads/$branch"
+  report="reports/upstream-pd/nixl-1p3d-$job"
+
+  existing="$(git ls-remote --refs "$github" "$ref")"
+  if [[ -n "$existing" ]]; then
+    printf 'Results branch already published at %s\n' "$existing"
+    printf 'Use the GitHub readback below.\n'
+    exit 0
+  fi
+
+  stage="$(mktemp -d "$workspace/nixl/publish-$job.XXXXXX")"
+  repo="$stage/source"
+  git clone --depth=1 --filter=blob:none --no-tags --single-branch --sparse \
+    --branch evidence_store_2_upstream_pd "$github" "$repo"
+  git -C "$repo" sparse-checkout set --cone scripts third_party/upstream "$report"
+  git -C "$repo" switch -c "$branch"
+  python3 -B "$repo/scripts/upstream_pd_nixl_results.py" \
+    "$smoke" "$campaign" "$repo/$report" "$job"
+  (cd "$repo/$report" && sha256sum -c SHA256SUMS)
+  git -C "$repo" add -- "$report"
+  git -C "$repo" diff --cached --check
+  git -C "$repo" commit -m "Archive NIXL 1P + 3D results for job $job"
+  commit="$(git -C "$repo" rev-parse HEAD)"
+  printf 'Git publication checkout %s\n' "$repo"
+  git -C "$repo" push "$push_url" "HEAD:$ref"
+  read -r published _ <<< "$(git ls-remote --refs --exit-code "$github" "$ref")"
+  test "$published" = "$commit"
+  printf 'Published %s at %s\n' "$branch" "$published"
+)
+```
+
+On a workstation, enter the job ID and the full commit printed by the publisher. Run this in the directory where you want the review checkout. Repeat the same block to pull updates into that checkout. `README.md` links the summaries and shows how to extract the raw evidence.
+
+```bash
+(
+  set -euo pipefail
+  read -r -p 'Slurm job ID: ' job
+  read -r -p 'Published Git commit: ' commit
+  [[ "$job" =~ ^[0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ ]]
+  github=https://github.com/Kibnelson/evidence_store_2.git
+  branch="results/upstream-pd-nixl-1p3d-$job"
+  report="reports/upstream-pd/nixl-1p3d-$job"
+  checkout="nixl-1p3d-$job-git"
+
+  if [[ ! -d "$checkout/.git" ]]; then
+    git clone --depth=1 --filter=blob:none --no-tags --single-branch --sparse \
+      --branch "$branch" "$github" "$checkout"
+  else
+    test "$(git -C "$checkout" remote get-url origin)" = "$github"
+    test "$(git -C "$checkout" branch --show-current)" = "$branch"
+    git -C "$checkout" pull --ff-only
+  fi
+  test "$(git -C "$checkout" rev-parse HEAD)" = "$commit"
+  git -C "$checkout" sparse-checkout set --cone "$report"
+  cd "$checkout/$report"
+  if command -v sha256sum >/dev/null; then
+    sha256sum -c SHA256SUMS
+  else
+    shasum -a 256 -c SHA256SUMS
+  fi
+  printf 'Verified report %s/README.md\n' "$PWD"
+)
+```
+
+## 9. Release the allocation
+
+After verifying the GitHub readback, you can reclaim the job-local checkout and runtime. The shared downloads, manifest, and results stay on the NFS mount. This command prompts before removing job files. Run `exit` from the GPU shell when you are done.
 
 ```bash
 (
