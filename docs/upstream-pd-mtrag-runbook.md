@@ -4,6 +4,8 @@ Run one prefill and one decode worker on two GPUs, each with its own LMCache ser
 
 All three smoke tests replay the same five frozen Chat turns from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
+For one prefill and three decode workers, start at [Step 8](#8-run-p2p-with-one-prefill-and-three-decode-workers).
+
 ## Workspace layout
 
 The checkout, build files, and Python environment live on the GPU node for this Slurm allocation.
@@ -70,7 +72,7 @@ Run Steps 2–5 on `gpu-grad-01`. The selected branch already includes the full 
 (
   set -euo pipefail
   umask 077
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   test "$(hostname -s)" = gpu-grad-01
 
   branch=evidence_store_2_upstream_pd_p2p
@@ -145,7 +147,7 @@ For an optional source audit before the build, run the verifier from the job che
 ```bash
 (
   set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   cd "/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/p2p/source"
   bash scripts/upstream_pd_sources.sh verify
 )
@@ -158,7 +160,7 @@ The build compiles vLLM from the tracked source in the job checkout and builds L
 ```bash
 (
   set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/p2p"
   cd "$root/source"
@@ -268,7 +270,7 @@ After checking the evidence, you can reclaim the deployment’s job-local clone 
 
 ## 8. Run P2P with one prefill and three decode workers
 
-Use a new four-GPU allocation on `gpu-grad-01`. Start one vLLM worker and one LMCache server per GPU. Each LMCache server gets 2 GiB of CPU cache and must discover the other three peers through the coordinator. The upstream vLLM proxy assigns decode requests round-robin after prefill completes. Use the same proxy routing when running the four-GPU NIXL-only and shared MP baselines. [Pinned proxy](../third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py)
+Use `evidence_store_2_upstream_pd_p2p` in a four-GPU allocation on `gpu-grad-01`. The launcher starts one vLLM worker and one LMCache server per GPU. Each LMCache server gets 2 GiB of CPU cache and discovers the other three peers through the coordinator. The upstream vLLM proxy assigns decode requests round-robin after prefill completes. [Pinned proxy](../third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py)
 
 From the login node, run the allocation command below. Use a dedicated tmux session for the four-GPU run.
 
@@ -278,28 +280,24 @@ module load slurm &&
     --gpus=4 -c 16 --mem=192G -t 12:00:00 --pty /bin/bash -l
 ```
 
-Inside the allocation, set `ES2_PD_DECODERS=3` and use the updated launcher. Set `ES2_PD_RUNTIME_ROOT` to reuse an existing completed P2P runtime on the same node, and `ES2_PD_REPLAY_SOURCE` to the updated launcher checkout if it is separate. The launcher checks that the runtime covers the allocated GPUs' CUDA architectures. If you need to build, keep `ES2_PD_DECODERS=3` set during Step 4.
-
-Four-worker startup defaults to `TOKENIZERS_PARALLELISM=false` and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It also sets `VLLM_NO_USAGE_STATS=1` to skip the optional usage-reporting thread. The launcher still collects the native Prometheus counters. To retry in the same allocation with an earlier launcher after a thread-creation error, set these variables when you invoke it. Use the same settings for the four-GPU baselines.
+Inside the allocation, set the decoder count before following [Step 2](#2-clone-evidencestore-in-the-gpu-allocation) through [Step 4](#4-build-the-runtime-from-source). These steps create the branch checkout, stage the shared workload, and compile the runtime from that checkout. Check `df -h /tmp /home/slurm/llminference` before the build. Keep one source build active at a time on node-local scratch.
 
 ```bash
-TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=1 OMP_NUM_THREADS=1 \
-  MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VLLM_NO_USAGE_STATS=1 \
-  bash "$HOME/es2-p2p-1p3d/run-1p3d.sh"
+export ES2_PD_DECODERS=3
 ```
 
-The four-GPU launcher configures the pinned upstream PD test proxy and connectors. The smoke checks, frozen prompt replay, and metric collection run in the EvidenceStore harness. Each attempt records the runtime source commit, launcher commit, and pinned upstream trees. [Upstream runtime and EvidenceStore configuration](../README.md#upstream-pd-runtime-and-evidencestore-configuration)
+Four-worker startup defaults to `TOKENIZERS_PARALLELISM=false` and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It sets `VLLM_NO_USAGE_STATS=1` and keeps native Prometheus metrics enabled. Each attempt records the runtime source commit, launcher commit, and pinned upstream trees. [Upstream runtime and EvidenceStore configuration](../README.md#upstream-pd-runtime-and-evidencestore-configuration)
 
 Run the smoke and begin the sweep after it passes. The smoke reads the seed prompt from P's cache into a cold D0 GPU, then restarts the workers and verifies five PD turns across D0–D2. The concurrent sweeps keep the same frozen prompts and scheduler settings used in Step 6.
 
 ```bash
 (
   set -euo pipefail
-  export ES2_PD_DECODERS=3
+  export ES2_PD_DECODERS=3 ES2_PD_DEPLOYMENT=p2p ES2_PD_GPU_MEMORY_UTILIZATION=0.90
   : "${SLURM_JOB_ID:?Run inside the four-GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  root="${ES2_PD_RUNTIME_ROOT:-/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/p2p}"
-  launcher="${ES2_PD_REPLAY_SOURCE:-$root/source}"
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/p2p"
+  launcher="$root/source"
   results="$workspace/p2p/results/$SLURM_JOB_ID"
   manifest="$workspace/common/manifest.json"
   mkdir -p "$results"
@@ -323,40 +321,19 @@ Run the smoke and begin the sweep after it passes. The smoke reads the seed prom
 
 Check the completed requests and NIXL counters for D0, D1, and D2 before comparing aggregate traffic. Native scrapes also preserve each server's peer reads, GPU restores, and CPU evictions. The report requires matching worker counts, routing, cohort, and prompt receipts for side-by-side comparisons.
 
-## 9. Run the matched NIXL and shared MP baselines
+## 9. Compare the three branch runs
 
-Use the same four-GPU allocation and compiled runtime as Step 8. Keep the upstream round-robin proxy, frozen MT-RAG cohorts, and thread settings. `ES2_PD_DEPLOYMENT=nixl` selects the upstream `NixlConnector` alone. `ES2_PD_DEPLOYMENT=mp` selects NIXL and LMCache MP with all four workers connected to one 8 GiB CPU cache. The P2P setup divides that same CPU cache budget among four servers.
+Use the four-GPU sections of the runbooks on `evidence_store_2_upstream_pd` and `evidence_store_2_upstream_pd_mp` for the other deployments. Build each from its branch checkout. The three runs use the upstream round-robin proxy, the frozen MT-RAG cohorts, and the same GPU memory budget and thread settings. Shared MP uses a single 8 GiB CPU cache. P2P divides that same budget among the four servers.
+
+Set `p2p_campaign`, `nixl_campaign`, and `mp_campaign` to the three `concurrent-1p3d.*` directories, and `p2p_probe` to the P2P smoke's `cache-probe/summary.json`. Run the comparison from this branch checkout. It verifies the model, workload receipts, topology, and routing before comparing the metrics.
 
 ```bash
 (
-  set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the four-GPU allocation}"
-  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  root="${ES2_PD_RUNTIME_ROOT:-/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/p2p}"
-  launcher="${ES2_PD_REPLAY_SOURCE:-$root/source}"
-  manifest="$workspace/common/manifest.json"
-  export ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90
-  export TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=1 OMP_NUM_THREADS=1
-  export MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VLLM_NO_USAGE_STATS=1
-
-  for deployment in nixl mp; do
-    results="$workspace/$deployment/results/$SLURM_JOB_ID"
-    mkdir -p "$results"
-    smoke="$(mktemp -d "$results/smoke-1p3d.XXXXXX")"
-    ES2_PD_DEPLOYMENT="$deployment" bash "$launcher/scripts/upstream_pd_smoke.sh" \
-      "$manifest" "$root" "$smoke"
-
-    campaign="$(mktemp -d "$results/concurrent-1p3d.XXXXXX")"
-    printf '%s campaign %s\n' "$deployment" "$campaign"
-    for count in 5 10 20; do
-      ES2_PD_DEPLOYMENT="$deployment" bash "$launcher/scripts/upstream_pd_smoke.sh" \
-        "$manifest" "$root" "$campaign" --concurrent "$count"
-    done
-  done
+  python3 -B scripts/upstream_pd_p2p_report.py "$p2p_campaign" \
+    --nixl "$nixl_campaign" --mp "$mp_campaign" --cache-probe "$p2p_probe" \
+    --output "$p2p_campaign/three-way-comparison.md"
 )
 ```
-
-Use the P2P campaign as the report input. Pass the two baseline campaign directories with `--nixl` and `--mp` to `scripts/upstream_pd_p2p_report.py`. The report links each cohort's receipt and includes per-decoder NIXL counters and shared or per-server LMCache activity where applicable.
 
 ## Bundle staging
 
