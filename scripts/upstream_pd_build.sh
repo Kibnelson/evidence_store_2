@@ -6,7 +6,12 @@ if [[ $# != 2 ]]; then
   printf 'Usage: %s JOB_DIR COMMON_DIR\n' "$0" >&2
   exit 2
 fi
-: "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
+: "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+num_decoders="${ES2_PD_DECODERS:-1}"
+case "$num_decoders" in
+  1|3) worker_count=$((1 + num_decoders)) ;;
+  *) printf 'ES2_PD_DECODERS must be 1 or 3\n' >&2; exit 2 ;;
+esac
 host="$(hostname -s)"
 case "$host" in
   gpu-grad-01|gpu-teach-01) ;;
@@ -107,12 +112,15 @@ python="$venv/bin/python"
     printf 'Expected CUDA 13.2 nvcc under %s.\n' "$CUDA_HOME" >&2
     exit 1
   fi
-  TORCH_CUDA_ARCH_LIST="$("$python" - <<'PY'
+  TORCH_CUDA_ARCH_LIST="$("$python" - "$worker_count" <<'PY'
+import sys
+
 import torch
 
-if torch.version.cuda != "13.2" or torch.cuda.device_count() != 2:
-    raise SystemExit("Expected PyTorch CUDA 13.2 and exactly two visible GPUs")
-capabilities = {torch.cuda.get_device_capability(i) for i in range(2)}
+count = int(sys.argv[1])
+if torch.version.cuda != "13.2" or torch.cuda.device_count() != count:
+    raise SystemExit(f"Expected PyTorch CUDA 13.2 and {count} visible GPUs")
+capabilities = {torch.cuda.get_device_capability(i) for i in range(count)}
 print(";".join(f"{major}.{minor}" for major, minor in sorted(capabilities)))
 PY
 )"

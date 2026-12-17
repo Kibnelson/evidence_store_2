@@ -57,6 +57,27 @@ def require_number(value, name):
         raise ValueError(f"{name} must be a finite, nonnegative number")
 
 
+def topology(summary):
+    prefillers = require_count(summary.get("num_prefillers", 1), "num_prefillers", 1)
+    decoders = require_count(summary.get("num_decoders", 1), "num_decoders", 1)
+    if prefillers != 1 or decoders not in (1, 3):
+        raise ValueError("expected one prefill worker and one or three decode workers")
+    routing = summary.get("routing_policy", "single" if decoders == 1 else None)
+    if not isinstance(routing, str) or not routing:
+        raise ValueError("expected a decode routing policy")
+    if decoders == 1 and routing == "round-robin":
+        routing = "single"
+    return prefillers, decoders, routing
+
+
+def workers(summary):
+    _, decoders, _ = topology(summary)
+    roles = [("prefill", "P")]
+    if decoders == 1:
+        return roles + [("decode", "D")]
+    return roles + [(f"decode{i}", f"D{i}") for i in range(decoders)]
+
+
 def ordered_receipts(summary):
     return [
         (row["conversation_id"], [
@@ -69,6 +90,10 @@ def ordered_receipts(summary):
 
 def validate_run(path, summary, cohort, *, shared_mp):
     try:
+        deployment = "mp" if shared_mp else "nixl"
+        if summary.get("deployment", deployment) != deployment:
+            raise ValueError(f"expected a {deployment} deployment receipt")
+        worker_roles = workers(summary)
         for field in CONTEXT[:3]:
             if not isinstance(summary[field], str) or not summary[field]:
                 raise ValueError(f"{field} must be a nonempty string")
@@ -103,6 +128,22 @@ def validate_run(path, summary, cohort, *, shared_mp):
         counters = summary["run_nixl_delta"]
         for name in NIXL_COUNTERS:
             require_count(counters[name], f"run_nixl_delta.{name}")
+        decoders = {worker for worker, _ in worker_roles[1:]}
+        if len(decoders) > 1 or "decoder_nixl_delta" in summary:
+            decoder_nixl = summary["decoder_nixl_delta"]
+            if decoder_nixl.keys() != decoders:
+                raise ValueError("decoder NIXL receipt keys differ from the configured workers")
+            for name in NIXL_COUNTERS:
+                total = sum(require_count(decoder_nixl[role][name], f"{role} NIXL {name}") for role in decoders)
+                if total != counters[name]:
+                    raise ValueError(f"decoder NIXL {name} sum differs from the replay total")
+        if len(decoders) > 1 or "decoder_completed_requests" in summary:
+            completions = summary["decoder_completed_requests"]
+            if completions.keys() != decoders:
+                raise ValueError("decoder completion receipt keys differ from the configured workers")
+            total = sum(require_count(completions[role], f"{role} completed requests") for role in decoders)
+            if total != summary["turns_verified"]:
+                raise ValueError("native decoder completions differ from the verified turn count")
         if shared_mp:
             counters = summary["shared_lmcache_delta"]
             for name in MP_COUNTERS:
@@ -119,7 +160,7 @@ def validate_run(path, summary, cohort, *, shared_mp):
                     require_count(deltas[name], f"LMCache {role} delta {name}")
             if "lmcache_transfers_drained" in summary and type(summary["lmcache_transfers_drained"]) is not bool:
                 raise ValueError("lmcache_transfers_drained must be a Boolean")
-        for worker in ("prefill", "decode"):
+        for worker, _ in worker_roles:
             gauges = summary["peak_native_gauges"][worker]
             for _, key in GAUGES:
                 value = gauges.get(key)
@@ -140,23 +181,31 @@ def validate_run(path, summary, cohort, *, shared_mp):
     return receipts
 
 
-def collect_mp(root, cohorts):
+def collect_campaign(root, cohorts, mode):
     selected = {}
-    for path in sorted(root.glob("results.*/pd/summary.json")):
+    paths = [(path, None) for path in sorted(root.glob("results.*/pd/summary.json"))]
+    if mode == "NIXL-only":
+        for cohort in cohorts:
+            path = root / f"{cohort:02d}-conversations/summary.json"
+            if path.is_file():
+                paths.append((path, cohort))
+    for path, archived_count in paths:
         summary = read_summary(path)
-        if "concurrent_conversations" not in summary:
+        if "concurrent_conversations" not in summary and archived_count is None:
             # The serial PD smoke publishes a separate receipt in the same layout.
             continue
         cohort = require_count(summary.get("concurrent_conversations"),
                                f"{path}: concurrent_conversations", 1)
+        if archived_count is not None and cohort != archived_count:
+            raise ValueError(f"{path}: expected the archived {archived_count}-conversation receipt")
         if cohort in cohorts:
             if cohort in selected:
-                raise ValueError(f"multiple MP results for {cohort} conversations: "
+                raise ValueError(f"multiple {mode} results for {cohort} conversations: "
                                  f"{selected[cohort][0]} and {path}")
             selected[cohort] = (path, summary)
     missing = sorted(set(cohorts) - selected.keys())
     if missing:
-        raise ValueError(f"{root}: missing MP summaries for {', '.join(map(str, missing))} conversations")
+        raise ValueError(f"{root}: missing {mode} summaries for {', '.join(map(str, missing))} conversations")
     return {cohort: selected[cohort] for cohort in cohorts}
 
 
@@ -164,18 +213,18 @@ def validate_context(reference, candidate, path):
     different = [key for key in CONTEXT if reference[key] != candidate[key]]
     if different:
         raise ValueError(f"{path}: replay context differs in {', '.join(different)}")
+    if topology(reference) != topology(candidate):
+        raise ValueError(f"{path}: worker topology or routing differs from shared MP")
 
 
 def collect_nixl(root, mp):
-    selected = {}
-    for cohort, (_, reference) in mp.items():
-        path = root / f"{cohort:02d}-conversations" / "summary.json"
-        summary = read_summary(path)
+    selected = collect_campaign(root, mp, "NIXL-only")
+    for cohort, (path, summary) in selected.items():
+        _, reference = mp[cohort]
         receipts = validate_run(path, summary, cohort, shared_mp=False)
         validate_context(reference, summary, path)
         if receipts != ordered_receipts(reference):
             raise ValueError(f"{path}: ordered conversation and prompt receipts differ from MP")
-        selected[cohort] = (path, summary)
     return selected
 
 
@@ -224,7 +273,7 @@ def table(headers, rows):
 
 def native_rows(runs, mode):
     for cohort, (_, summary) in runs.items():
-        for worker, label in (("prefill", "P"), ("decode", "D")):
+        for worker, label in workers(summary):
             gauges = summary["peak_native_gauges"][worker]
             values = []
             for _, key in GAUGES:
@@ -251,10 +300,13 @@ def mean_ms(metrics, metric):
 
 def render(output, mp, nixl, probe):
     reference = next(iter(mp.values()))[1]
+    _, decoders, routing = topology(reference)
     lines = [
         "# Concurrent PD with shared LMCache MP",
         "",
         "The replay starts the selected conversations together and sends each conversation's turns in order.",
+        f"One prefill worker and {decoders} decode {'worker' if decoders == 1 else 'workers'} use "
+        f"{routing} decode routing and share a single 8 GiB LMCache server.",
         f"Model `{reference['model']}` at revision `{reference['model_revision']}`. "
         f"Layout `{reference['layout']}` and context limit {reference['max_model_len']:,} tokens.",
         f"Frozen cohort SHA-256 `{reference['cohort_sha256']}`.",
@@ -273,13 +325,31 @@ def render(output, mp, nixl, probe):
             counters["transfers"], f"{counters['bytes'] / 2**30:.2f}", counters["failures"],
         ])
     lines.extend(table(headers, rows))
+    decoder_rows = []
+    for mode, campaign in (("Shared MP", mp), ("NIXL only", nixl)):
+        for cohort, (_, summary) in campaign.items():
+            if "decoder_nixl_delta" not in summary:
+                continue
+            completions = summary.get("decoder_completed_requests", {})
+            for role, label in workers(summary)[1:]:
+                counters = summary["decoder_nixl_delta"][role]
+                decoder_rows.append([
+                    cohort, mode, label, count(completions.get(role)), counters["transfers"],
+                    f"{counters['bytes']:,}", counters["failures"],
+                ])
+    if decoder_rows:
+        lines.extend(["## Decode routing and NIXL by worker", ""])
+        lines.extend(table([
+            "Conversations", "Deployment", "Decoder", "Completed requests", "NIXL transfers", "NIXL bytes",
+            "NIXL failures",
+        ], decoder_rows))
     lines.extend([
         "The PD replay uses both NIXL and LMCacheMP through vLLM's MultiConnector. "
         "NIXL totals come from decoder counter deltas.",
         "",
         "## Shared LMCache server",
         "",
-        "These native counter deltas aggregate the activity of P and D. Cache lookups can occur "
+        "These native counter deltas aggregate the activity of all workers. Cache lookups can occur "
         "alongside NIXL handoff. Store samples count completed transfers with measured payload. "
         "CPU writes and GPU loads count chunks.",
         "",
@@ -313,7 +383,7 @@ def render(output, mp, nixl, probe):
         rows = []
         for cohort, (_, summary) in mp.items():
             deltas = summary.get("shared_lmcache_worker_delta", {})
-            for role, label in (("prefill", "P"), ("decode", "D"), ("unattributed", "Unattributed")):
+            for role, label in [*workers(summary), ("unattributed", "Unattributed")]:
                 worker = deltas.get(role, {})
                 rows.append([cohort, label, *(count(worker.get(key)) for key in MP_COUNTERS)])
         lines.extend(table(["Conversations", "Worker", "Store samples", "Chunks loaded to GPU"], rows))
@@ -323,7 +393,8 @@ def render(output, mp, nixl, probe):
             "## Matched NIXL-only replay",
             "",
             "For each row, the cohort SHA-256, ordered prompt receipts, model revision, layout, and "
-            "context limit match across deployments. A negative byte change means the shared MP run "
+            "context limit match across deployments, along with the topology and decode routing. "
+            "A negative byte change means the shared MP run "
             "transferred fewer bytes over NIXL.",
             "",
         ])
@@ -362,7 +433,7 @@ def render(output, mp, nixl, probe):
         ])
         rows = []
         for cohort, (_, summary) in mp.items():
-            for worker, label in (("prefill", "P"), ("decode", "D")):
+            for worker, label in workers(summary):
                 metrics = summary.get("engine_metrics_delta", {}).get(worker, {})
                 rows.append([
                     cohort, label, count(metrics.get("local_prefix_tokens")),
@@ -377,10 +448,11 @@ def render(output, mp, nixl, probe):
     if probe:
         path, summary = probe
         reuse = summary["reuse_cached_token_stats"]
+        decoder = workers(reference)[1][1]
         lines.extend([
             "## Direct shared-cache smoke probe",
             "",
-            "The probe sent one prompt directly to P and repeated it on a cold decode GPU. "
+            f"The probe sent one prompt directly to P and repeated it on the cold {decoder} GPU. "
             "The concurrent PD runs used the proxy and have their own counters.",
             "",
         ])
@@ -401,12 +473,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="output Markdown file")
     parser.add_argument("--cohorts", type=int, nargs="+", choices=COHORTS, default=COHORTS,
                         help="conversation counts to report (default: 5 10 20)")
-    parser.add_argument("--nixl", type=Path, help="published NIXL-only results directory")
+    parser.add_argument("--nixl", type=Path, help="NIXL-only campaign or published archive directory")
     parser.add_argument("--cache-probe", type=Path, help="direct smoke cache-probe/summary.json")
     args = parser.parse_args()
     cohorts = sorted(set(args.cohorts))
     try:
-        mp = collect_mp(args.mp_results, cohorts)
+        mp = collect_campaign(args.mp_results, cohorts, "MP")
         reference_path, reference = mp[cohorts[-1]]
         all_receipts = validate_run(reference_path, reference, cohorts[-1], shared_mp=True)
         for cohort in cohorts[:-1]:

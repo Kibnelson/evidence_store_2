@@ -1,6 +1,6 @@
 # Test upstream PD with shared LMCache MP on Slurm
 
-Run one prefill worker, one decode worker, and one shared LMCache server. Both workers use `LMCacheMPConnector` with the same local server for CPU offload and prefix reuse. The five-turn PD replay uses `MultiConnector` with NIXL for the current request’s handoff. [Pinned LMCache MP deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/deployment.rst#L121-L127)
+Run one prefill worker and one or three decode workers. Every worker uses `LMCacheMPConnector` with the same node-local 8 GiB LMCache server for CPU offload and prefix reuse. During PD, the pinned upstream proxy routes decode requests round-robin and `MultiConnector` uses NIXL for the current request’s handoff. [Pinned LMCache MP deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/deployment.rst#L121-L127)
 
 All three smoke tests replay the same five frozen Chat turns from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
@@ -28,7 +28,7 @@ The shared filesystem keeps the inputs and results across allocations.
 
 Each deployment uses its own checkout and runtime. Run the build and smoke test in the same allocation.
 
-## 1. Start tmux and allocate two GPUs for the build and smoke test
+## 1. Start tmux and allocate the GPUs
 
 On `teach-node-09`, start or attach to a tmux session.
 
@@ -36,7 +36,7 @@ On `teach-node-09`, start or attach to a tmux session.
 tmux new-session -A -s es2-upstream-pd-mp /bin/bash -il
 ```
 
-Inside tmux, load Slurm and check the node. The example requests one GPU for P, one for D, and 48 GiB of host memory. Check `RealMemory` and the available resources in the node report.
+Inside tmux, load Slurm and check the node. The example requests four GPUs and 192 GiB of host memory for P, D0, D1, and D2. For a 1P+1D run, request `--gpus=2` and `--mem=48G` and use `ES2_PD_DECODERS=1` in the GPU shell.
 
 ```bash
 module unload slurm 2>/dev/null || true
@@ -44,12 +44,13 @@ module load slurm &&
   command -v srun &&
   scontrol -o show node gpu-grad-01 &&
   srun -p all -A oana2026 -q research12h -N 1 -w gpu-grad-01 \
-    --gpus=2 -c 16 --mem=48G -t 12:00:00 --pty /bin/bash -l
+    --gpus=4 -c 16 --mem=192G -t 12:00:00 --pty /bin/bash -l
 ```
 
-At the `gpu-grad-01` prompt, check the allocation, driver, and free space on node-local `/tmp`. Verify that the shared filesystem is mounted for downloads and results.
+At the `gpu-grad-01` prompt, select the decoder count and check the allocation, driver, and filesystems. Keep the same `ES2_PD_DECODERS` setting for the build, smoke, and sweep.
 
 ```bash
+export ES2_PD_DECODERS=3
 printf 'Host %s | job %s | GPUs %s\n' \
   "$(hostname -s)" "${SLURM_JOB_ID:-unset}" "${CUDA_VISIBLE_DEVICES:-unset}"
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv
@@ -70,7 +71,7 @@ Run Steps 2–5 on `gpu-grad-01`. The selected branch already includes the full 
 (
   set -euo pipefail
   umask 077
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   test "$(hostname -s)" = gpu-grad-01
 
   branch=evidence_store_2_upstream_pd_mp
@@ -145,7 +146,7 @@ For an optional source audit before the build, run the verifier from the job che
 ```bash
 (
   set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   cd "/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp/source"
   bash scripts/upstream_pd_sources.sh verify
 )
@@ -158,7 +159,7 @@ The build compiles vLLM from the tracked source in the job checkout and builds L
 ```bash
 (
   set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp"
   cd "$root/source"
@@ -172,12 +173,12 @@ Once the build succeeds, keep the allocation open for the smoke test. A subseque
 
 ## 5. Run the five-turn smoke test
 
-This test uses the fixed MT-RAG manifest staged in Step 3 and the runtime built in Step 4. Its first start may download the pinned model to `common/`. It defaults to 90% GPU memory utilization and one active sequence. Set `ES2_PD_GPU_MEMORY_UTILIZATION` if the allocation needs a different GPU memory budget, or `ES2_PD_PORT_BASE` if the default loopback range is busy. A retry starts fresh serving processes in the same runtime. [Smoke launcher](../scripts/upstream_pd_smoke.sh)
+The smoke starts one 8 GiB LMCache server and the requested workers. It seeds the first prompt on P and verifies that a cold decode GPU restores the matching KV from shared CPU. With three decoders, this direct probe targets D0. Fresh workers and a fresh cache then replay all five frozen turns through the upstream proxy. The 1P+3D smoke checks native completions and NIXL transfer counters on D0, D1, and D2. The first start may download the pinned model to `common/`. The smoke defaults to 90% GPU memory utilization and one active sequence per worker. Set `ES2_PD_GPU_MEMORY_UTILIZATION` if the allocation needs a different GPU memory budget, or `ES2_PD_PORT_BASE` if the default loopback range is busy. A retry starts fresh serving processes in the same runtime. [Smoke launcher](../scripts/upstream_pd_smoke.sh)
 
 ```bash
 (
   set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   deployment="$workspace/mp"
   root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp"
@@ -189,14 +190,14 @@ This test uses the fixed MT-RAG manifest staged in Step 3 and the runtime built 
 
 ## 6. Run 5, 10, and 20 concurrent conversations
 
-Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts a fresh P, D, and shared LMCache CPU server. The workers use a 4,096-token context and vLLM's default scheduler limits. LMCache uses 8 GiB and 256-token chunks. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [NIXL-only baseline](https://github.com/Kibnelson/evidence_store_2/blob/0355f354d062f702b2718f9fcb36f7079f77966d/reports/upstream-pd/nixl-concurrent-31883/README.md)
+Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers and one shared LMCache CPU server. The workers use a 4,096-token context and vLLM's default scheduler limits. The proxy routes decode requests round-robin. LMCache uses an 8 GiB total budget and 256-token chunks. In the four-GPU case, the launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [NIXL-only baseline](https://github.com/Kibnelson/evidence_store_2/blob/0355f354d062f702b2718f9fcb36f7079f77966d/reports/upstream-pd/nixl-concurrent-31883/README.md)
 
-Run in the same allocation after Step 5. The launcher can reuse that runtime through `ES2_PD_REPLAY_SOURCE` when the launcher checkout and built runtime have the same deployment and tracked upstream source trees. Both commits are recorded in the results.
+Run in the same allocation after both smoke phases in Step 5 pass. The launcher can reuse that runtime through `ES2_PD_REPLAY_SOURCE` when the launcher checkout and built runtime have the same deployment and tracked upstream source trees. Both commits are recorded in the results.
 
 ```bash
 (
   set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp"
   launcher="${ES2_PD_REPLAY_SOURCE:-$root/source}"
@@ -217,10 +218,10 @@ Run in the same allocation after Step 5. The launcher can reuse that runtime thr
 )
 ```
 
-- Each `results.*/pd` contains the native Prometheus scrapes from P, D, and the shared LMCache server. `native-metrics.jsonl.gz` stores the time series, and `*-before.prom` and `*-after.prom` retain the endpoint snapshots. Compare queue depth, queue time, and GPU KV usage on both workers.
+- Each `results.*/pd` contains the native Prometheus scrapes from P, every decoder, and the one shared LMCache server. `native-metrics.jsonl.gz` stores the time series, and `*-before.prom` and `*-after.prom` retain the endpoint snapshots. Compare queue depth, queue time, and GPU KV usage by worker. `topology.tsv` records the GPU and shared cache endpoint for each worker. In 1P+3D, `summary.json` reports native completed requests and NIXL transfers, bytes, and failures per decoder.
 - Shared LMCache metrics show tokens requested and found, chunks committed to CPU, chunks restored to a GPU, and peak CPU cache occupancy. A token found during lookup can still be supplied by another connector. The loaded-chunk counter records actual restores. [Pinned LMCache metric definitions](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/observability/metrics.rst)
 - Both connectors can check a request. The first connector with a match supplies the external KV. NIXL is first on D, and LMCache can supply a match when NIXL offers no tokens. The cache-only probe in Step 5 independently verifies cross-engine reuse from shared CPU. [Pinned vLLM connector selection](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py#L492-L539)
-- To build a side-by-side report, add `--nixl` with the directory of the published NIXL results. Add `--cache-probe` with the path to Step 5's `cache-probe/summary.json` to include the direct cross-engine reuse measurement. The report script also runs on a workstation with Python 3.10 or newer. [Report script](../scripts/upstream_pd_mp_report.py)
+- To build a side-by-side report, add `--nixl` with the NIXL-only campaign directory. Use matching topology, routing, model, and prompt receipts across deployments. The archived NIXL run in this section used 1P+1D. Add `--cache-probe` with the path to Step 5's `cache-probe/summary.json` to include the direct cross-engine reuse measurement. The report script also runs on a workstation with Python 3.10 or newer. [Report script](../scripts/upstream_pd_mp_report.py)
 
 ## 7. Read the results and release the allocation
 
@@ -234,7 +235,7 @@ cat "$results/build-receipt.json"
 ```
 
 - The cache probe stores the first prompt through engine A. A cold engine B loads matching KV from the shared LMCache server into its GPU. B has zero GPU prefix hits, at least 512 LMCache hit tokens, and the same generated token IDs as A.
-- Fresh workers replay all five turns and show positive NIXL bytes and transfers with zero failures on the first turn.
+- Fresh workers replay all five turns. The 1P+1D smoke verifies positive NIXL bytes and transfers with zero failures on the first turn. The 1P+3D smoke checks positive NIXL traffic on all decoders and checks that their native completion counts sum to five.
 - The build receipt and logs record the project commit, source pins, and runtime used for the test.
 
 If a check fails, inspect the logs and metrics in this results directory. Rerun Step 5 after addressing a serving or replay issue.
@@ -244,7 +245,7 @@ After checking the evidence, you can reclaim the deployment’s job-local clone 
 ```bash
 (
   set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   test "$(hostname -s)" = gpu-grad-01
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   deployment="$workspace/mp"
