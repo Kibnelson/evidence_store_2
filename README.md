@@ -32,18 +32,18 @@ The pinned vLLM and LMCache source trees match upstream byte for byte in the job
 
 ## Slurm smoke test
 
-Run on `gpu-grad-01` with two allocated GPUs. The one EvidenceStore checkout and its runtime live under `/tmp/$(id -un)/es2-upstream-pd/<job>/p2p`. Model and package downloads are shared in `/home/slurm/llminference/$(id -un)/es2-upstream-pd/common/`. Attempt logs and metrics go under `p2p/results/<job>/` on that shared mount.
+Use four GPUs on `gpu-grad-01` for the 1P+3D baseline. The EvidenceStore checkout and its runtime live under `/tmp/$(id -un)/es2-upstream-pd/<job>/p2p`. The shared mount at `/home/slurm/llminference/$(id -un)/es2-upstream-pd/` holds model and package downloads, `p2p/build-tmp/<job>/`, and `p2p/results/<job>/`. [Start at Step 1](docs/upstream-pd-mtrag-runbook.md#1-allocate-four-gpus-for-lmcache-p2p)
 
 The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first and then runs a fixed five-turn Chat conversation in the same allocation. The peer check verifies reuse over localhost on one node.
 
-- `cache-probe/summary.json` verifies a cold peer hit. The two servers must register and discover each other. Engine B must report at least 512 LMCache hit tokens and zero GPU prefix hits, with chunks read from the peer and loaded into B’s GPU. A and B must generate the same token IDs.
-- `pd/summary.json` verifies all five frozen MT-RAG prompts and a positive NIXL transfer with zero failures on the first cold turn. The launcher starts fresh workers and cache servers for this phase.
+- `cache-probe/summary.json` verifies a cold peer hit after the servers register and discover each other. D0 must report at least 512 LMCache hit tokens and zero GPU prefix hits, with chunks read from P's cache and loaded into D0's GPU. P and D0 must generate the same token IDs.
+- `pd/summary.json` verifies all five frozen MT-RAG prompts. The 1P+3D smoke records positive NIXL transfers and completed requests on all three decoders with zero failures. The launcher starts fresh workers and cache servers for this phase.
 - `build-receipt.json`, `source-commit.txt`, and `upstream-pins.tsv` record the runtime and the source revisions. [Replay and pass checks](scripts/upstream_pd_replay.py)
 
 The source build completed in job `31960`. Job `32099` reused it on the same node and passed the P2P probe and all five PD turns. Decode restored two peer chunks covering 512 tokens into its cold GPU. The five-turn PD phase recorded five NIXL transfers with zero failures.
 
-Step 6 replays 5, 10, and 20 concurrent conversations with the same worker count and prompts used for NIXL-only and shared MP. It collects native metrics from both LMCache servers and both vLLM workers. [Concurrent P2P replay and reporting](docs/upstream-pd-mtrag-runbook.md#6-run-5-10-and-20-concurrent-conversations)
+Step 6 replays 5, 10, and 20 concurrent conversations with the same worker count and prompts used for NIXL-only and shared MP. It collects native metrics from each LMCache server and vLLM worker. [Concurrent P2P replay and reporting](docs/upstream-pd-mtrag-runbook.md#6-run-5-10-and-20-concurrent-conversations)
 
 Job `32099` passed all three load levels. D staged peer KV in CPU memory at every level, and direct NIXL byte totals matched the earlier 1P + 1D runs exactly. [P2P, shared MP, and NIXL-only results](reports/upstream-pd/p2p-concurrent-32099/README.md)
 
-Step 8 runs one prefill worker and three decode workers on four GPUs, with round-robin decode routing and four 2 GiB CPU caches. The smoke and concurrent sweeps record native request completions and NIXL transfers for each decoder. [Four-GPU P2P runbook](docs/upstream-pd-mtrag-runbook.md#8-run-p2p-with-one-prefill-and-three-decode-workers)
+Step 8 publishes the 1P+3D report and checksummed raw archive to a job-specific results branch. After GitHub readback, Step 9 reclaims the job files and Step 10 compares the three published branch runs. The runbook also gives commands for the earlier 1P+1D topology. [Publish and verify](docs/upstream-pd-mtrag-runbook.md#8-publish-the-report-to-github-and-verify-a-fresh-pull) · [Two-GPU instructions](docs/upstream-pd-mtrag-runbook.md#1-prefill-and-1-decoder)
