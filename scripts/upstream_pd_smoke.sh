@@ -11,13 +11,22 @@ conversations="${5:-1}"
 case "${4:-smoke}:$conversations" in
   smoke:1)
     phases=(cache-probe pd)
-    scheduler_args=(--max-model-len 2048 --max-num-seqs 1 --max-num-batched-tokens 2048) ;;
+    max_context=2048
+    scheduler_args=(--max-model-len "$max_context" --max-num-seqs 1 --max-num-batched-tokens 2048) ;;
   --concurrent:5|--concurrent:10|--concurrent:20)
     phases=(pd)
-    scheduler_args=(--max-model-len 4096) ;;
+    max_context=4096
+    scheduler_args=(--max-model-len "$max_context") ;;
   *) printf 'Unsupported concurrent conversation count: %s\n' "$conversations" >&2; exit 2 ;;
 esac
-: "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
+: "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+num_decoders="${ES2_PD_DECODERS:-1}"
+case "$num_decoders" in
+  1) worker_roles=(prefill decode) ;;
+  3) worker_roles=(prefill decode0 decode1 decode2) ;;
+  *) printf 'ES2_PD_DECODERS must be 1 or 3\n' >&2; exit 2 ;;
+esac
+worker_count="${#worker_roles[@]}"
 host="$(hostname -s)"
 case "$host" in
   gpu-grad-01|gpu-teach-01) ;;
@@ -29,16 +38,17 @@ if ! [[ "$driver_major" =~ ^[0-9]+$ ]] || (( driver_major < 580 )); then
   printf 'CUDA 13.2 requires NVIDIA driver branch 580 or newer. Found %s on %s.\n' "$driver" "$host" >&2
   exit 1
 fi
-IFS=, read -r p_gpu d_gpu extra_gpu <<< "${CUDA_VISIBLE_DEVICES:?Missing Slurm GPU assignment}"
-if [[ -z "$p_gpu" || -z "$d_gpu" || -n "$extra_gpu" || "$p_gpu" == "$d_gpu" ]]; then
-  printf 'Expected two distinct Slurm GPU devices\n' >&2
+IFS=, read -r -a gpus <<< "${CUDA_VISIBLE_DEVICES:?Missing Slurm GPU assignment}"
+if (( ${#gpus[@]} != worker_count )) ||
+  [[ "$(printf '%s\n' "${gpus[@]}" | sed '/^$/d' | sort -u | wc -l)" -ne "$worker_count" ]]; then
+  printf 'Expected %s distinct Slurm GPU devices\n' "$worker_count" >&2
   exit 1
 fi
 launcher_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 mode="$(cat "$launcher_dir/deployment")"
 case "$mode" in mp|p2p) ;; *) exit 2 ;; esac
-if [[ "$conversations" != 1 && "$mode" != p2p ]]; then
-  printf 'Concurrent replay is available for the P2P deployment.\n' >&2
+if [[ "$mode" != p2p && ( "$conversations" != 1 || "$num_decoders" != 1 ) ]]; then
+  printf 'Multiple decoders and concurrent replay are available for the P2P deployment.\n' >&2
   exit 2
 fi
 manifest="$(realpath "$1")"
@@ -81,6 +91,7 @@ pids=()
 ipc_dir=
 stop_processes() {
   local i pid
+  if [[ -z "${pids[0]:-}" ]]; then return 0; fi
   for ((i=${#pids[@]}-1; i>=0; i--)); do kill -TERM -- "-${pids[i]}" 2>/dev/null || true; done
   for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
   pids=()
@@ -100,7 +111,7 @@ printf '%s\n' "$launcher_commit" > "$report/launcher-commit.txt"
 cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$report/"
 cp -- "$source_dir/third_party/upstream/sources.tsv" "$report/upstream-pins.tsv"
 cp -- "$manifest" "$report/manifest.json"
-if [[ "$conversations" != 1 ]]; then
+if [[ "$conversations" != 1 || "$num_decoders" != 1 ]]; then
   cp -- "$launcher_dir/workloads/upstream_pd_clapnq_25.json.gz" "$report/cohort.json.gz"
 fi
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$report/gpus.csv"
@@ -115,26 +126,39 @@ CUDA_HOME="$("$python" -c 'import sysconfig; print(sysconfig.get_path("purelib")
 export CUDA_HOME CUDA_INC_PATH="$CUDA_HOME/include/cccl" PATH="$venv/bin:$CUDA_HOME/bin:$PATH"
 # FlashInfer searches lib64 by default, while the CUDA wheels install in lib.
 export FLASHINFER_EXTRA_LDFLAGS="${FLASHINFER_EXTRA_LDFLAGS:+$FLASHINFER_EXTRA_LDFLAGS }-L$CUDA_HOME/lib"
-"$python" - <<'PY'
+"$python" - "$worker_count" "$root/build-receipt.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
 import torch
 
 import lmcache.cuda_ops
 from lmcache.integration.vllm.lmcache_mp_connector import LMCacheMPConnector
 
-if torch.version.cuda != "13.2" or torch.cuda.device_count() != 2:
-    raise SystemExit("Expected CUDA 13.2 and two visible GPUs")
+count = int(sys.argv[1])
+if torch.version.cuda != "13.2" or torch.cuda.device_count() != count:
+    raise SystemExit(f"Expected CUDA 13.2 and {count} visible GPUs")
+receipt = json.loads(Path(sys.argv[2]).read_text())
+built = set(receipt["cuda_architectures"].split(";"))
+visible = {".".join(map(str, torch.cuda.get_device_capability(i))) for i in range(count)}
+if not visible <= built:
+    raise SystemExit(f"Runtime build targets {sorted(built)}, but allocation needs {sorted(visible)}")
 PY
 
 base="${ES2_PD_PORT_BASE:-18780}"
-if ! [[ "$base" =~ ^[1-9][0-9]{0,4}$ ]] || (( base < 1024 || base > 65496 )); then
-  printf 'ES2_PD_PORT_BASE must be an integer from 1024 through 65496\n' >&2
+phase_ports=$((2 + 7 * worker_count))
+total_ports=$((phase_ports * ${#phases[@]}))
+if ! [[ "$base" =~ ^[1-9][0-9]{0,4}$ ]] || (( base < 1024 || base + total_ports > 65536 )); then
+  printf 'ES2_PD_PORT_BASE must be an integer from 1024 through %s\n' "$((65536 - total_ports))" >&2
   exit 1
 fi
-"$python" - "$base" <<'PY'
+"$python" - "$base" "$total_ports" <<'PY'
 import socket
 import sys
 
-for port in range(int(sys.argv[1]), int(sys.argv[1]) + 40):
+base, count = map(int, sys.argv[1:])
+for port in range(base, base + count):
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -173,12 +197,12 @@ wait_http() {
 }
 
 start_shared_mp() {
-  p_cache_port=$((base + 7))
-  d_cache_port=$p_cache_port
+  local port="${cache_ports[0]}"
+  cache_ports[1]="$port"
   launch_process lmcache "$venv/bin/lmcache" server \
-    --host 127.0.0.1 --transport grpc --port "$p_cache_port" --http-host 127.0.0.1 \
-    --http-port "$((p_cache_port + 1))" --l1-size-gb 8 --chunk-size 256 --eviction-policy LRU
-  wait_http "$last_pid" "$((p_cache_port + 1))" status lmcache
+    --host 127.0.0.1 --transport grpc --port "$port" --http-host 127.0.0.1 \
+    --http-port "$((port + 1))" --l1-size-gb 8 --chunk-size 256 --eviction-policy LRU
+  wait_http "$last_pid" "$((port + 1))" status lmcache
 }
 
 launch_engine() {
@@ -198,48 +222,64 @@ launch_engine() {
 }
 
 if [[ "$mode" == p2p ]]; then
-  source "$source_dir/scripts/upstream_pd_p2p.sh"
+  source "$launcher_dir/scripts/upstream_pd_p2p.sh"
 fi
 peer_probe=()
 if [[ "$mode" == p2p ]]; then peer_probe=(--require-p2p); fi
 for phase in "${phases[@]}"; do
   results="$report/$phase"
   mkdir "$results"
+  api_ports=() cache_ports=() decoder_hosts=()
+  for i in "${!worker_roles[@]}"; do
+    api_ports[i]=$((base + 2 + 7 * i))
+    cache_ports[i]=$((api_ports[i] + 3))
+    if (( i > 0 )); then decoder_hosts+=(127.0.0.1); fi
+  done
   if [[ "$mode" == p2p ]]; then start_p2p; else start_shared_mp; fi
-  p_port=$base d_port=$((base + 1)) proxy_port=$((base + 2))
-  launch_engine prefill "$p_gpu" "$p_port" "$p_cache_port" kv_producer "$((base + 3))" "$((base + 5))"
-  p_pid=$last_pid
-  launch_engine decode "$d_gpu" "$d_port" "$d_cache_port" kv_consumer "$((base + 4))" "$((base + 6))"
-  wait_http "$last_pid" "$d_port" health decode
-  wait_http "$p_pid" "$p_port" health prefill
-  curl --noproxy '*' --max-time 10 -fs "http://127.0.0.1:$((p_cache_port + 1))/status" \
-    > "$results/cache-prefill-status.json"
-  curl --noproxy '*' --max-time 10 -fs "http://127.0.0.1:$((d_cache_port + 1))/status" \
-    > "$results/cache-decode-status.json"
+  proxy_port=$base
+  engine_pids=() cache_metrics_ports=()
+  printf 'worker\tgpu\tapi_port\tlmcache_port\tlmcache_http_port\n' > "$results/topology.tsv"
+  for i in "${!worker_roles[@]}"; do
+    actor="${worker_roles[i]}"
+    kv_role=kv_consumer
+    if (( i == 0 )); then kv_role=kv_producer; fi
+    launch_engine "$actor" "${gpus[i]}" "${api_ports[i]}" "${cache_ports[i]}" \
+      "$kv_role" "$((api_ports[i] + 1))" "$((api_ports[i] + 2))"
+    engine_pids[i]=$last_pid
+    cache_metrics_ports[i]=$((cache_ports[i] + 1))
+    printf '%s\t%s\t%s\t%s\t%s\n' "$actor" "${gpus[i]}" "${api_ports[i]}" \
+      "${cache_ports[i]}" "${cache_metrics_ports[i]}" >> "$results/topology.tsv"
+  done
+  for i in "${!worker_roles[@]}"; do
+    actor="${worker_roles[i]}"
+    wait_http "${engine_pids[i]}" "${api_ports[i]}" health "$actor"
+    curl --noproxy '*' --max-time 10 -fs "http://127.0.0.1:${cache_metrics_ports[i]}/status" \
+      > "$results/cache-$actor-status.json"
+  done
   if [[ "$phase" == cache-probe ]]; then
     "$python" -B "$launcher_dir/scripts/upstream_pd_replay.py" "$manifest" "$results" \
-      "$p_port" "$d_port" "$model" "$revision" \
-      --seed-metrics-port "$((p_cache_port + 1))" --reuse-metrics-port "$((d_cache_port + 1))" \
+      "${api_ports[0]}" "${api_ports[1]}" "$model" "$revision" \
+      --seed-metrics-port "${cache_metrics_ports[0]}" --reuse-metrics-port "${cache_metrics_ports[1]}" \
       "${peer_probe[@]}"
   else
     proxy="$source_dir/third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
     launch_process proxy "$python" -B "$proxy" --host 127.0.0.1 --port "$proxy_port" \
-      --prefiller-hosts 127.0.0.1 --prefiller-ports "$p_port" \
-      --decoder-hosts 127.0.0.1 --decoder-ports "$d_port"
+      --prefiller-hosts 127.0.0.1 --prefiller-ports "${api_ports[0]}" \
+      --decoder-hosts "${decoder_hosts[@]}" --decoder-ports "${api_ports[@]:1}"
     wait_http "$last_pid" "$proxy_port" healthcheck proxy
-    if [[ "$conversations" == 1 ]]; then
+    if [[ "$conversations" == 1 && "$num_decoders" == 1 ]]; then
       "$python" -B "$launcher_dir/scripts/upstream_pd_replay.py" "$manifest" "$results" \
-        "$proxy_port" "$d_port" "$model" "$revision"
+        "$proxy_port" "${api_ports[1]}" "$model" "$revision"
     else
       "$python" -B "$launcher_dir/scripts/upstream_pd_p2p_load.py" "$report/manifest.json" "$results" \
-        "$proxy_port" "$d_port" --prefill-port "$p_port" \
-        --prefill-cache-port "$((p_cache_port + 1))" --decode-cache-port "$((d_cache_port + 1))" \
-        --cohort "$report/cohort.json.gz" --conversations "$conversations" --max-context 4096 \
+        "$proxy_port" "${api_ports[@]:1}" --prefill-port "${api_ports[0]}" \
+        --prefill-cache-port "${cache_metrics_ports[0]}" --decode-cache-port "${cache_metrics_ports[@]:1}" \
+        --cohort "$report/cohort.json.gz" --conversations "$conversations" --max-context "$max_context" \
         --gpu-memory-utilization "$gpu_memory"
     fi
   fi
   stop_processes
-  base=$((base + 20))
+  base=$((base + phase_ports))
 done
 if [[ "$conversations" == 1 ]]; then
   printf 'Upstream %s cache and PD smoke passed. Results %s\n' "$mode" "$report"

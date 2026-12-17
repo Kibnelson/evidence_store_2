@@ -119,6 +119,20 @@ def cache_drained(payload):
     ) and all(totals.get(gauge, 0) == 0 for gauge in PEER_JOB_GAUGES)
 
 
+def completed_requests(payload, role):
+    # vLLM exports aborts and errors in the same metric with other finish reasons.
+    counts = [
+        int(sample.value)
+        for family in text_string_to_metric_families(payload)
+        for sample in family.samples
+        if sample.name == "vllm:request_success_total"
+        and sample.labels.get("finished_reason") in ("length", "stop")
+    ]
+    if not counts:
+        raise ValueError(f"Missing native {role} request completion counter")
+    return sum(counts)
+
+
 def replay_conversation(conversation, proxy_port, output, start, stop):
     http = build_opener(ProxyHandler({}))
     start.wait(timeout=30)
@@ -136,17 +150,21 @@ def replay_conversation(conversation, proxy_port, output, start, stop):
 
 
 def run(args):
+    num_decoders = len(args.decode_port)
+    if num_decoders not in (1, 3) or len(args.decode_cache_port) != num_decoders:
+        raise ValueError("Specify one or three decoder ports and one matching cache port per decoder")
+    decoder_roles = ("decode",) if num_decoders == 1 else ("decode0", "decode1", "decode2")
+    engine_ports = {"prefill": args.prefill_port, **dict(zip(decoder_roles, args.decode_port, strict=True))}
+    cache_ports = {"prefill": args.prefill_cache_port, **dict(zip(decoder_roles, args.decode_cache_port, strict=True))}
+    cache_workers = {role: f"lmcache_{role}" for role in cache_ports}
+    ports = engine_ports | {cache_workers[role]: port for role, port in cache_ports.items()}
+    if len(set(ports.values()) | {args.proxy_port}) != len(ports) + 1:
+        raise ValueError("Use a distinct port for each worker, cache server, and proxy")
+
     conversations, cohort_digest = load_conversations(
         args.manifest, args.cohort, args.conversations, args.max_context
     )
     results = args.results
-    cache_workers = {"prefill": "lmcache_prefill", "decode": "lmcache_decode"}
-    ports = {
-        "prefill": args.prefill_port,
-        "decode": args.decode_port,
-        "lmcache_prefill": args.prefill_cache_port,
-        "lmcache_decode": args.decode_cache_port,
-    }
     peaks = {role: {} for role in ports}
     outputs = [results / "conversations" / row["conversation_id"] for row in conversations]
     for output in outputs:
@@ -192,13 +210,27 @@ def run(args):
             drained = all(cache_drained(after[worker]) for worker in cache_workers.values())
 
     verified = [future.result() for future in futures]
+    turns_verified = sum(len(row["turns"]) for row in verified)
     for role in ports:
         (results / f"{role}-before.prom").write_text(before[role])
         (results / f"{role}-after.prom").write_text(after[role])
-    nixl = metrics_delta(nixl_counters(before["decode"], "decode baseline"),
-                         nixl_counters(after["decode"], "decode final scrape"))
-    if not nixl["bytes"] or not nixl["transfers"]:
-        raise ValueError("No positive decoder NIXL transfer delta during the concurrent replay")
+
+    decoder_nixl = {}
+    for role in decoder_roles:
+        delta = metrics_delta(nixl_counters(before[role], f"{role} baseline"),
+                              nixl_counters(after[role], f"{role} final scrape"))
+        if not delta["bytes"] or not delta["transfers"]:
+            raise ValueError(f"No positive {role} NIXL transfer delta during the replay")
+        decoder_nixl[role] = delta
+    nixl = {key: sum(delta[key] for delta in decoder_nixl.values())
+            for key in ("bytes", "transfers", "failures")}
+    decoder_completed = {}
+    if num_decoders == 3:
+        decoder_completed = {role: completed_requests(after[role], role) - completed_requests(before[role], role)
+                             for role in decoder_roles}
+        if any(count <= 0 for count in decoder_completed.values()) or sum(decoder_completed.values()) != turns_verified:
+            raise ValueError(f"Decoder completion deltas {decoder_completed} do not account for "
+                             f"all {turns_verified} verified turns across the three decoders")
     caches = {}
     for role, worker in cache_workers.items():
         if not any(sample.name == CACHE_GAUGES[0]
@@ -209,33 +241,42 @@ def run(args):
         caches[role] = {metric: int(value) for metric, value in cache.items()}
     engines = {
         role: counter_deltas(before[role], after[role], ENGINE_COUNTERS)
-        for role in ("prefill", "decode")
+        for role in engine_ports
     }
-    write_report(results / "summary.json", {
+    report = {
         "deployment": "p2p",
+        "num_prefillers": 1,
+        "num_decoders": num_decoders,
+        "routing_policy": "round-robin",
         "layout": "chat",
         "model": MODEL,
         "model_revision": MODEL_REVISION,
         "max_model_len": args.max_context,
         "gpu_memory_utilization": args.gpu_memory_utilization,
         "lmcache_cpu_capacity_gib": 8,
-        "lmcache_cpu_capacity_gib_per_cache": 4,
+        "lmcache_cpu_capacity_gib_per_cache": 8 // len(cache_ports),
         "lmcache_chunk_tokens": 256,
         "cohort_sha256": cohort_digest,
         "concurrent_conversations": args.conversations,
         "conversations_verified": len(verified),
-        "turns_verified": sum(len(row["turns"]) for row in verified),
+        "turns_verified": turns_verified,
         "metrics_scrape_interval_seconds": SCRAPE_INTERVAL_SECONDS,
         "peak_native_gauges": peaks,
         "engine_metrics_delta": engines,
         "p2p_lmcache_delta": caches,
         "lmcache_transfers_drained": drained,
+        "decoder_nixl_delta": decoder_nixl,
         "run_nixl_delta": nixl,
         "conversations": verified,
-    })
+    }
+    if decoder_completed:
+        report["decoder_completed_requests"] = decoder_completed
+    write_report(results / "summary.json", report)
     for role in engines:
         peak = peaks[role].get("vllm:num_requests_waiting")
         print(f"{role} peak sampled waiting requests: {peak if peak is not None else 'unavailable'}")
+    for role, count in decoder_completed.items():
+        print(f"{role} completed {count} requests with {decoder_nixl[role]['transfers']} NIXL transfers")
     for role, cache in caches.items():
         print(f"{role} LMCache: {cache['lookup_hit_tokens']:,} local CPU lookup-hit tokens, "
               f"{cache['chunks_written_to_cpu']:,} chunks written to CPU, "
@@ -248,12 +289,12 @@ def main():
     parser.add_argument("manifest", type=Path)
     parser.add_argument("results", type=Path)
     parser.add_argument("proxy_port", type=int)
-    parser.add_argument("decode_port", type=int)
+    parser.add_argument("decode_port", type=int, nargs="+")
     parser.add_argument("--prefill-port", type=int, required=True)
     parser.add_argument("--prefill-cache-port", type=int, required=True)
-    parser.add_argument("--decode-cache-port", type=int, required=True)
+    parser.add_argument("--decode-cache-port", type=int, nargs="+", required=True)
     parser.add_argument("--cohort", type=Path, required=True)
-    parser.add_argument("--conversations", type=int, choices=(5, 10, 20), required=True)
+    parser.add_argument("--conversations", type=int, choices=(1, 5, 10, 20), required=True)
     parser.add_argument("--max-context", type=int, required=True)
     parser.add_argument("--gpu-memory-utilization", type=float, required=True)
     args = parser.parse_args()

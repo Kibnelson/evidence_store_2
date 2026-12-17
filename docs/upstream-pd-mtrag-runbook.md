@@ -266,6 +266,53 @@ After checking the evidence, you can reclaim the deployment’s job-local clone 
 )
 ```
 
+## 8. Run P2P with one prefill and three decode workers
+
+Use a new four-GPU allocation on `gpu-grad-01`. Start one vLLM worker and one LMCache server per GPU. Each LMCache server gets 2 GiB of CPU cache and must discover the other three peers through the coordinator. The upstream vLLM proxy assigns decode requests round-robin after prefill completes. Use the same proxy routing when running the four-GPU NIXL-only and shared MP baselines. [Pinned proxy](../third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py)
+
+From the login node, run the allocation command below. Use a dedicated tmux session for the four-GPU run.
+
+```bash
+module load slurm &&
+  srun -p all -A oana2026 -q research12h -N 1 -w gpu-grad-01 \
+    --gpus=4 -c 16 --mem=192G -t 12:00:00 --pty /bin/bash -l
+```
+
+Inside the allocation, set `ES2_PD_DECODERS=3` and use the updated launcher. Set `ES2_PD_RUNTIME_ROOT` to reuse an existing completed P2P runtime on the same node, and `ES2_PD_REPLAY_SOURCE` to the updated launcher checkout if it is separate. The launcher checks that the runtime covers the allocated GPUs' CUDA architectures. If you need to build, keep `ES2_PD_DECODERS=3` set during Step 4.
+
+Run the smoke and begin the sweep after it passes. The smoke reads the seed prompt from P's cache into a cold D0 GPU, then restarts the workers and verifies five PD turns across D0–D2. The concurrent sweeps keep the same frozen prompts and scheduler settings used in Step 6.
+
+```bash
+(
+  set -euo pipefail
+  export ES2_PD_DECODERS=3
+  : "${SLURM_JOB_ID:?Run inside the four-GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="${ES2_PD_RUNTIME_ROOT:-/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/p2p}"
+  launcher="${ES2_PD_REPLAY_SOURCE:-$root/source}"
+  results="$workspace/p2p/results/$SLURM_JOB_ID"
+  manifest="$workspace/common/manifest.json"
+  mkdir -p "$results"
+
+  smoke="$(mktemp -d "$results/smoke-1p3d.XXXXXX")"
+  bash "$launcher/scripts/upstream_pd_smoke.sh" "$manifest" "$root" "$smoke"
+  probes=("$smoke"/results.*/cache-probe/summary.json)
+  test "${#probes[@]}" -eq 1
+  test -s "${probes[0]}"
+
+  campaign="$(mktemp -d "$results/concurrent-1p3d.XXXXXX")"
+  printf 'Campaign directory %s\n' "$campaign"
+  for count in 5 10 20; do
+    bash "$launcher/scripts/upstream_pd_smoke.sh" "$manifest" "$root" "$campaign" --concurrent "$count"
+  done
+  "$root/venv/bin/python" -B "$launcher/scripts/upstream_pd_p2p_report.py" \
+    "$campaign" --output "$campaign/README.md" --cache-probe "${probes[0]}"
+  cat "$campaign/README.md"
+)
+```
+
+Check the completed requests and NIXL counters for D0, D1, and D2 before comparing aggregate traffic. Native scrapes also preserve each server's peer reads, GPU restores, and CPU evictions. The report requires matching worker counts, routing, cohort, and prompt receipts for side-by-side comparisons.
+
 ## Bundle staging
 
 If the branch is unpublished or GitHub cloning is unavailable from the GPU node, prepare a fresh bundle from the updated branch on your workstation. You can upload it before allocating GPUs. The bundle and manifest go into `$HOME/es2-upstream-pd-inputs` through the login node. Step 2 clones the bundle into node-local scratch and Step 3 copies the manifest to the shared workspace.

@@ -12,7 +12,6 @@ from urllib.parse import quote
 
 COHORTS = (5, 10, 20)
 CONTEXT = ("model", "model_revision", "layout", "max_model_len", "cohort_sha256")
-WORKERS = (("prefill", "P"), ("decode", "D"))
 NIXL_COUNTS = ("transfers", "bytes", "failures")
 CACHE_COUNTS = (
     ("lookup_requests", "Lookups"),
@@ -53,6 +52,45 @@ def require_digest(value, field):
         raise ValueError(f"{field} must be a SHA-256 digest")
 
 
+def topology(summary):
+    prefillers = require_count(summary.get("num_prefillers", 1), "num_prefillers", 1)
+    decoders = require_count(summary.get("num_decoders", 1), "num_decoders", 1)
+    if prefillers != 1:
+        raise ValueError("expected one prefill GPU")
+    policy = summary.get("routing_policy", "single" if decoders == 1 else None)
+    if not isinstance(policy, str) or not policy:
+        raise ValueError("expected a routing policy for multiple decode GPUs")
+    if decoders == 1 and policy in ("single", "round-robin"):
+        policy = "single"
+    return prefillers, decoders, policy
+
+
+def decoder_workers(summary):
+    _, decoders, _ = topology(summary)
+    if decoders == 1:
+        return [("decode", "D")]
+    return [(f"decode{index}", f"D{index}") for index in range(decoders)]
+
+
+def validate_decoder_metrics(summary):
+    workers = {role for role, _ in decoder_workers(summary)}
+    if len(workers) > 1 or "decoder_nixl_delta" in summary:
+        transfers = summary["decoder_nixl_delta"]
+        if transfers.keys() != workers:
+            raise ValueError("decoder NIXL receipt keys differ from the configured decoder workers")
+        for field in NIXL_COUNTS:
+            total = sum(require_count(transfers[role][field], f"{role} NIXL {field}") for role in workers)
+            if total != summary["run_nixl_delta"][field]:
+                raise ValueError(f"decoder NIXL {field} sum differs from the replay total")
+    if len(workers) > 1 or "decoder_completed_requests" in summary:
+        completions = summary["decoder_completed_requests"]
+        if completions.keys() != workers:
+            raise ValueError("decoder completion receipt keys differ from the configured decoder workers")
+        total = sum(require_count(completions[role], f"{role} completed requests") for role in workers)
+        if total != summary["turns_verified"]:
+            raise ValueError("native decoder completions differ from the verified turn count")
+
+
 def prompt_receipts(summary):
     return [
         (row["conversation_id"], [(turn["turn"], turn["prompt_tokens"], turn["prompt_sha256"])
@@ -89,14 +127,15 @@ def validate_run(path, summary, count, mode):
             raise ValueError("turns_verified differs from the number of prompt receipts")
         for field in NIXL_COUNTS:
             require_count(summary["run_nixl_delta"][field], f"run_nixl_delta.{field}")
+        validate_decoder_metrics(summary)
         if mode == "P2P":
-            for worker, _ in WORKERS:
+            for worker, _ in [("prefill", "P"), *decoder_workers(summary)]:
                 cache = summary["p2p_lmcache_delta"][worker]
                 for field in ("chunks_loaded_from_peer", "chunks_loaded_to_gpu"):
                     require_count(cache[field], f"{worker}.{field}")
         if mode == "Shared MP":
             require_count(summary["shared_lmcache_delta"]["chunks_loaded_to_gpu"], "MP GPU restores")
-    except (KeyError, TypeError, ValueError) as error:
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"{path}: {error}") from error
     return receipts
 
@@ -124,6 +163,12 @@ def match_context(reference, candidate, path):
     changed = [key for key in CONTEXT if reference[key] != candidate[key]]
     if changed:
         raise ValueError(f"{path}: replay context differs in {', '.join(changed)}")
+    expected = topology(reference)
+    actual = topology(candidate)
+    if actual != expected:
+        raise ValueError(f"{path}: topology or routing differs from P2P. Expected "
+                         f"{expected[0]}P+{expected[1]}D with {expected[2]} routing, found "
+                         f"{actual[0]}P+{actual[1]}D with {actual[2]} routing")
 
 
 def validate_probe(path, summary, reference):
@@ -186,10 +231,11 @@ def cache_rows(runs):
             drain = summary.get("lmcache_transfers_drained")
             if mode == "P2P":
                 caches = [(worker, label, summary["p2p_lmcache_delta"][worker], f"lmcache_{worker}")
-                          for worker, label in WORKERS]
+                          for worker, label in [("prefill", "P"), *decoder_workers(summary)]]
                 capacity = summary.get("lmcache_cpu_capacity_gib_per_cache")
             elif mode == "Shared MP":
-                caches = [("shared", "P + D", summary["shared_lmcache_delta"], "lmcache")]
+                label = " + ".join(["P", *(label for _, label in decoder_workers(summary))])
+                caches = [("shared", label, summary["shared_lmcache_delta"], "lmcache")]
                 capacity = summary.get("lmcache_cpu_capacity_gib")
             else:
                 continue
@@ -200,7 +246,7 @@ def cache_rows(runs):
                     pending = "Pending"
                 else:
                     drained = drain
-                    pending = "Pending across both servers" if mode == "P2P" else "Pending"
+                    pending = "Campaign pending" if mode == "P2P" else "Pending"
                 cells = ["—" if mode == "Shared MP" and key == "chunks_loaded_from_peer"
                          else count_cell(counters.get(key)) for key, _ in CACHE_COUNTS]
                 yield [cohort, mode, label, *cells, number(capacity),
@@ -211,20 +257,27 @@ def cache_rows(runs):
 def render(output, runs, probe):
     p2p = runs["P2P"]
     reference = next(iter(p2p.values()))[1]
+    _, decoder_count, policy = topology(reference)
+    if decoder_count == 1:
+        routing = "One prefill GPU and one decode GPU serve the cohort."
+    else:
+        routing = f"One prefill GPU and {decoder_count} decode GPUs serve the cohort with {policy} decode routing."
     lines = [
         "# Concurrent PD with LMCache P2P", "",
-        "One prefill GPU and one decode GPU serve a concurrent cohort. Each conversation sends its turns in order.",
+        f"{routing} Each conversation sends its turns in order.",
         f"Model `{reference['model']}` at `{reference['model_revision']}`, {reference['layout']} layout, "
         f"{reference['max_model_len']:,}-token context. Frozen cohort SHA-256 `{reference['cohort_sha256']}`.",
         "", "## NIXL handoff", "",
-        "The P2P replay uses NIXL and LMCacheMP through vLLM's MultiConnector. NIXL counters come from D.", "",
+        "The P2P replay uses NIXL and LMCacheMP through vLLM's MultiConnector. "
+        "NIXL totals come from native decoder counters.", "",
     ]
     if len(runs) > 1:
         lines.extend([
             "Each baseline matches the cohort SHA-256, ordered conversation and prompt receipts, model, "
-            "revision, layout, and context limit.", "",
+            "revision, layout, context limit, PD topology, and routing policy.", "",
         ])
     transport = []
+    decoder_metrics = []
     worker_gauges = []
     worker_metrics = []
     for cohort in p2p:
@@ -238,7 +291,17 @@ def render(output, runs, probe):
                 number(transfers["bytes"], ",d"), number(transfers["bytes"], ".2f", 2**-30),
                 transfers["failures"], "—" if mode == "P2P" else f"{delta:+,}",
             ])
-            for worker, label in WORKERS:
+            decoders = decoder_workers(summary)
+            if "decoder_nixl_delta" in summary:
+                completions = summary.get("decoder_completed_requests", {})
+                for worker, label in decoders:
+                    decoder = summary["decoder_nixl_delta"][worker]
+                    decoder_metrics.append([
+                        cohort, mode, label, count_cell(completions.get(worker)),
+                        decoder["transfers"], number(decoder["bytes"], ",d"),
+                        number(decoder["bytes"], ".2f", 2**-30), decoder["failures"],
+                    ])
+            for worker, label in [("prefill", "P"), *decoders]:
                 gauges = summary.get("peak_native_gauges", {}).get(worker, {})
                 worker_gauges.append([
                     cohort, mode, label, *(number(gauges.get(key)) for key, _ in WORKER_GAUGES),
@@ -255,6 +318,13 @@ def render(output, runs, probe):
         "Conversations", "Deployment", "Verified turns", "NIXL transfers", "NIXL bytes", "NIXL GiB", "Failures",
         "P2P minus baseline (bytes)",
     ], transport))
+    if decoder_metrics:
+        lines.extend(["## Decode routing and NIXL by worker", "",
+                      "Completed requests come from each decoder's native success counter.", ""])
+        lines.extend(table([
+            "Conversations", "Deployment", "Decoder", "Completed requests", "NIXL transfers",
+            "NIXL bytes", "NIXL GiB", "Failures",
+        ], decoder_metrics))
     lines.extend([
         "## LMCache activity", "",
         "Each P2P worker has its own LMCache server. Peer chunks count transfers into the receiving server's "
@@ -284,14 +354,16 @@ def render(output, runs, probe):
         ], worker_metrics))
     if probe:
         path, summary = probe
+        probe_decoder = decoder_workers(reference)[0][1]
         lines.extend([
             "## Direct P2P cache probe", "",
-            "The smoke probe seeds one prompt on P and repeats it on a cold D GPU. The probe has its own "
+            f"The smoke probe seeds one prompt on P and repeats it on a cold {probe_decoder} GPU. "
+            "The probe has its own "
             "peer and GPU restore counters. The concurrent replay sends requests through the PD proxy.", "",
         ])
         lines.extend(table([
-            "Evidence", "Prompt tokens", "Seed stores", "Peer chunks staged in D CPU", "Chunks restored to D GPU",
-            "Extra LMCache tokens at D", "Output tokens match",
+            "Evidence", "Prompt tokens", "Seed stores", f"Peer chunks staged in {probe_decoder} CPU",
+            f"Chunks restored to {probe_decoder} GPU", f"Extra LMCache tokens at {probe_decoder}", "Output tokens match",
         ], [[
             link("Probe summary", path, output), summary["prompt_tokens"], summary["completed_seed_stores"],
             summary["chunks_loaded_from_peer"], summary["chunks_restored_to_reuse_gpu"],
