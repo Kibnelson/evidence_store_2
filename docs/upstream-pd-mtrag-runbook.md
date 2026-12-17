@@ -368,38 +368,59 @@ On a workstation, enter the job ID and the full commit printed by the publisher.
 )
 ```
 
-## 9. Release the allocation
+## 9. Reclaim the job files and release the allocation
 
-After verifying the GitHub readback, you can reclaim the job-local checkout and runtime. The shared downloads, manifest, and results stay on the NFS mount. This command prompts before removing job files. Run `exit` from the GPU shell when you are done.
+After the Step 8 GitHub readback passes, run this block in the completed four-GPU allocation. It checks the published results branch, lists this job's checkout and runtime, shared build scratch, and publication checkouts, then asks once before removing them.
+
+To also remove this job's Slurm-side result copies, run `export ES2_PD_RECLAIM_RESULTS=1` before the block. The published archive contains the verified smoke and sweep. Check the shared results directory first for any other attempts you want to keep. Review the printed paths before confirming.
 
 ```bash
 (
   set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+  job="${SLURM_JOB_ID:?Run inside the completed GPU allocation}"
+  [[ "$job" =~ ^[0-9]+$ ]]
   test "$(hostname -s)" = gpu-grad-01
+  mountpoint -q /home/slurm/llminference
+  github=https://github.com/Kibnelson/evidence_store_2.git
+  ref="refs/heads/results/upstream-pd-nixl-1p3d-$job"
+  if ! published="$(git ls-remote --refs --exit-code "$github" "$ref")"; then
+    printf 'Publish and verify job %s in Step 8 before reclaiming it.\n' "$job" >&2
+    exit 1
+  fi
+  printf 'Published evidence %s\n' "$published"
+
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   deployment="$workspace/nixl"
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/nixl"
-  results="$(realpath -e "${results:?Read the results first}")"
-  job_results="$(realpath -e "$deployment/results/$SLURM_JOB_ID")"
-  case "$(dirname "$results")" in
-    "$job_results"|"$job_results"/smoke-1p3d.*|"$job_results"/concurrent-1p3d.*) ;;
-    *) printf 'Use a results directory from this NIXL allocation.\n' >&2; exit 1 ;;
-  esac
-  [[ "$(basename "$results")" == results.* ]]
-  [[ -s "$results/summary.json" || -s "$results/pd/summary.json" ]]
-  test -s "$results/build-receipt.json"
-  test -d "$root/source/.git"
+  root="/tmp/$(id -un)/es2-upstream-pd/$job/nixl"
+  if [[ -d "$root" ]]; then
+    exec 9>"$root/.smoke.lock"
+    flock -n 9
+  fi
 
-  printf 'Keeping results at %s\n' "$results"
-  du -xhd1 "$root"
+  shopt -s nullglob
+  candidates=("$root" "$deployment/build-tmp/$job" "$deployment"/publish-"$job".*)
+  if [[ "${ES2_PD_RECLAIM_RESULTS:-0}" == 1 ]]; then
+    candidates+=("$deployment/results/$job")
+  fi
+  targets=()
+  for path in "${candidates[@]}"; do
+    if [[ -e "$path" ]]; then
+      targets+=("$path")
+    fi
+  done
+  if (( ${#targets[@]} == 0 )); then
+    printf 'Job %s files have already been reclaimed.\n' "$job"
+    exit 0
+  fi
+
+  du -shx -- "${targets[@]}"
   cd /tmp
-  exec 9>"$root/.smoke.lock"
-  flock -n 9
-  rm -rI -- "$root"
-  df -h /tmp
+  rm -rI --one-file-system -- "${targets[@]}"
+  df -h /tmp /home/slurm/llminference
 )
 ```
+
+Run `exit` from the GPU shell after reclaiming the files. Start Step 1 of the [shared MP runbook](https://github.com/Kibnelson/evidence_store_2/blob/evidence_store_2_upstream_pd_mp/docs/upstream-pd-mtrag-runbook.md#1-start-tmux-and-allocate-the-gpus) in a new allocation. MP builds its own checkout and runtime and uses the model and package downloads in `common/`.
 
 ## 1 prefill and 1 decoder
 
