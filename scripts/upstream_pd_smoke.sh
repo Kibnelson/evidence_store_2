@@ -176,6 +176,11 @@ model=Qwen/Qwen3-4B-Instruct-2507
 revision=cdbee75f17c01a7cc42f958dc650907174af0554
 export VLLM_KV_CACHE_LAYOUT=HND VLLM_NIXL_SIDE_CHANNEL_HOST=127.0.0.1
 export UCX_NET_DEVICES=all VLLM_LOG_STATS_INTERVAL=1
+if (( num_decoders == 3 )); then
+  # Four workers share the Slurm CPU allocation during tokenizer startup.
+  export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
+  export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-1}"
+fi
 
 launch_process() {
   local actor="$1"

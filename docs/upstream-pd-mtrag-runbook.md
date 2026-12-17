@@ -280,6 +280,8 @@ module load slurm &&
 
 Inside the allocation, set `ES2_PD_DECODERS=3` and use the updated launcher. Set `ES2_PD_RUNTIME_ROOT` to reuse an existing completed P2P runtime on the same node, and `ES2_PD_REPLAY_SOURCE` to the updated launcher checkout if it is separate. The launcher checks that the runtime covers the allocated GPUs' CUDA architectures. If you need to build, keep `ES2_PD_DECODERS=3` set during Step 4.
 
+Four-worker startup uses `TOKENIZERS_PARALLELISM=false` and `RAYON_NUM_THREADS=1` by default. This keeps the tokenizer's startup work within the shared CPU allocation. Set both variables explicitly when retrying with an earlier launcher that failed to create its Rayon thread pool. Use the same settings for the four-GPU baselines.
+
 Run the smoke and begin the sweep after it passes. The smoke reads the seed prompt from P's cache into a cold D0 GPU, then restarts the workers and verifies five PD turns across D0–D2. The concurrent sweeps keep the same frozen prompts and scheduler settings used in Step 6.
 
 ```bash
