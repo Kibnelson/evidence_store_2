@@ -8,7 +8,7 @@ For one prefill and three decode workers, start at [Step 8](#8-run-p2p-with-one-
 
 ## Workspace layout
 
-The checkout, build files, and Python environment live on the GPU node for this Slurm allocation.
+The checkout, installed native extensions, Python environment, and build receipts live on the GPU node for this Slurm allocation.
 
 ```text
 /tmp/<user>/es2-upstream-pd/<job>/<deployment>/
@@ -18,13 +18,14 @@ The checkout, build files, and Python environment live on the GPU node for this 
   runtime-ready       project commit for this runtime
 ```
 
-The shared filesystem keeps the inputs and results across allocations.
+The shared filesystem holds temporary build files, downloads, and results.
 
 ```text
 /home/slurm/llminference/<user>/es2-upstream-pd/
   common/              frozen manifest, model and package downloads
   nixl/results/<job>/  NIXL-only results
   mp/results/<job>/    shared LMCache MP results
+  p2p/build-tmp/<job>/ temporary compilation and wheel staging
   p2p/results/<job>/   LMCache peer-to-peer results
 ```
 
@@ -49,13 +50,13 @@ module load slurm &&
     --gpus=2 -c 16 --mem=48G -t 12:00:00 --pty /bin/bash -l
 ```
 
-At the `gpu-grad-01` prompt, check the allocation, driver, and free space on node-local `/tmp`. Verify that the shared filesystem is mounted for downloads and results.
+At the `gpu-grad-01` prompt, check the allocation, driver, and free space on both filesystems. Verify that `/home/slurm/llminference` is mounted for build staging, downloads, and results.
 
 ```bash
 printf 'Host %s | job %s | GPUs %s\n' \
   "$(hostname -s)" "${SLURM_JOB_ID:-unset}" "${CUDA_VISIBLE_DEVICES:-unset}"
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv
-findmnt -T /home/slurm/llminference -no TARGET,FSTYPE,OPTIONS
+findmnt --mountpoint /home/slurm/llminference -no TARGET,FSTYPE,OPTIONS
 findmnt -T /tmp -no TARGET,FSTYPE,OPTIONS
 df -h /tmp /home/slurm/llminference
 ```
@@ -145,18 +146,32 @@ For an optional source audit before the build, run the verifier from the job che
 
 ## 4. Build the runtime from source
 
-The build compiles vLLM from the tracked source in the job checkout and builds LMCache from its tracked source in the same checkout. It needs `uv`, GCC and G++ 13 or newer, CUDA 13.2 build dependencies, network access for packages and pinned native build dependencies, and enough space in node-local `/tmp`. Both primary source trees come with the EvidenceStore clone. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
+The build compiles vLLM and LMCache from the tracked source in the job checkout. It needs `uv`, GCC and G++ 13 or newer, CUDA 13.2 build dependencies, and network access for packages and pinned native build dependencies. This step sets `ES2_PD_BUILD_TMPDIR` to the job's shared build directory for temporary compilation and wheel staging. Node-local `/tmp` still needs room for the checkout, installed native extensions, Python environment, and build files written into the checkout. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
 
 ```bash
 (
   set -euo pipefail
+  umask 077
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
-  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  shared_mount=/home/slurm/llminference
+  workspace="$shared_mount/$(id -un)/es2-upstream-pd"
   root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/p2p"
+  build_tmp="$workspace/p2p/build-tmp/$SLURM_JOB_ID"
+  findmnt --mountpoint "$shared_mount" -no TARGET,FSTYPE,OPTIONS
+  mkdir -p -- "$build_tmp"
+  for path in "$root" "$build_tmp"; do
+    options="$(findmnt -T "$path" -no OPTIONS)"
+    case ",$options," in
+      *,noexec,*) printf 'The build filesystem must allow execution at %s.\n' "$path" >&2; exit 1 ;;
+    esac
+  done
+  df -h "$root" "$build_tmp"
   cd "$root/source"
-  bash scripts/upstream_pd_build.sh "$root" "$workspace/common"
+  ES2_PD_BUILD_TMPDIR="$build_tmp" bash scripts/upstream_pd_build.sh "$root" "$workspace/common"
 )
 ```
+
+If CMake reports `No space left on device`, check free space and inodes with `df -h /tmp /home/slurm/llminference` and `df -i /tmp /home/slurm/llminference`. The build log prints the selected temporary directory and its filesystem usage.
 
 If the build stops, inspect `build.log` under the job root. If Slurm ends the allocation, check its state from the login node with `sacct -j JOB_ID --format=JobID,State,Elapsed,Timelimit,ReqMem,MaxRSS`. A new allocation on the same GPU node can reuse a completed runtime at its original path. Set `ES2_PD_RUNTIME_ROOT` to the earlier job's `p2p` directory when it still contains `runtime-ready` and the matching source checkout. Repeat Steps 2 through 4 if the build was incomplete or its scratch directory is unavailable.
 
@@ -270,7 +285,7 @@ module load slurm &&
     --gpus=4 -c 16 --mem=192G -t 12:00:00 --pty /bin/bash -l
 ```
 
-Inside the allocation, set the decoder count before following [Step 2](#2-clone-evidencestore-in-the-gpu-allocation) through [Step 4](#4-build-the-runtime-from-source). These steps create the branch checkout, stage the shared workload, and compile the runtime from that checkout. Check `df -h /tmp /home/slurm/llminference` before the build. Keep one source build active at a time on node-local scratch.
+Inside the allocation, set the decoder count before following [Step 2](#2-clone-evidencestore-in-the-gpu-allocation) through [Step 4](#4-build-the-runtime-from-source). These steps create the branch checkout, stage the shared workload, and compile the runtime from that checkout. Step 4 puts temporary build files on the shared mount and keeps the checkout and runtime on node-local scratch.
 
 ```bash
 export ES2_PD_DECODERS=3
