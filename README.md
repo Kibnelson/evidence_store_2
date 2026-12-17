@@ -41,4 +41,6 @@ The source build and both smoke checks passed on `gpu-grad-01` in job `31926`. T
 
 Step 6 of the runbook replays 5, 10, and 20 concurrent conversations. The report combines native queue and GPU KV metrics with shared LMCache lookup, CPU store, and GPU restore evidence. It can also compare against the matching NIXL-only cohort. [Concurrent replay and reporting](docs/upstream-pd-mtrag-runbook.md#6-run-5-10-and-20-concurrent-conversations)
 
+Step 8 publishes the completed 1P+3D report, smoke probe, and checksummed raw evidence to a job-specific results branch. Verify the GitHub readback before reclaiming the job files. [Publish and verify the report](docs/upstream-pd-mtrag-runbook.md#8-publish-the-report-to-github-and-verify-a-fresh-pull)
+
 Job `31926` completed all three load levels. The shared cache found CPU matches at each level and recorded zero GPU restores during concurrent PD. [Shared MP and NIXL-only results](reports/upstream-pd/mp-concurrent-31926/README.md)
