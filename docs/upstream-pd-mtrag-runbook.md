@@ -370,7 +370,7 @@ On a workstation, enter the job ID and the full commit printed by the publisher.
 
 ## 9. Reclaim the job files and release the allocation
 
-After the Step 8 GitHub readback passes, run this block in the completed four-GPU allocation. It checks the published results branch, lists this job's checkout and runtime, shared build scratch, and publication checkouts, then asks once before removing them.
+After the Step 8 GitHub readback passes, run this block in the completed four-GPU allocation. It checks the published results branch and lists this job's checkout and runtime, shared build scratch, and publication checkouts. Type `yes` once to remove every listed path, including write-protected files inside those paths.
 
 To also remove this job's Slurm-side result copies, run `export ES2_PD_RECLAIM_RESULTS=1` before the block. The published archive contains the verified smoke and sweep. Check the shared results directory first for any other attempts you want to keep. Review the printed paths before confirming.
 
@@ -414,8 +414,12 @@ To also remove this job's Slurm-side result copies, run `export ES2_PD_RECLAIM_R
   fi
 
   du -shx -- "${targets[@]}"
+  if ! read -r -p "Type yes to remove all listed paths for job $job: " confirm || [[ "$confirm" != yes ]]; then
+    printf 'Cleanup canceled.\n'
+    exit 0
+  fi
   cd /tmp
-  rm -rI --one-file-system -- "${targets[@]}"
+  rm -rf --one-file-system -- "${targets[@]}"
   df -h /tmp /home/slurm/llminference
 )
 ```
