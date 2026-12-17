@@ -1,6 +1,6 @@
 # Test upstream PD with NIXL on Slurm
 
-Use one GPU for prefill (P) and one for decode (D). The pinned vLLM proxy routes each request, and vLLM's `NixlConnector` moves the prompt KV over NIXL with the UCX backend. LMCache stays unloaded. [Pinned NIXL deployment guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/nixl_connector_usage.md#basic-usage-on-the-same-host)
+Use one GPU for prefill (P) and one or three GPUs for decode (D). The pinned vLLM proxy routes each request, and vLLM's `NixlConnector` moves the prompt KV over NIXL with the UCX backend. LMCache stays unloaded. [Pinned NIXL deployment guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/nixl_connector_usage.md#basic-usage-on-the-same-host)
 
 All three smoke tests replay the same five frozen Chat turns from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
@@ -29,6 +29,8 @@ The shared filesystem keeps the inputs and results across allocations.
 Each deployment uses its own checkout and runtime. Run the build and smoke test in the same allocation.
 
 ## 1. Start tmux and allocate two GPUs for the build and smoke test
+
+For the four-GPU allocation and matched sweep, start with [Step 8](#8-run-nixl-with-one-prefill-and-three-decode-workers).
 
 On `teach-node-09`, start or attach to a tmux session.
 
@@ -70,7 +72,7 @@ Run Steps 2–5 on `gpu-grad-01`. The selected branch already includes the full 
 (
   set -euo pipefail
   umask 077
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   test "$(hostname -s)" = gpu-grad-01
 
   branch=evidence_store_2_upstream_pd
@@ -145,7 +147,7 @@ For an optional source audit before the build, run the verifier from the job che
 ```bash
 (
   set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   cd "/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/nixl/source"
   bash scripts/upstream_pd_sources.sh verify
 )
@@ -158,7 +160,7 @@ The build compiles vLLM from the tracked source in the job checkout. It needs `u
 ```bash
 (
   set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/nixl"
   cd "$root/source"
@@ -269,19 +271,77 @@ Each attempt has its own results directory. `native-metrics.jsonl.gz` keeps the 
 | `vllm:kv_cache_usage_perc` | KV cache usage as a fraction of capacity. |
 | `vllm:num_requests_kv_fetch_by_stage` | The decode worker's outstanding KV loads by stage. |
 
-## 8. Read the results and release the allocation
+## 8. Run NIXL with one prefill and three decode workers
+
+This branch runs the NIXL-only baseline in its own allocation and runtime. The pinned upstream proxy sends each request to P and assigns its decode to D0, D1, or D2 round-robin. Each worker uses the same model and GPU memory setting as the matched MP and P2P runs. [Pinned proxy](../third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py)
+
+On `teach-node-09`, open a dedicated tmux session and request four GPUs on `gpu-grad-01`.
+
+```bash
+tmux new-session -A -s es2-nixl-1p3d /bin/bash -il
+```
+
+```bash
+module load slurm &&
+  srun -p all -A oana2026 -q research12h -N 1 -w gpu-grad-01 \
+    --gpus=4 -c 16 --mem=192G -t 12:00:00 --pty /bin/bash -l
+```
+
+In the GPU shell, check the four GPUs and shared mount with the preflight in Step 1. Export `ES2_PD_DECODERS=3`, then use Steps 2–4 to clone `evidence_store_2_upstream_pd`, stage the pinned manifest, and compile vLLM for the allocated GPU architectures.
+
+```bash
+export ES2_PD_DECODERS=3
+```
+
+The four-GPU launcher defaults to `TOKENIZERS_PARALLELISM=false`, one thread each for Rayon, OpenMP, MKL, and OpenBLAS, and `VLLM_NO_USAGE_STATS=1`. The launcher collects native Prometheus metrics from all workers.
+
+The smoke replays the fixed five-turn prompt sequence with the 2,048-token context used by the other deployments. After it passes, run 5, 10, and 20 conversations with the 4,096-token context and the default vLLM scheduler limits. Each load level starts fresh workers. The server runs only vLLM’s `NixlConnector`.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the four-GPU allocation}"
+  export ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/nixl"
+  launcher="${ES2_PD_REPLAY_SOURCE:-$root/source}"
+  manifest="$workspace/common/manifest.json"
+  results="$workspace/nixl/results/$SLURM_JOB_ID"
+  mkdir -p "$results"
+
+  smoke="$(mktemp -d "$results/smoke-1p3d.XXXXXX")"
+  bash "$launcher/scripts/upstream_pd_smoke.sh" "$manifest" "$root" "$smoke"
+
+  campaign="$(mktemp -d "$results/concurrent-1p3d.XXXXXX")"
+  printf 'NIXL campaign %s\n' "$campaign"
+  for count in 5 10 20; do
+    bash "$launcher/scripts/upstream_pd_smoke.sh" "$manifest" "$root" \
+      "$campaign" --concurrent "$count"
+  done
+)
+```
+
+Each completed attempt has `results.*/pd/summary.json` under its smoke or campaign directory. The client verifies the frozen prompt token IDs and eight output tokens per turn. It also requires positive NIXL bytes and transfers on every decoder, zero NIXL failures, and native completion counts across D0–D2 that add up to the verified turn count. The load levels cover 34, 69, and 147 turns. The `pd/` folder preserves the native metric streams, per-worker logs, and per-turn responses. The attempt directory keeps the source and launcher commits, build receipt, package versions, GPU inventory, and frozen cohort.
+
+To compare deployments, supply the completed NIXL campaign directory as `--nixl` to `scripts/upstream_pd_p2p_report.py` from the four-GPU P2P checkout, along with the matching MP and P2P campaigns. The report checks topology, routing, context, cohort SHA-256, and ordered prompt receipts before comparing metrics.
+
+## 9. Read the results and release the allocation
 
 Paste the results directory printed by the launcher. It is already on the shared filesystem.
 
 ```bash
 read -r -p 'Results directory: ' results
-cat "$results/summary.json"
+if [[ -f "$results/pd/summary.json" ]]; then
+  cat "$results/pd/summary.json"
+else
+  cat "$results/summary.json"
+fi
 cat "$results/source-commit.txt" "$results/launcher-commit.txt" "$results/upstream-pins.tsv" "$results/gpus.csv"
 cat "$results/build-receipt.json"
 ```
 
 - The smoke summary contains five verified turns. A cohort summary reports the selected conversation count and cumulative verified turns.
-- `cold_turn_nixl_delta` shows positive decoder bytes and transfers with zero failures. Later turns may reuse KV on D’s GPU.
+- The two-GPU smoke records `cold_turn_nixl_delta`. The four-GPU runs record `decoder_nixl_delta` and `decoder_completed_requests` for D0–D2. Later turns may reuse KV on D’s GPU.
 - The build receipt and logs record the project commit, source pins, and runtime used for the test.
 
 If a check fails, inspect the logs, responses, and metrics in this results directory. Rerun the failed smoke or cohort command after addressing the issue.
@@ -291,14 +351,19 @@ After checking the evidence, you can reclaim the deployment’s job-local clone 
 ```bash
 (
   set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   test "$(hostname -s)" = gpu-grad-01
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   deployment="$workspace/nixl"
   root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/nixl"
   results="$(realpath -e "${results:?Read the results first}")"
-  test "$(dirname "$results")" = "$(realpath -e "$deployment/results/$SLURM_JOB_ID")"
-  test -s "$results/summary.json"
+  job_results="$(realpath -e "$deployment/results/$SLURM_JOB_ID")"
+  case "$(dirname "$results")" in
+    "$job_results"|"$job_results"/smoke-1p3d.*|"$job_results"/concurrent-1p3d.*) ;;
+    *) printf 'Use a results directory from this NIXL allocation.\n' >&2; exit 1 ;;
+  esac
+  [[ "$(basename "$results")" == results.* ]]
+  [[ -s "$results/summary.json" || -s "$results/pd/summary.json" ]]
   test -s "$results/build-receipt.json"
   test -d "$root/source/.git"
 

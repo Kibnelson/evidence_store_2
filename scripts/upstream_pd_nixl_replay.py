@@ -58,7 +58,7 @@ def load_conversations(manifest_path, cohort_path, count, max_context):
         raise ValueError("Unexpected smoke conversation, model revision, or turn lengths")
 
     pilot = {"conversation_id": PILOT_ID, "turns": turns}
-    if count == 1:
+    if count == 1 and cohort_path is None:
         check_conversation(pilot, max_context - OUTPUT_TOKENS)
         return [pilot], manifest_digest
     if cohort_path is None:
@@ -128,7 +128,7 @@ def cold_turn_delta(http, port, output, before):
         time.sleep(1)
 
 
-def replay_turn(http, port, output, turn, *, timeout=180):
+def replay_turn(http, port, output, turn, *, timeout=180, require_full_output=False):
     ids = turn["token_ids"]
     payload = dict(model=MODEL, prompt=ids, add_special_tokens=False, return_token_ids=True,
                    stream=False, temperature=0, max_tokens=OUTPUT_TOKENS, ignore_eos=True)
@@ -143,6 +143,8 @@ def replay_turn(http, port, output, turn, *, timeout=180):
         raise ValueError(f"{output} returned different prompt tokens")
     if not choice["token_ids"]:
         raise ValueError(f"{output} returned no decode tokens")
+    if require_full_output and len(choice["token_ids"]) != OUTPUT_TOKENS:
+        raise ValueError(f"{output} returned a different number of decode tokens")
     return {"turn": turn["turn"], "prompt_tokens": len(ids), "prompt_sha256": turn["prompt_sha256"]}
 
 

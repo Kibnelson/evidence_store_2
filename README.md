@@ -31,6 +31,8 @@ Run on `gpu-grad-01` with two allocated GPUs. The one EvidenceStore checkout and
 
 The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first and then runs a fixed five-turn Chat conversation in the same allocation. The serial replay supports checkpoints at 5, 10, 15, and 20 distinct conversations. The concurrent sweep starts 5, 10, 20, or 25 conversations together per load level and captures the native vLLM metrics from both workers.
 
+The four-GPU baseline uses one prefill worker and three round-robin decoders. It runs the five-turn smoke before the matched 5-, 10-, and 20-conversation loads and records NIXL transfers and completed requests for each decoder. [Four-GPU runbook](docs/upstream-pd-mtrag-runbook.md#8-run-nixl-with-one-prefill-and-three-decode-workers)
+
 In the printed results directory, `summary.json` should report five matching prompt token sequences, generated tokens for every turn, and positive decoder NIXL bytes and transfers with zero failures on the cold first turn. `build-receipt.json`, `source-commit.txt`, `launcher-commit.txt`, and `upstream-pins.tsv` record the runtime and source revisions.
 
 Slurm job `31883` passed all five smoke turns with a source build and the NVRTC and FlashInfer linker settings that the current launchers supply.

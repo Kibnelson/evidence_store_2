@@ -15,23 +15,39 @@ case "$mode:$conversations" in
   --concurrent:5|--concurrent:10|--concurrent:15|--concurrent:20|--concurrent:25) max_context=4096 ;;
   *) printf 'Unsupported conversation count for %s: %s\n' "$mode" "$conversations" >&2; exit 2 ;;
 esac
-: "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
+: "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+num_decoders="${ES2_PD_DECODERS:-1}"
+case "$num_decoders" in
+  1) worker_roles=(prefill decode) ;;
+  3) worker_roles=(prefill decode0 decode1 decode2) ;;
+  *) printf 'ES2_PD_DECODERS must be 1 or 3\n' >&2; exit 2 ;;
+esac
+worker_count="${#worker_roles[@]}"
+if [[ "$num_decoders" == 3 && "$mode" == --conversations && "$conversations" != 1 ]]; then
+  printf 'Use the smoke test or --concurrent with three decoders.\n' >&2
+  exit 2
+fi
 host="$(hostname -s)"
 case "$host" in
   gpu-grad-01|gpu-teach-01) ;;
   *) printf 'Run on gpu-grad-01 or gpu-teach-01. Found %s.\n' "$host" >&2; exit 1 ;;
 esac
+if [[ "$num_decoders" == 3 && "$host" != gpu-grad-01 ]]; then
+  printf 'Run the four-GPU replay on gpu-grad-01. Found %s.\n' "$host" >&2
+  exit 1
+fi
 driver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | sort -u)"
 driver_major="${driver%%.*}"
 if ! [[ "$driver_major" =~ ^[0-9]+$ ]] || (( driver_major < 580 )); then
   printf 'CUDA 13.2 requires NVIDIA driver branch 580 or newer. Found %s on %s.\n' "$driver" "$host" >&2
   exit 1
 fi
-IFS=, read -r p_gpu d_gpu extra_gpu <<< "${CUDA_VISIBLE_DEVICES:?Missing Slurm GPU assignment}"
-test -n "$p_gpu" && test -n "$d_gpu" && test -z "$extra_gpu" && test "$p_gpu" != "$d_gpu" || {
-  printf 'Expected two distinct Slurm GPU devices\n' >&2
+IFS=, read -r -a gpus <<< "${CUDA_VISIBLE_DEVICES:?Missing Slurm GPU assignment}"
+if (( ${#gpus[@]} != worker_count )) ||
+  [[ "$(printf '%s\n' "${gpus[@]}" | sed '/^$/d' | sort -u | wc -l)" -ne "$worker_count" ]]; then
+  printf 'Expected %s distinct Slurm GPU devices\n' "$worker_count" >&2
   exit 1
-}
+fi
 export PATH="$HOME/.local/bin:$PATH"
 command -v curl setsid nvidia-smi
 launcher_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -68,8 +84,13 @@ if [[ "$launcher_dir" != "$source_dir" ]]; then
   fi
 fi
 
-results="$(mktemp -d "$results_dir/results.XXXXXX")"
-printf 'Results directory %s\n' "$results"
+report="$(mktemp -d "$results_dir/results.XXXXXX")"
+printf 'Results directory %s\n' "$report"
+results="$report"
+if [[ "$num_decoders" == 3 ]]; then
+  results="$report/pd"
+  mkdir "$results"
+fi
 pids=()
 ipc_dir=
 cleanup() {
@@ -83,26 +104,27 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-printf '%s\n' "$project_commit" > "$results/source-commit.txt"
-printf '%s\n' "$launcher_commit" > "$results/launcher-commit.txt"
-cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$results/"
-cp -- "$source_dir/third_party/upstream/sources.tsv" "$results/upstream-pins.tsv"
-cp -- "$manifest" "$results/manifest.json"
+printf '%s\n' "$project_commit" > "$report/source-commit.txt"
+printf '%s\n' "$launcher_commit" > "$report/launcher-commit.txt"
+cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$report/"
+cp -- "$source_dir/third_party/upstream/sources.tsv" "$report/upstream-pins.tsv"
+cp -- "$manifest" "$report/manifest.json"
 replay_args=(--conversations "$conversations" --max-context "$max_context")
 client=upstream_pd_nixl_replay.py
 cohort=upstream_pd_clapnq_20.json.gz
 scheduler_args=(--max-model-len "$max_context")
-if [[ "$mode" == --concurrent ]]; then
+if [[ "$mode" == --concurrent || "$num_decoders" == 3 ]]; then
   client=upstream_pd_nixl_load.py
   cohort=upstream_pd_clapnq_25.json.gz
-else
+fi
+if [[ "$mode" != --concurrent ]]; then
   scheduler_args+=(--max-num-seqs 1 --max-num-batched-tokens "$max_context")
 fi
-if [[ "$conversations" != 1 ]]; then
-  cp -- "$launcher_dir/workloads/$cohort" "$results/cohort.json.gz"
-  replay_args+=(--cohort "$results/cohort.json.gz")
+if [[ "$conversations" != 1 || "$num_decoders" == 3 ]]; then
+  cp -- "$launcher_dir/workloads/$cohort" "$report/cohort.json.gz"
+  replay_args+=(--cohort "$report/cohort.json.gz")
 fi
-nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$results/gpus.csv"
+nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$report/gpus.csv"
 
 unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT
 export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 TMPDIR="$root/tmp"
@@ -112,21 +134,40 @@ CUDA_HOME="$("$python" -c 'import sysconfig; print(sysconfig.get_path("purelib")
 export CUDA_HOME CUDA_INC_PATH="$CUDA_HOME/include/cccl" PATH="$venv/bin:$CUDA_HOME/bin:$PATH"
 # FlashInfer searches lib64 by default, while the CUDA wheels install in lib.
 export FLASHINFER_EXTRA_LDFLAGS="${FLASHINFER_EXTRA_LDFLAGS:+$FLASHINFER_EXTRA_LDFLAGS }-L$CUDA_HOME/lib"
+if [[ "$num_decoders" == 3 ]]; then
+  "$python" - "$worker_count" "$root/build-receipt.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+import torch
+
+count = int(sys.argv[1])
+if torch.version.cuda != "13.2" or torch.cuda.device_count() != count:
+    raise SystemExit(f"Expected PyTorch CUDA 13.2 and {count} visible GPUs")
+receipt = json.loads(Path(sys.argv[2]).read_text())
+if receipt["deployment"] != "nixl":
+    raise SystemExit("Use a runtime built by the NIXL branch")
+built = set(receipt["cuda_architectures"].split(";"))
+visible = {".".join(map(str, torch.cuda.get_device_capability(i))) for i in range(count)}
+if not visible <= built:
+    raise SystemExit(f"Runtime build targets {sorted(built)}, but allocation needs {sorted(visible)}")
+PY
+fi
 
 base="${ES2_PD_PORT_BASE:-18780}"
-if ! [[ "$base" =~ ^[1-9][0-9]{0,4}$ ]] || (( base < 1024 || base > 65529 )); then
-  printf 'ES2_PD_PORT_BASE must be an integer from 1024 through 65529\n' >&2
+port_count=$((1 + 3 * worker_count))
+if ! [[ "$base" =~ ^[1-9][0-9]{0,4}$ ]] || (( base < 1024 || base + port_count > 65536 )); then
+  printf 'ES2_PD_PORT_BASE must be an integer from 1024 through %s\n' "$((65536 - port_count))" >&2
   exit 1
 fi
-p_port=$base d_port=$((base + 1)) proxy_port=$((base + 2))
-if [[ "$mode" == --concurrent ]]; then
-  replay_args+=(--prefill-port "$p_port")
-fi
-"$venv/bin/python" - "$base" <<'PY'
+proxy_port=$((base + worker_count))
+"$python" - "$base" "$port_count" <<'PY'
 import socket
 import sys
 
-for port in range(int(sys.argv[1]), int(sys.argv[1]) + 7):
+base, count = map(int, sys.argv[1:])
+for port in range(base, base + count):
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -139,11 +180,23 @@ PY
 ipc_dir="$(mktemp -d /tmp/es2pd.XXXXXX)"
 export VLLM_RPC_BASE_PATH="$ipc_dir" TMPDIR="$ipc_dir"
 gpu_memory="${ES2_PD_GPU_MEMORY_UTILIZATION:-0.90}"
+if [[ "$mode" == --concurrent || "$num_decoders" == 3 ]]; then
+  replay_args+=(--prefill-port "$base" --gpu-memory-utilization "$gpu_memory")
+fi
 
 model=Qwen/Qwen3-4B-Instruct-2507
 revision=cdbee75f17c01a7cc42f958dc650907174af0554
 export VLLM_KV_CACHE_LAYOUT=HND VLLM_NIXL_SIDE_CHANNEL_HOST=127.0.0.1
 export UCX_NET_DEVICES=all VLLM_LOG_STATS_INTERVAL=1
+if [[ "$num_decoders" == 3 ]]; then
+  # Four workers share one Slurm CPU allocation during engine startup.
+  export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
+  export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-1}"
+  export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
+  export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
+  export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
+  export VLLM_NO_USAGE_STATS="${VLLM_NO_USAGE_STATS:-1}"
+fi
 launch_engine() {
   local actor="$1" gpu="$2" port="$3" role="$4" side_port="$5" internal_port="$6"
   CUDA_VISIBLE_DEVICES="$gpu" VLLM_PORT="$internal_port" VLLM_NIXL_SIDE_CHANNEL_PORT="$side_port" \
@@ -165,26 +218,34 @@ wait_http() {
     sleep 2
   done
 }
-launch_engine prefill "$p_gpu" "$p_port" kv_producer "$((base + 3))" "$((base + 5))"
-launch_engine decode "$d_gpu" "$d_port" kv_consumer "$((base + 4))" "$((base + 6))"
-wait_http "${pids[0]}" "$p_port" health prefill
-wait_http "${pids[1]}" "$d_port" health decode
+api_ports=()
+decoder_hosts=()
+for i in "${!worker_roles[@]}"; do
+  role=kv_consumer
+  if (( i == 0 )); then role=kv_producer; else decoder_hosts+=(127.0.0.1); fi
+  api_ports[i]=$((base + i))
+  launch_engine "${worker_roles[i]}" "${gpus[i]}" "${api_ports[i]}" "$role" \
+    "$((proxy_port + 1 + i))" "$((proxy_port + 1 + worker_count + i))"
+done
+for i in "${!worker_roles[@]}"; do
+  wait_http "${pids[i]}" "${api_ports[i]}" health "${worker_roles[i]}"
+done
 proxy="$source_dir/third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 setsid "$venv/bin/python" -B "$proxy" --host 127.0.0.1 --port "$proxy_port" \
-  --prefiller-hosts 127.0.0.1 --prefiller-ports "$p_port" \
-  --decoder-hosts 127.0.0.1 --decoder-ports "$d_port" > "$results/proxy.log" 2>&1 9>&- &
+  --prefiller-hosts 127.0.0.1 --prefiller-ports "${api_ports[0]}" \
+  --decoder-hosts "${decoder_hosts[@]}" --decoder-ports "${api_ports[@]:1}" > "$results/proxy.log" 2>&1 9>&- &
 pids+=("$!")
-wait_http "${pids[2]}" "$proxy_port" healthcheck proxy
+wait_http "${pids[worker_count]}" "$proxy_port" healthcheck proxy
 
 "$python" -B "$launcher_dir/scripts/$client" \
-  "$results/manifest.json" "$results" "$proxy_port" "$d_port" "${replay_args[@]}"
+  "$report/manifest.json" "$results" "$proxy_port" "${api_ports[@]:1}" "${replay_args[@]}"
 
 if [[ "$mode" == --concurrent ]]; then
-  printf 'Upstream PD replay passed for %s concurrent conversations. Results %s\n' "$conversations" "$results"
+  printf 'Upstream PD replay passed for %s concurrent conversations. Results %s\n' "$conversations" "$report"
 elif [[ "$conversations" == 1 ]]; then
   cat "$results/summary.json"
-  printf 'Upstream PD smoke passed. Results %s\n' "$results"
+  printf 'Upstream PD smoke passed. Results %s\n' "$report"
 else
   printf 'Upstream PD replay passed for %s conversations. Results %s\n' "$conversations" "$results"
 fi

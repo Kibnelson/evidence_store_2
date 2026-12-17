@@ -6,12 +6,21 @@ if [[ $# != 2 ]]; then
   printf 'Usage: %s JOB_DIR COMMON_DIR\n' "$0" >&2
   exit 2
 fi
-: "${SLURM_JOB_ID:?Run inside the two-GPU Slurm allocation}"
+: "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+case "${ES2_PD_DECODERS:-1}" in
+  1) gpu_count=2 ;;
+  3) gpu_count=4 ;;
+  *) printf 'ES2_PD_DECODERS must be 1 or 3\n' >&2; exit 2 ;;
+esac
 host="$(hostname -s)"
 case "$host" in
   gpu-grad-01|gpu-teach-01) ;;
   *) printf 'Run in a GPU allocation. Found %s.\n' "$host" >&2; exit 1 ;;
 esac
+if (( gpu_count == 4 )) && [[ "$host" != gpu-grad-01 ]]; then
+  printf 'Run the four-GPU build on gpu-grad-01. Found %s.\n' "$host" >&2
+  exit 1
+fi
 driver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | sort -u)"
 driver_major="${driver%%.*}"
 if ! [[ "$driver_major" =~ ^[0-9]+$ ]] || (( driver_major < 580 )); then
@@ -44,10 +53,6 @@ if ! git -C "$source_dir" diff --quiet HEAD --; then
 fi
 
 deployment=nixl
-if [[ -f "$source_dir/deployment" ]]; then
-  read -r deployment < "$source_dir/deployment"
-fi
-case "$deployment" in nixl|mp|p2p) ;; *) exit 2 ;; esac
 
 export PATH="$HOME/.local/bin:$PATH"
 unset PYTHONPATH PYTHONHOME SETUPTOOLS_SCM_PRETEND_VERSION VLLM_DOCKER_BUILD_CONTEXT \
@@ -61,7 +66,6 @@ export XDG_CACHE_HOME="$root/cache"
 mkdir -p "$TMPDIR"
 
 vllm_source="$source_dir/third_party/checkouts/vllm"
-lmcache_source="$source_dir/third_party/checkouts/lmcache"
 venv="$root/venv"
 python="$venv/bin/python"
 
@@ -107,12 +111,15 @@ python="$venv/bin/python"
     printf 'Expected CUDA 13.2 nvcc under %s.\n' "$CUDA_HOME" >&2
     exit 1
   fi
-  TORCH_CUDA_ARCH_LIST="$("$python" - <<'PY'
+  TORCH_CUDA_ARCH_LIST="$("$python" - "$gpu_count" <<'PY'
+import sys
+
 import torch
 
-if torch.version.cuda != "13.2" or torch.cuda.device_count() != 2:
-    raise SystemExit("Expected PyTorch CUDA 13.2 and exactly two visible GPUs")
-capabilities = {torch.cuda.get_device_capability(i) for i in range(2)}
+count = int(sys.argv[1])
+if torch.version.cuda != "13.2" or torch.cuda.device_count() != count:
+    raise SystemExit(f"Expected PyTorch CUDA 13.2 and exactly {count} visible GPUs")
+capabilities = {torch.cuda.get_device_capability(i) for i in range(count)}
 print(";".join(f"{major}.{minor}" for major, minor in sorted(capabilities)))
 PY
 )"
@@ -123,13 +130,6 @@ PY
     uv --no-config --verbose pip install --python "$python" --torch-backend=cu132 \
     --no-build-isolation --editable "$vllm_source"
 
-  if [[ "$deployment" != nixl ]]; then
-    uv --no-config pip install --python "$python" -r "$lmcache_source/requirements/build.txt"
-    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_LMCACHE=0.1.dev1 \
-      BUILD_WITH_CUDA=1 NO_GPU_EXT=0 LMCACHE_CUDA_MAJOR=13 \
-      uv --no-config pip install --python "$python" --torch-backend=cu132 \
-      --no-build-isolation "$lmcache_source"
-  fi
   uv --no-config pip install --python "$python" 'nixl==1.5.2' 'nixl-cu13==1.5.2'
   uv --no-config pip check --python "$python"
   uv --no-config pip freeze --python "$python" > "$root/packages.txt"
@@ -155,14 +155,6 @@ native = {"vllm": str(Path(_C_stable_libtorch.__file__).resolve())}
 if not hasattr(torch.ops._C_cache_ops, "reshape_and_cache_flash"):
     raise SystemExit("vLLM CUDA KV-cache operator is unavailable")
 packages = ["vllm", "torch", "nixl", "nixl-cu13"]
-if deployment != "nixl":
-    import lmcache.cuda_ops
-    from lmcache.integration.vllm import lmcache_mp_connector
-
-    native["lmcache"] = str(Path(lmcache.cuda_ops.__file__).resolve())
-    if not hasattr(lmcache_mp_connector, "LMCacheMPConnector"):
-        raise SystemExit("LMCache MP connector is unavailable")
-    packages.append("lmcache")
 if any(not Path(path).is_relative_to(root) for path in native.values()):
     raise SystemExit("CUDA extensions must load from the job directory")
 
