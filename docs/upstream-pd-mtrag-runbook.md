@@ -323,6 +323,41 @@ Run the smoke and begin the sweep after it passes. The smoke reads the seed prom
 
 Check the completed requests and NIXL counters for D0, D1, and D2 before comparing aggregate traffic. Native scrapes also preserve each server's peer reads, GPU restores, and CPU evictions. The report requires matching worker counts, routing, cohort, and prompt receipts for side-by-side comparisons.
 
+## 9. Run the matched NIXL and shared MP baselines
+
+Use the same four-GPU allocation and compiled runtime as Step 8. Keep the upstream round-robin proxy, frozen MT-RAG cohorts, and thread settings. `ES2_PD_DEPLOYMENT=nixl` selects the upstream `NixlConnector` alone. `ES2_PD_DEPLOYMENT=mp` selects NIXL and LMCache MP with all four workers connected to one 8 GiB CPU cache. The P2P setup divides that same CPU cache budget among four servers.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the four-GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="${ES2_PD_RUNTIME_ROOT:-/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/p2p}"
+  launcher="${ES2_PD_REPLAY_SOURCE:-$root/source}"
+  manifest="$workspace/common/manifest.json"
+  export ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90
+  export TOKENIZERS_PARALLELISM=false RAYON_NUM_THREADS=1 OMP_NUM_THREADS=1
+  export MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VLLM_NO_USAGE_STATS=1
+
+  for deployment in nixl mp; do
+    results="$workspace/$deployment/results/$SLURM_JOB_ID"
+    mkdir -p "$results"
+    smoke="$(mktemp -d "$results/smoke-1p3d.XXXXXX")"
+    ES2_PD_DEPLOYMENT="$deployment" bash "$launcher/scripts/upstream_pd_smoke.sh" \
+      "$manifest" "$root" "$smoke"
+
+    campaign="$(mktemp -d "$results/concurrent-1p3d.XXXXXX")"
+    printf '%s campaign %s\n' "$deployment" "$campaign"
+    for count in 5 10 20; do
+      ES2_PD_DEPLOYMENT="$deployment" bash "$launcher/scripts/upstream_pd_smoke.sh" \
+        "$manifest" "$root" "$campaign" --concurrent "$count"
+    done
+  done
+)
+```
+
+Use the P2P campaign as the report input. Pass the two baseline campaign directories with `--nixl` and `--mp` to `scripts/upstream_pd_p2p_report.py`. The report links each cohort's receipt and includes per-decoder NIXL counters and shared or per-server LMCache activity where applicable.
+
 ## Bundle staging
 
 If the branch is unpublished or GitHub cloning is unavailable from the GPU node, prepare a fresh bundle from the updated branch on your workstation. You can upload it before allocating GPUs. The bundle and manifest go into `$HOME/es2-upstream-pd-inputs` through the login node. Step 2 clones the bundle into node-local scratch and Step 3 copies the manifest to the shared workspace.

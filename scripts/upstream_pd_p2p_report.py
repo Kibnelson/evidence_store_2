@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 COHORTS = (5, 10, 20)
 CONTEXT = ("model", "model_revision", "layout", "max_model_len", "cohort_sha256")
+DEPLOYMENTS = {"P2P": "p2p", "NIXL only": "nixl", "Shared MP": "mp"}
 NIXL_COUNTS = ("transfers", "bytes", "failures")
 CACHE_COUNTS = (
     ("lookup_requests", "Lookups"),
@@ -101,6 +102,9 @@ def prompt_receipts(summary):
 
 def validate_run(path, summary, count, mode):
     try:
+        deployment = DEPLOYMENTS[mode]
+        if summary.get("deployment", deployment) != deployment:
+            raise ValueError(f"expected a {mode} deployment receipt")
         for key in CONTEXT[:3]:
             if not isinstance(summary[key], str) or not summary[key]:
                 raise ValueError(f"{key} must be a nonempty string")
@@ -142,13 +146,21 @@ def validate_run(path, summary, count, mode):
 
 def collect_campaign(root, cohorts, mode):
     found = {}
-    for path in sorted(root.glob("results.*/pd/summary.json")):
+    paths = [(path, None) for path in sorted(root.glob("results.*/pd/summary.json"))]
+    if mode == "NIXL only":
+        for count in cohorts:
+            path = root / f"{count:02d}-conversations/summary.json"
+            if path.is_file():
+                paths.append((path, count))
+    for path, archived_count in paths:
         summary = read_summary(path)
         count = summary.get("concurrent_conversations")
-        if count is None:
+        if count is None and archived_count is None:
             # A serial PD smoke may share the campaign directory.
             continue
         require_count(count, f"{path}: concurrent_conversations", 1)
+        if archived_count is not None and count != archived_count:
+            raise ValueError(f"{path}: expected the archived {archived_count}-conversation receipt")
         if count in cohorts:
             if count in found:
                 raise ValueError(f"multiple {mode} results for {count} conversations: {found[count][0]} and {path}")
@@ -377,7 +389,8 @@ def main():
     parser.add_argument("p2p_results", type=Path, help="directory containing results.*/pd/summary.json")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cohorts", type=int, nargs="+", choices=COHORTS, default=COHORTS)
-    parser.add_argument("--nixl", type=Path, help="published NIXL-only results directory")
+    parser.add_argument("--nixl", type=Path,
+                        help="NIXL-only campaign with results.*/pd/summary.json or archived NN-conversations")
     parser.add_argument("--mp", type=Path, help="Shared MP campaign with results.*/pd/summary.json")
     parser.add_argument("--cache-probe", type=Path, help="direct P2P smoke cache-probe/summary.json")
     args = parser.parse_args()
@@ -386,10 +399,7 @@ def main():
         p2p = collect_campaign(args.p2p_results, cohorts, "P2P")
         runs = {"P2P": p2p}
         if args.nixl:
-            runs["NIXL only"] = {}
-            for count in cohorts:
-                path = args.nixl / f"{count:02d}-conversations/summary.json"
-                runs["NIXL only"][count] = path, read_summary(path)
+            runs["NIXL only"] = collect_campaign(args.nixl, cohorts, "NIXL only")
         if args.mp:
             runs["Shared MP"] = collect_campaign(args.mp, cohorts, "Shared MP")
         path, reference = p2p[cohorts[-1]]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay concurrent MT-RAG conversations and capture native vLLM and peer-cache metrics."""
+"""Replay matched MT-RAG conversations and capture native PD metrics."""
 
 import argparse
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
@@ -48,6 +48,8 @@ CACHE_COUNTERS = {
     "lmcache_mp_num_finished_stores_total": "store_requests_finished",
     "lmcache_mp_num_submitted_retrieves_total": "retrieve_requests_submitted",
     "lmcache_mp_num_finished_retrieves_total": "retrieve_requests_finished",
+}
+P2P_CACHE_COUNTERS = CACHE_COUNTERS | {
     # The peer adapter is the only L2 backend in this deployment.
     "lmcache_mp_l2_prefetch_load_completed_chunks_total": "chunks_loaded_from_peer",
 }
@@ -151,13 +153,29 @@ def replay_conversation(conversation, proxy_port, output, start, stop):
 
 def run(args):
     num_decoders = len(args.decode_port)
-    if num_decoders not in (1, 3) or len(args.decode_cache_port) != num_decoders:
-        raise ValueError("Specify one or three decoder ports and one matching cache port per decoder")
+    if num_decoders not in (1, 3):
+        raise ValueError("Specify one or three decoder ports")
     decoder_roles = ("decode",) if num_decoders == 1 else ("decode0", "decode1", "decode2")
     engine_ports = {"prefill": args.prefill_port, **dict(zip(decoder_roles, args.decode_port, strict=True))}
-    cache_ports = {"prefill": args.prefill_cache_port, **dict(zip(decoder_roles, args.decode_cache_port, strict=True))}
-    cache_workers = {role: f"lmcache_{role}" for role in cache_ports}
-    ports = engine_ports | {cache_workers[role]: port for role, port in cache_ports.items()}
+
+    decode_cache_ports = args.decode_cache_port or ()
+    if args.deployment != "p2p" and (args.prefill_cache_port is not None or decode_cache_ports):
+        raise ValueError("Dedicated cache ports require --deployment p2p")
+    if args.deployment != "mp" and args.shared_cache_port is not None:
+        raise ValueError("--shared-cache-port requires --deployment mp")
+    cache_ports = {}
+    if args.deployment == "p2p":
+        if args.prefill_cache_port is None or len(decode_cache_ports) != num_decoders:
+            raise ValueError("P2P requires a prefill cache port and one cache port per decoder")
+        cache_ports = {"lmcache_prefill": args.prefill_cache_port}
+        cache_ports.update({f"lmcache_{role}": port
+                            for role, port in zip(decoder_roles, decode_cache_ports, strict=True)})
+    elif args.deployment == "mp":
+        if args.shared_cache_port is None:
+            raise ValueError("Shared MP requires --shared-cache-port")
+        cache_ports = {"lmcache": args.shared_cache_port}
+
+    ports = engine_ports | cache_ports
     if len(set(ports.values()) | {args.proxy_port}) != len(ports) + 1:
         raise ValueError("Use a distinct port for each worker, cache server, and proxy")
 
@@ -175,7 +193,7 @@ def run(args):
     stop = Event()
     with gzip.open(results / "native-metrics.jsonl.gz", "wt", compresslevel=1) as stream:
         before = scrape(http, ports, stream, "before", peaks)
-        for worker in cache_workers.values():
+        for worker in cache_ports:
             if CACHE_GAUGES[0] not in peaks[worker]:
                 raise ValueError(f"{worker} did not expose its native L1 memory gauge")
         with ThreadPoolExecutor(max_workers=len(conversations)) as executor:
@@ -199,15 +217,15 @@ def run(args):
                 stop.set()
                 start.abort()
                 raise
-        # Allow asynchronous publications after the last response, then drain cache transfers.
+        # Allow asynchronous publications after the last response, then drain any cache transfers.
         time.sleep(2)
         after = scrape(http, ports, stream, "after", peaks)
         deadline = time.monotonic() + 15
-        drained = all(cache_drained(after[worker]) for worker in cache_workers.values())
+        drained = all(cache_drained(after[worker]) for worker in cache_ports)
         while not drained and time.monotonic() < deadline:
             time.sleep(1)
             after = scrape(http, ports, stream, "after", peaks)
-            drained = all(cache_drained(after[worker]) for worker in cache_workers.values())
+            drained = all(cache_drained(after[worker]) for worker in cache_ports)
 
     verified = [future.result() for future in futures]
     turns_verified = sum(len(row["turns"]) for row in verified)
@@ -232,19 +250,20 @@ def run(args):
             raise ValueError(f"Decoder completion deltas {decoder_completed} do not account for "
                              f"all {turns_verified} verified turns across the three decoders")
     caches = {}
-    for role, worker in cache_workers.items():
+    cache_counters = P2P_CACHE_COUNTERS if args.deployment == "p2p" else CACHE_COUNTERS
+    for worker in cache_ports:
         if not any(sample.name == CACHE_GAUGES[0]
                    for family in text_string_to_metric_families(after[worker])
                    for sample in family.samples):
             raise ValueError(f"{worker} L1 memory gauge disappeared from the final scrape")
-        cache = counter_deltas(before[worker], after[worker], CACHE_COUNTERS, lazy=True)
-        caches[role] = {metric: int(value) for metric, value in cache.items()}
+        cache = counter_deltas(before[worker], after[worker], cache_counters, lazy=True)
+        caches[worker] = {metric: int(value) for metric, value in cache.items()}
     engines = {
         role: counter_deltas(before[role], after[role], ENGINE_COUNTERS)
         for role in engine_ports
     }
     report = {
-        "deployment": "p2p",
+        "deployment": args.deployment,
         "num_prefillers": 1,
         "num_decoders": num_decoders,
         "routing_policy": "round-robin",
@@ -253,9 +272,6 @@ def run(args):
         "model_revision": MODEL_REVISION,
         "max_model_len": args.max_context,
         "gpu_memory_utilization": args.gpu_memory_utilization,
-        "lmcache_cpu_capacity_gib": 8,
-        "lmcache_cpu_capacity_gib_per_cache": 8 // len(cache_ports),
-        "lmcache_chunk_tokens": 256,
         "cohort_sha256": cohort_digest,
         "concurrent_conversations": args.conversations,
         "conversations_verified": len(verified),
@@ -263,12 +279,21 @@ def run(args):
         "metrics_scrape_interval_seconds": SCRAPE_INTERVAL_SECONDS,
         "peak_native_gauges": peaks,
         "engine_metrics_delta": engines,
-        "p2p_lmcache_delta": caches,
-        "lmcache_transfers_drained": drained,
         "decoder_nixl_delta": decoder_nixl,
         "run_nixl_delta": nixl,
         "conversations": verified,
     }
+    if caches:
+        report.update({
+            "lmcache_cpu_capacity_gib": 8,
+            "lmcache_cpu_capacity_gib_per_cache": 8 // len(caches),
+            "lmcache_chunk_tokens": 256,
+            "lmcache_transfers_drained": drained,
+        })
+    if args.deployment == "p2p":
+        report["p2p_lmcache_delta"] = {role: caches[f"lmcache_{role}"] for role in engine_ports}
+    elif args.deployment == "mp":
+        report["shared_lmcache_delta"] = caches["lmcache"]
     if decoder_completed:
         report["decoder_completed_requests"] = decoder_completed
     write_report(results / "summary.json", report)
@@ -277,10 +302,13 @@ def run(args):
         print(f"{role} peak sampled waiting requests: {peak if peak is not None else 'unavailable'}")
     for role, count in decoder_completed.items():
         print(f"{role} completed {count} requests with {decoder_nixl[role]['transfers']} NIXL transfers")
-    for role, cache in caches.items():
-        print(f"{role} LMCache: {cache['lookup_hit_tokens']:,} local CPU lookup-hit tokens, "
+    for worker, cache in caches.items():
+        label = "Shared" if worker == "lmcache" else worker.removeprefix("lmcache_")
+        peer = (f"{cache['chunks_loaded_from_peer']:,} chunks loaded from the peer, "
+                if "chunks_loaded_from_peer" in cache else "")
+        print(f"{label} LMCache: {cache['lookup_hit_tokens']:,} local CPU lookup-hit tokens, "
               f"{cache['chunks_written_to_cpu']:,} chunks written to CPU, "
-              f"{cache['chunks_loaded_from_peer']:,} chunks loaded from the peer, "
+              f"{peer}"
               f"{cache['chunks_loaded_to_gpu']:,} chunks restored to GPU")
 
 
@@ -290,9 +318,11 @@ def main():
     parser.add_argument("results", type=Path)
     parser.add_argument("proxy_port", type=int)
     parser.add_argument("decode_port", type=int, nargs="+")
+    parser.add_argument("--deployment", choices=("p2p", "mp", "nixl"), default="p2p")
     parser.add_argument("--prefill-port", type=int, required=True)
-    parser.add_argument("--prefill-cache-port", type=int, required=True)
-    parser.add_argument("--decode-cache-port", type=int, nargs="+", required=True)
+    parser.add_argument("--prefill-cache-port", type=int)
+    parser.add_argument("--decode-cache-port", type=int, nargs="+")
+    parser.add_argument("--shared-cache-port", type=int)
     parser.add_argument("--cohort", type=Path, required=True)
     parser.add_argument("--conversations", type=int, choices=(1, 5, 10, 20), required=True)
     parser.add_argument("--max-context", type=int, required=True)

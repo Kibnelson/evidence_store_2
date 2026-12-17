@@ -45,12 +45,13 @@ if (( ${#gpus[@]} != worker_count )) ||
   exit 1
 fi
 launcher_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-mode="$(cat "$launcher_dir/deployment")"
-case "$mode" in mp|p2p) ;; *) exit 2 ;; esac
-if [[ "$mode" != p2p && ( "$conversations" != 1 || "$num_decoders" != 1 ) ]]; then
-  printf 'Multiple decoders and concurrent replay are available for the P2P deployment.\n' >&2
-  exit 2
-fi
+launcher_mode="$(cat "$launcher_dir/deployment")"
+mode="${ES2_PD_DEPLOYMENT:-$launcher_mode}"
+case "$mode" in
+  mp|p2p) ;;
+  nixl) phases=(pd) ;;
+  *) printf 'ES2_PD_DEPLOYMENT must be nixl, mp, or p2p\n' >&2; exit 2 ;;
+esac
 manifest="$(realpath "$1")"
 manifest_sha=7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f
 printf '%s  %s\n' "$manifest_sha" "$manifest" | sha256sum -c -
@@ -71,7 +72,8 @@ venv="$root/venv"
 python="$venv/bin/python"
 if [[ ! -r "$root/runtime-ready" || "$(<"$root/runtime-ready")" != "$project_commit" ||
       ! -s "$root/build-receipt.json" || ! -s "$root/build.log" || ! -s "$root/packages.txt" ||
-      ! -x "$python" || ! -x "$venv/bin/vllm" || ! -x "$venv/bin/lmcache" ]]; then
+      ! -x "$python" || ! -x "$venv/bin/vllm" ||
+      ( "$mode" != nixl && ! -x "$venv/bin/lmcache" ) ]]; then
   printf 'Build the runtime for source commit %s in %s before running the smoke test.\n' \
     "$project_commit" "$root" >&2
   exit 1
@@ -79,7 +81,7 @@ fi
 if [[ "$launcher_dir" != "$source_dir" ]]; then
   built_sources="$(git -C "$source_dir" rev-parse "$project_commit:third_party/checkouts")"
   launcher_sources="$(git -C "$launcher_dir" rev-parse "$launcher_commit:third_party/checkouts")"
-  if [[ "$built_sources" != "$launcher_sources" || "$mode" != "$(cat "$source_dir/deployment")" ]]; then
+  if [[ "$built_sources" != "$launcher_sources" || "$launcher_mode" != "$(cat "$source_dir/deployment")" ]]; then
     printf 'Use a launcher with the same deployment and upstream source trees as the built runtime.\n' >&2
     exit 1
   fi
@@ -108,6 +110,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 printf '%s\n' "$project_commit" > "$report/source-commit.txt"
 printf '%s\n' "$launcher_commit" > "$report/launcher-commit.txt"
+printf '%s\n' "$mode" > "$report/deployment.txt"
 cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$report/"
 cp -- "$source_dir/third_party/upstream/sources.tsv" "$report/upstream-pins.tsv"
 cp -- "$manifest" "$report/manifest.json"
@@ -126,15 +129,16 @@ CUDA_HOME="$("$python" -c 'import sysconfig; print(sysconfig.get_path("purelib")
 export CUDA_HOME CUDA_INC_PATH="$CUDA_HOME/include/cccl" PATH="$venv/bin:$CUDA_HOME/bin:$PATH"
 # FlashInfer searches lib64 by default, while the CUDA wheels install in lib.
 export FLASHINFER_EXTRA_LDFLAGS="${FLASHINFER_EXTRA_LDFLAGS:+$FLASHINFER_EXTRA_LDFLAGS }-L$CUDA_HOME/lib"
-"$python" - "$worker_count" "$root/build-receipt.json" <<'PY'
+"$python" - "$worker_count" "$root/build-receipt.json" "$mode" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 import torch
 
-import lmcache.cuda_ops
-from lmcache.integration.vllm.lmcache_mp_connector import LMCacheMPConnector
+if sys.argv[3] != "nixl":
+    import lmcache.cuda_ops
+    from lmcache.integration.vllm.lmcache_mp_connector import LMCacheMPConnector
 
 count = int(sys.argv[1])
 if torch.version.cuda != "13.2" or torch.cuda.device_count() != count:
@@ -206,8 +210,8 @@ wait_http() {
 }
 
 start_shared_mp() {
-  local port="${cache_ports[0]}"
-  cache_ports[1]="$port"
+  local port="${cache_ports[0]}" i
+  for i in "${!cache_ports[@]}"; do cache_ports[i]="$port"; done
   launch_process lmcache "$venv/bin/lmcache" server \
     --host 127.0.0.1 --transport grpc --port "$port" --http-host 127.0.0.1 \
     --http-port "$((port + 1))" --l1-size-gb 8 --chunk-size 256 --eviction-policy LRU
@@ -216,11 +220,15 @@ start_shared_mp() {
 
 launch_engine() {
   local actor="$1" gpu="$2" port="$3" cache_port="$4" role="$5" side_port="$6" internal_port="$7"
-  local cache_config connector
-  cache_config="{\"kv_connector\":\"LMCacheMPConnector\",\"kv_connector_module_path\":\"lmcache.integration.vllm.lmcache_mp_connector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.host\":\"grpc://127.0.0.1\",\"lmcache.mp.port\":$cache_port,\"lmcache.mp.use_vmm_api\":false,\"lmcache.mp.save_decode_cache\":false}}"
-  connector="$cache_config"
-  if [[ "$phase" == pd ]]; then
-    connector="{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\"},$cache_config]}}"
+  local cache_config connector nixl_config
+  nixl_config="{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\"}"
+  connector="$nixl_config"
+  if [[ "$mode" != nixl ]]; then
+    cache_config="{\"kv_connector\":\"LMCacheMPConnector\",\"kv_connector_module_path\":\"lmcache.integration.vllm.lmcache_mp_connector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.host\":\"grpc://127.0.0.1\",\"lmcache.mp.port\":$cache_port,\"lmcache.mp.use_vmm_api\":false,\"lmcache.mp.save_decode_cache\":false}}"
+    connector="$cache_config"
+    if [[ "$phase" == pd ]]; then
+      connector="{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\",\"kv_connector_extra_config\":{\"connectors\":[$nixl_config,$cache_config]}}"
+    fi
   fi
   launch_process "$actor" env CUDA_VISIBLE_DEVICES="$gpu" VLLM_PORT="$internal_port" \
     VLLM_NIXL_SIDE_CHANNEL_PORT="$side_port" \
@@ -244,7 +252,11 @@ for phase in "${phases[@]}"; do
     cache_ports[i]=$((api_ports[i] + 3))
     if (( i > 0 )); then decoder_hosts+=(127.0.0.1); fi
   done
-  if [[ "$mode" == p2p ]]; then start_p2p; else start_shared_mp; fi
+  case "$mode" in
+    p2p) start_p2p ;;
+    mp) start_shared_mp ;;
+    nixl) for i in "${!cache_ports[@]}"; do cache_ports[i]=-; done ;;
+  esac
   proxy_port=$base
   engine_pids=() cache_metrics_ports=()
   printf 'worker\tgpu\tapi_port\tlmcache_port\tlmcache_http_port\n' > "$results/topology.tsv"
@@ -255,16 +267,26 @@ for phase in "${phases[@]}"; do
     launch_engine "$actor" "${gpus[i]}" "${api_ports[i]}" "${cache_ports[i]}" \
       "$kv_role" "$((api_ports[i] + 1))" "$((api_ports[i] + 2))"
     engine_pids[i]=$last_pid
-    cache_metrics_ports[i]=$((cache_ports[i] + 1))
+    if [[ "$mode" == nixl ]]; then
+      cache_metrics_ports[i]=-
+    else
+      cache_metrics_ports[i]=$((cache_ports[i] + 1))
+    fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$actor" "${gpus[i]}" "${api_ports[i]}" \
       "${cache_ports[i]}" "${cache_metrics_ports[i]}" >> "$results/topology.tsv"
   done
   for i in "${!worker_roles[@]}"; do
     actor="${worker_roles[i]}"
     wait_http "${engine_pids[i]}" "${api_ports[i]}" health "$actor"
-    curl --noproxy '*' --max-time 10 -fs "http://127.0.0.1:${cache_metrics_ports[i]}/status" \
-      > "$results/cache-$actor-status.json"
+    if [[ "$mode" == p2p ]]; then
+      curl --noproxy '*' --max-time 10 -fs "http://127.0.0.1:${cache_metrics_ports[i]}/status" \
+        > "$results/cache-$actor-status.json"
+    fi
   done
+  if [[ "$mode" == mp ]]; then
+    curl --noproxy '*' --max-time 10 -fs "http://127.0.0.1:${cache_metrics_ports[0]}/status" \
+      > "$results/cache-lmcache-status.json"
+  fi
   if [[ "$phase" == cache-probe ]]; then
     "$python" -B "$launcher_dir/scripts/upstream_pd_replay.py" "$manifest" "$results" \
       "${api_ports[0]}" "${api_ports[1]}" "$model" "$revision" \
@@ -280,9 +302,15 @@ for phase in "${phases[@]}"; do
       "$python" -B "$launcher_dir/scripts/upstream_pd_replay.py" "$manifest" "$results" \
         "$proxy_port" "${api_ports[1]}" "$model" "$revision"
     else
+      deployment_args=(--deployment "$mode")
+      case "$mode" in
+        p2p) deployment_args+=(--prefill-cache-port "${cache_metrics_ports[0]}"
+          --decode-cache-port "${cache_metrics_ports[@]:1}") ;;
+        mp) deployment_args+=(--shared-cache-port "${cache_metrics_ports[0]}") ;;
+      esac
       "$python" -B "$launcher_dir/scripts/upstream_pd_p2p_load.py" "$report/manifest.json" "$results" \
         "$proxy_port" "${api_ports[@]:1}" --prefill-port "${api_ports[0]}" \
-        --prefill-cache-port "${cache_metrics_ports[0]}" --decode-cache-port "${cache_metrics_ports[@]:1}" \
+        "${deployment_args[@]}" \
         --cohort "$report/cohort.json.gz" --conversations "$conversations" --max-context "$max_context" \
         --gpu-memory-utilization "$gpu_memory"
     fi
@@ -291,7 +319,7 @@ for phase in "${phases[@]}"; do
   base=$((base + phase_ports))
 done
 if [[ "$conversations" == 1 ]]; then
-  printf 'Upstream %s cache and PD smoke passed. Results %s\n' "$mode" "$report"
+  printf 'Upstream %s PD smoke passed. Results %s\n' "$mode" "$report"
 else
-  printf 'Upstream P2P PD replay passed for %s concurrent conversations. Results %s\n' "$conversations" "$report"
+  printf 'Upstream %s PD replay passed for %s concurrent conversations. Results %s\n' "$mode" "$conversations" "$report"
 fi
