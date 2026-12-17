@@ -282,6 +282,8 @@ Inside the allocation, set `ES2_PD_DECODERS=3` and use the updated launcher. Set
 
 Four-worker startup uses `TOKENIZERS_PARALLELISM=false` and `RAYON_NUM_THREADS=1` by default. This keeps the tokenizer's startup work within the shared CPU allocation. Set both variables explicitly when retrying with an earlier launcher that failed to create its Rayon thread pool. Use the same settings for the four-GPU baselines.
 
+The four-GPU launcher configures the pinned upstream PD test proxy and connectors. The smoke checks, frozen prompt replay, and metric collection run in the EvidenceStore harness. Each attempt records the runtime source commit, launcher commit, and pinned upstream trees. [Upstream runtime and EvidenceStore configuration](../README.md#upstream-pd-runtime-and-evidencestore-configuration)
+
 Run the smoke and begin the sweep after it passes. The smoke reads the seed prompt from P's cache into a cold D0 GPU, then restarts the workers and verifies five PD turns across D0–D2. The concurrent sweeps keep the same frozen prompts and scheduler settings used in Step 6.
 
 ```bash

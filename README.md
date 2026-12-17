@@ -1,6 +1,6 @@
 # EvidenceStore 2 upstream PD with LMCache P2P
 
-Run one vLLM prefill worker and one decode worker on two GPUs. Each worker connects through `LMCacheMPConnector` to its own LMCache server. The two servers register with one coordinator and can read matching KV from each other's CPU cache. vLLM's `NixlConnector` handles the current request's direct prefill-to-decode handoff. [Upstream PD deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst) · [Upstream P2P setup](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/p2p.rst)
+Run one vLLM prefill worker with one or three decode workers. Each worker connects through `LMCacheMPConnector` to its own LMCache server. The servers register with one coordinator and can read matching KV from their peers' CPU caches. vLLM's `NixlConnector` handles the current request's direct prefill-to-decode handoff. [Upstream PD deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst) · [Upstream P2P setup](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/p2p.rst)
 
 | Component | Tracked source files | Upstream commit |
 | --- | --- | --- |
@@ -19,11 +19,16 @@ bash scripts/upstream_pd_sources.sh verify
 
 The build uses the tracked source directories inside one disposable EvidenceStore clone. The original upstream commits and tree IDs are recorded in the build receipt. Use a separate project branch for experimental source edits. [Source integrity rules](AGENTS.md)
 
-## Repository additions
+## Upstream PD runtime and EvidenceStore configuration
 
-- The build script compiles vLLM and LMCache from their tracked sources in a job-local Python 3.12 and CUDA 13.2 environment and runs `uv pip check`. The LMCache pin includes an official upstream change that lifts the OpenTelemetry version caps. [Build script](scripts/upstream_pd_build.sh) · [LMCache upstream dependency change](https://github.com/LMCache/LMCache/commit/bb3d7b6e935ae95811e72adf7741a97e816784b3)
-- The P2P helper starts one coordinator and two loopback LMCache servers with distinct gRPC and peer ports. Each server has a 4 GiB CPU cache and uses 256-token chunks. The launcher selects CUDA IPC for local GPU↔LMCache copies and disables generated-answer offload. [P2P helper](scripts/upstream_pd_p2p.sh)
-- The vLLM and LMCache source trees match the commits above byte-for-byte. The optional source audit checks their Git tree IDs and clean working files. [Source integrity rules](AGENTS.md)
+| Area | Upstream implementation | EvidenceStore configuration |
+| --- | --- | --- |
+| PD handoff and routing | vLLM's scheduler, `MultiConnector`, `NixlConnector`, and round-robin PD test proxy | Starts workers under Slurm and assigns GPUs and loopback ports. The concurrent replay uses a 4,096-token context, a 0.90 GPU memory setting, prefix caching, eager execution, and the default scheduler limits. [Pinned proxy](third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py) · [Launcher](scripts/upstream_pd_smoke.sh) |
+| Cache and peer reads | LMCache's `LMCacheMPConnector`, server, coordinator, and P2P read path | Starts one cache per worker and checks peer discovery. Sets an 8 GiB total budget, 256-token chunks, LRU, and CUDA IPC. Enables prompt KV caching and disables generated-answer offload. [Cache launcher](scripts/upstream_pd_p2p.sh) |
+| Build and startup | Pinned vLLM and LMCache source and installed CUDA and NIXL dependencies | Builds in a job-local Python environment and supplies CUDA library paths. Four-GPU startup uses `TOKENIZERS_PARALLELISM=false` and `RAYON_NUM_THREADS=1` to limit CPU thread creation. [Build script](scripts/upstream_pd_build.sh) · [Launcher](scripts/upstream_pd_smoke.sh) |
+| Replay and evidence | vLLM completion API and native vLLM, NIXL, and LMCache counters | Replays frozen MT-RAG prompts, checks returned token IDs, samples the native Prometheus endpoints, and generates the comparison report. [Replay client](scripts/upstream_pd_p2p_load.py) · [Report generator](scripts/upstream_pd_p2p_report.py) |
+
+The pinned vLLM and LMCache source trees match upstream byte for byte in the job `31960` runtime source commit, the four-GPU launcher commit `aa0a288`, and the current branch. Attempts save the upstream tree IDs, runtime source commit, and launcher commit in `upstream-pins.tsv`, `source-commit.txt`, and `launcher-commit.txt`. [Source integrity rules](AGENTS.md)
 
 ## Slurm smoke test
 
