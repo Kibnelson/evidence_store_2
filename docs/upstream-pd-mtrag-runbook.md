@@ -6,7 +6,7 @@ The smoke test replays five frozen Chat turns from MT-RAG CLAPNQ conversation `1
 
 ## Workspace layout
 
-The checkout, build files, and Python environment live on the GPU node for this Slurm allocation.
+The checkout, installed runtime, and build log live on the GPU node for this Slurm allocation.
 
 ```text
 /tmp/<user>/es2-upstream-pd/<job>/<deployment>/
@@ -21,6 +21,7 @@ The shared filesystem keeps the inputs and results across allocations.
 ```text
 /home/slurm/llminference/<user>/es2-upstream-pd/
   common/              frozen manifest, model and package downloads
+  nixl/build-tmp/<job>/ NIXL compilation and editable-wheel staging
   nixl/results/<job>/  NIXL-only results
   mp/results/<job>/    shared LMCache MP results
   p2p/results/<job>/   LMCache peer-to-peer results
@@ -146,7 +147,7 @@ Continue after `common/manifest.json: OK`. For an optional source audit before t
 
 ## 4. Build the runtime from source
 
-The build compiles vLLM from the tracked source in the job checkout. It needs `uv`, GCC and G++ 13 or newer, network access for packages and pinned native build dependencies, and enough space in node-local `/tmp`. The build installs the CUDA 13.2 toolkit into the job environment and supplies the linker names for the CUDA runtime and NVRTC libraries. Both primary source trees come with the EvidenceStore clone. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
+The build compiles vLLM from the job checkout. Compilation intermediates and editable-wheel staging use a job-specific directory on `/home/slurm/llminference`. The checkout, virtual environment, and installed native extensions still require space in node-local `/tmp`. The build needs `uv`, GCC and G++ 13 or newer, and network access for packages and pinned native dependencies. It installs CUDA 13.2 into the job environment and supplies the linker names for the CUDA runtime and NVRTC libraries. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
 
 ```bash
 (
@@ -154,8 +155,21 @@ The build compiles vLLM from the tracked source in the job checkout. It needs `u
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/nixl"
+  if ! mountpoint -q /home/slurm/llminference; then
+    printf 'Shared build storage at /home/slurm/llminference is unavailable.\n' >&2
+    exit 1
+  fi
   cd "$root/source"
-  ES2_PD_DECODERS="${ES2_PD_DECODERS:-3}" bash scripts/upstream_pd_build.sh "$root" "$workspace/common"
+  if [[ -s "$root/build.log" && ! -s "$root/runtime-ready" ]]; then
+    results="$workspace/nixl/results/$SLURM_JOB_ID"
+    mkdir -p "$results"
+    failed_log="$(mktemp "$results/build-failed.XXXXXX")"
+    cp -- "$root/build.log" "$failed_log"
+    printf 'Saved previous build log at %s\n' "$failed_log"
+  fi
+  ES2_PD_DECODERS="${ES2_PD_DECODERS:-3}" \
+    ES2_PD_BUILD_TMPDIR="$workspace/nixl/build-tmp/$SLURM_JOB_ID" \
+    bash scripts/upstream_pd_build.sh "$root" "$workspace/common"
 )
 ```
 
@@ -171,27 +185,7 @@ df -i /tmp /home/slurm/llminference
 du -xhd2 "/tmp/$(id -un)/es2-upstream-pd" | sort -hr | head -20
 ```
 
-Set `ES2_PD_BUILD_TMPDIR` to move build intermediates and editable-wheel staging to a job-specific directory on the shared mount. The checkout, installed native extensions, and virtual environment still need space in node-local `/tmp`. The retry runs the source build again. Shared storage can take longer for compilation.
-
-```bash
-(
-  set -euo pipefail
-  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
-  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/nixl"
-  results="$workspace/nixl/results/$SLURM_JOB_ID"
-  mkdir -p "$results"
-  if [[ -s "$root/build.log" ]]; then
-    failed_log="$(mktemp "$results/build-failed.XXXXXX")"
-    cp -- "$root/build.log" "$failed_log"
-    printf 'Saved previous build log at %s\n' "$failed_log"
-  fi
-  cd "$root/source"
-  ES2_PD_DECODERS="${ES2_PD_DECODERS:-3}" \
-    ES2_PD_BUILD_TMPDIR="$workspace/nixl/build-tmp/$SLURM_JOB_ID" \
-    bash scripts/upstream_pd_build.sh "$root" "$workspace/common"
-)
-```
+If space is available on both filesystems, rerun the Step 4 block. It saves the failed build log to the shared results directory before starting the source build again.
 
 Wait for `Runtime ready at .../nixl`. Keep that allocation open and continue to Step 5.
 
