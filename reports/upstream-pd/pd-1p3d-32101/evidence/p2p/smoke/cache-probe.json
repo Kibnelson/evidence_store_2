@@ -1,0 +1,23 @@
+{
+  "conversation_id": "1534a095279f2cb888fb0bea17bd70da",
+  "layout": "chat",
+  "model": "Qwen/Qwen3-4B-Instruct-2507",
+  "model_revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+  "manifest_sha256": "7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f",
+  "prompt_tokens": 702,
+  "prompt_sha256": "949c7e62c753a4e1c381e4059d44adc04350ec8f848dd4aaf63e18215efe562c",
+  "seed_cached_token_stats": {
+    "num_vllm_cached_tokens": 0,
+    "num_lmcache_cached_tokens": 0,
+    "num_lmcache_extra_cached_tokens": 0
+  },
+  "reuse_cached_token_stats": {
+    "num_vllm_cached_tokens": 0,
+    "num_lmcache_cached_tokens": 512,
+    "num_lmcache_extra_cached_tokens": 512
+  },
+  "completed_seed_stores": 1,
+  "chunks_restored_to_reuse_gpu": 2,
+  "output_token_ids_match": true,
+  "chunks_loaded_from_peer": 2
+}

@@ -1,0 +1,237 @@
+{
+  "deployment": "p2p",
+  "num_prefillers": 1,
+  "num_decoders": 3,
+  "routing_policy": "round-robin",
+  "layout": "chat",
+  "model": "Qwen/Qwen3-4B-Instruct-2507",
+  "model_revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+  "max_model_len": 2048,
+  "gpu_memory_utilization": 0.9,
+  "lmcache_cpu_capacity_gib": 8,
+  "lmcache_cpu_capacity_gib_per_cache": 2,
+  "lmcache_chunk_tokens": 256,
+  "cohort_sha256": "1cbe81fecde17a2a9943f80915fa79ac367e946fb82c57c7bf2f0f8ed174513d",
+  "concurrent_conversations": 1,
+  "conversations_verified": 1,
+  "turns_verified": 5,
+  "metrics_scrape_interval_seconds": 0.25,
+  "peak_native_gauges": {
+    "prefill": {
+      "vllm:num_requests_running": 1.0,
+      "vllm:num_requests_waiting": 0.0,
+      "vllm:num_requests_waiting_by_reason{reason=\"capacity\"}": 0.0,
+      "vllm:num_requests_waiting_by_reason{reason=\"deferred\"}": 0.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"waiting_to_start\"}": 0.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"in_progress\"}": 0.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"completed_waiting\"}": 0.0,
+      "vllm:kv_cache_usage_perc": 0.007232084155161078
+    },
+    "decode0": {
+      "vllm:num_requests_running": 1.0,
+      "vllm:num_requests_waiting": 1.0,
+      "vllm:num_requests_waiting_by_reason{reason=\"capacity\"}": 0.0,
+      "vllm:num_requests_waiting_by_reason{reason=\"deferred\"}": 1.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"waiting_to_start\"}": 0.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"in_progress\"}": 1.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"completed_waiting\"}": 0.0,
+      "vllm:kv_cache_usage_perc": 0.007889546351084853
+    },
+    "decode1": {
+      "vllm:num_requests_running": 1.0,
+      "vllm:num_requests_waiting": 0.0,
+      "vllm:num_requests_waiting_by_reason{reason=\"capacity\"}": 0.0,
+      "vllm:num_requests_waiting_by_reason{reason=\"deferred\"}": 0.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"waiting_to_start\"}": 0.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"in_progress\"}": 0.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"completed_waiting\"}": 0.0,
+      "vllm:kv_cache_usage_perc": 0.009204470742932291
+    },
+    "decode2": {
+      "vllm:num_requests_running": 1.0,
+      "vllm:num_requests_waiting": 0.0,
+      "vllm:num_requests_waiting_by_reason{reason=\"capacity\"}": 0.0,
+      "vllm:num_requests_waiting_by_reason{reason=\"deferred\"}": 0.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"waiting_to_start\"}": 0.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"in_progress\"}": 0.0,
+      "vllm:num_requests_kv_fetch_by_stage{stage=\"completed_waiting\"}": 0.0,
+      "vllm:kv_cache_usage_perc": 0.007889546351084853
+    },
+    "lmcache_prefill": {
+      "lmcache_mp_l1_memory_usage_bytes": 415236096.0,
+      "lmcache_mp_l1_usage_ratio": 0.193359375,
+      "lmcache_mp_active_prefetch_jobs": 0.0,
+      "lmcache_mp_active_p2p_lookup_jobs": 0.0
+    },
+    "lmcache_decode0": {
+      "lmcache_mp_l1_memory_usage_bytes": 150994944.0,
+      "lmcache_mp_l1_usage_ratio": 0.0703125,
+      "lmcache_mp_active_prefetch_jobs": 0.0,
+      "lmcache_mp_active_p2p_lookup_jobs": 0.0
+    },
+    "lmcache_decode1": {
+      "lmcache_mp_l1_memory_usage_bytes": 188743680.0,
+      "lmcache_mp_l1_usage_ratio": 0.087890625,
+      "lmcache_mp_active_prefetch_jobs": 0.0,
+      "lmcache_mp_active_p2p_lookup_jobs": 1.0
+    },
+    "lmcache_decode2": {
+      "lmcache_mp_l1_memory_usage_bytes": 75497472.0,
+      "lmcache_mp_l1_usage_ratio": 0.03515625,
+      "lmcache_mp_active_prefetch_jobs": 0.0,
+      "lmcache_mp_active_p2p_lookup_jobs": 0.0
+    }
+  },
+  "engine_metrics_delta": {
+    "prefill": {
+      "local_prefix_tokens": 192.0,
+      "external_prefix_tokens": 0.0,
+      "queue_seconds_sum": 0.07546502538025379,
+      "queue_samples": 5.0,
+      "ttft_seconds_sum": 0.6374082565307617,
+      "ttft_samples": 5.0
+    },
+    "decode0": {
+      "local_prefix_tokens": 0.0,
+      "external_prefix_tokens": 1467.0,
+      "queue_seconds_sum": 0.5815358180552721,
+      "queue_samples": 2.0,
+      "ttft_seconds_sum": 0.7133560180664062,
+      "ttft_samples": 2.0
+    },
+    "decode1": {
+      "local_prefix_tokens": 0.0,
+      "external_prefix_tokens": 1520.0,
+      "queue_seconds_sum": 0.6371014323085546,
+      "queue_samples": 2.0,
+      "ttft_seconds_sum": 0.7629292011260986,
+      "ttft_samples": 2.0
+    },
+    "decode2": {
+      "local_prefix_tokens": 0.0,
+      "external_prefix_tokens": 723.0,
+      "queue_seconds_sum": 0.37400892190635204,
+      "queue_samples": 1.0,
+      "ttft_seconds_sum": 0.45635437965393066,
+      "ttft_samples": 1.0
+    }
+  },
+  "p2p_lmcache_delta": {
+    "prefill": {
+      "store_requests_completed": 5,
+      "chunks_loaded_to_gpu": 0,
+      "lookup_requests": 5,
+      "lookup_requested_tokens": 2816,
+      "lookup_hit_tokens": 0,
+      "chunks_written_to_cpu": 11,
+      "chunks_evicted_from_cpu": 0,
+      "store_requests_submitted": 5,
+      "store_requests_finished": 5,
+      "retrieve_requests_submitted": 0,
+      "retrieve_requests_finished": 0,
+      "chunks_loaded_from_peer": 0
+    },
+    "decode0": {
+      "store_requests_completed": 0,
+      "chunks_loaded_to_gpu": 0,
+      "lookup_requests": 2,
+      "lookup_requested_tokens": 1024,
+      "lookup_hit_tokens": 0,
+      "chunks_written_to_cpu": 4,
+      "chunks_evicted_from_cpu": 0,
+      "store_requests_submitted": 0,
+      "store_requests_finished": 0,
+      "retrieve_requests_submitted": 0,
+      "retrieve_requests_finished": 0,
+      "chunks_loaded_from_peer": 4
+    },
+    "decode1": {
+      "store_requests_completed": 0,
+      "chunks_loaded_to_gpu": 0,
+      "lookup_requests": 2,
+      "lookup_requested_tokens": 1280,
+      "lookup_hit_tokens": 0,
+      "chunks_written_to_cpu": 5,
+      "chunks_evicted_from_cpu": 0,
+      "store_requests_submitted": 0,
+      "store_requests_finished": 0,
+      "retrieve_requests_submitted": 0,
+      "retrieve_requests_finished": 0,
+      "chunks_loaded_from_peer": 5
+    },
+    "decode2": {
+      "store_requests_completed": 0,
+      "chunks_loaded_to_gpu": 0,
+      "lookup_requests": 1,
+      "lookup_requested_tokens": 512,
+      "lookup_hit_tokens": 0,
+      "chunks_written_to_cpu": 2,
+      "chunks_evicted_from_cpu": 0,
+      "store_requests_submitted": 0,
+      "store_requests_finished": 0,
+      "retrieve_requests_submitted": 0,
+      "retrieve_requests_finished": 0,
+      "chunks_loaded_from_peer": 2
+    }
+  },
+  "lmcache_transfers_drained": true,
+  "decoder_nixl_delta": {
+    "decode0": {
+      "transfers": 2,
+      "bytes": 217055232,
+      "failures": 0
+    },
+    "decode1": {
+      "transfers": 2,
+      "bytes": 235929600,
+      "failures": 0
+    },
+    "decode2": {
+      "transfers": 1,
+      "bytes": 113246208,
+      "failures": 0
+    }
+  },
+  "run_nixl_delta": {
+    "bytes": 566231040,
+    "transfers": 5,
+    "failures": 0
+  },
+  "conversations": [
+    {
+      "conversation_id": "1534a095279f2cb888fb0bea17bd70da",
+      "turns": [
+        {
+          "turn": 1,
+          "prompt_tokens": 702,
+          "prompt_sha256": "949c7e62c753a4e1c381e4059d44adc04350ec8f848dd4aaf63e18215efe562c"
+        },
+        {
+          "turn": 2,
+          "prompt_tokens": 669,
+          "prompt_sha256": "fed0e0183b14d6e3a822b3e1bfea7893e5d3478442dd82b76422ec3625640a3c"
+        },
+        {
+          "turn": 3,
+          "prompt_tokens": 723,
+          "prompt_sha256": "802d6f3be97f0d311f42558be0a2d97bb3a70296eac2de8e535e8fc3d495fbc4"
+        },
+        {
+          "turn": 4,
+          "prompt_tokens": 765,
+          "prompt_sha256": "5539c3bce6df503902c72ef6d7c37b00e127afce99dc2d237fcd9be09e706a84"
+        },
+        {
+          "turn": 5,
+          "prompt_tokens": 851,
+          "prompt_sha256": "bd686cdc3021ad7f8128f08dea1ebb4ac29b460c35154adeeb8ee50fce81a3a4"
+        }
+      ]
+    }
+  ],
+  "decoder_completed_requests": {
+    "decode0": 2,
+    "decode1": 2,
+    "decode2": 1
+  }
+}
