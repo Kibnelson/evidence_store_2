@@ -1,0 +1,40 @@
+{
+  "instances": [
+    {
+      "instance_id": "prefill",
+      "ip": "127.0.0.1",
+      "http_port": 18816,
+      "registration_time": 1797569586.5953119,
+      "metadata": {},
+      "p2p_advertised_url": "127.0.0.1:18817",
+      "mq_port": 18818
+    },
+    {
+      "instance_id": "decode1",
+      "ip": "127.0.0.1",
+      "http_port": 18830,
+      "registration_time": 1797569586.8525999,
+      "metadata": {},
+      "p2p_advertised_url": "127.0.0.1:18831",
+      "mq_port": 18832
+    },
+    {
+      "instance_id": "decode2",
+      "ip": "127.0.0.1",
+      "http_port": 18837,
+      "registration_time": 1797569586.8792844,
+      "metadata": {},
+      "p2p_advertised_url": "127.0.0.1:18838",
+      "mq_port": 18839
+    },
+    {
+      "instance_id": "decode0",
+      "ip": "127.0.0.1",
+      "http_port": 18823,
+      "registration_time": 1797569586.883886,
+      "metadata": {},
+      "p2p_advertised_url": "127.0.0.1:18824",
+      "mq_port": 18825
+    }
+  ]
+}

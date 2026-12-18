@@ -1,0 +1,5 @@
+worker	gpu	api_port	lmcache_port	lmcache_http_port
+prefill	0	18812	18815	18816
+decode0	1	18819	18822	18823
+decode1	2	18826	18829	18830
+decode2	3	18833	18836	18837
