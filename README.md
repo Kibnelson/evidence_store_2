@@ -23,8 +23,8 @@ The build uses the tracked source directories inside one disposable EvidenceStor
 
 ## Repository additions
 
-- The build script compiles vLLM and LMCache from their tracked sources in a job-local Python 3.12 and CUDA 13.2 environment and runs `uv pip check`. The LMCache pin includes an official upstream change that lifts the OpenTelemetry version caps. [Build script](scripts/upstream_pd_build.sh) · [LMCache upstream dependency change](https://github.com/LMCache/LMCache/commit/bb3d7b6e935ae95811e72adf7741a97e816784b3)
-- The launcher sets one loopback gRPC endpoint for all workers, an 8 GiB CPU cache, and 256-token LMCache chunks. It selects CUDA IPC for GPU↔LMCache copies and disables generated-answer offload for the smoke test. NIXL handles the PD handoff.
+- The build script compiles vLLM and LMCache from their tracked sources in a job-local Python 3.12 and CUDA 13.2 environment, installs the `vllm-router==0.1.17` wheel, and runs `uv pip check`. The LMCache pin includes an official upstream change that lifts the OpenTelemetry version caps. [Build script](scripts/upstream_pd_build.sh) · [vLLM Router release](https://github.com/vllm-project/router/releases/tag/v0.1.17)
+- The launcher sets one loopback gRPC endpoint for all workers, an 8 GiB CPU cache, and 256-token LMCache chunks. It selects CUDA IPC for GPU↔LMCache copies and disables generated-answer offload for the smoke test. Standalone vLLM Router dispatches requests in PD mode with explicit `--policy round_robin`. NIXL handles the PD handoff.
 - The vLLM and LMCache source trees match the commits above byte-for-byte. The optional source audit checks their Git tree IDs and clean working files. [Source integrity rules](AGENTS.md)
 
 ## Slurm smoke test
@@ -35,9 +35,9 @@ The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first
 
 - `cache-probe/summary.json` verifies a store from engine A and a load from the shared server into engine B’s cold GPU. B must report at least 512 LMCache hit tokens, zero GPU prefix hits, and the same generated token IDs as A.
 - `pd/summary.json` verifies all five frozen MT-RAG prompts and positive NIXL transfers with zero failures. For 1P+3D, it records completed requests and NIXL traffic for D0, D1, and D2.
-- `build-receipt.json`, `source-commit.txt`, and `upstream-pins.tsv` record the runtime and the source revisions. [Replay and pass checks](scripts/upstream_pd_replay.py)
+- `pd/router.json` records the router version, arguments, and worker readiness. `build-receipt.json`, `source-commit.txt`, and `upstream-pins.tsv` record the runtime and source revisions. [Replay and pass checks](scripts/upstream_pd_replay.py)
 
-The source build and both smoke checks passed on `gpu-grad-01` in job `31926`. The cache probe restored 512 tokens in two chunks into the cold decode GPU. The five-turn PD replay recorded five NIXL transfers with zero failures.
+The source build and both smoke checks passed on `gpu-grad-01` in job `31926`, which used vLLM's example proxy. The cache probe restored 512 tokens in two chunks into the cold decode GPU. The five-turn PD replay recorded five NIXL transfers with zero failures.
 
 Step 6 of the runbook replays 5, 10, and 20 concurrent conversations. The report combines native queue and GPU KV metrics with shared LMCache lookup, CPU store, and GPU restore evidence. It can also compare against the matching NIXL-only cohort. [Concurrent replay and reporting](docs/upstream-pd-mtrag-runbook.md#6-run-5-10-and-20-concurrent-conversations)
 

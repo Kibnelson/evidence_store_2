@@ -203,6 +203,10 @@ def main():
         "manifest_sha256": MANIFEST_SHA,
         **evidence,
     }
+    router_path = args.results / "router.json"
+    if args.seed_metrics_port is None and router_path.is_file():
+        router = json.loads(router_path.read_text())
+        report["router"] = {key: router[key] for key in ("implementation", "version")}
     output = json.dumps(report, indent=2) + "\n"
     (args.results / "summary.json").write_text(output, encoding="utf-8")
     print(output, end="")

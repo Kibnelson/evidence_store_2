@@ -70,7 +70,8 @@ venv="$root/venv"
 python="$venv/bin/python"
 if [[ ! -r "$root/runtime-ready" || "$(<"$root/runtime-ready")" != "$project_commit" ||
       ! -s "$root/build-receipt.json" || ! -s "$root/build.log" || ! -s "$root/packages.txt" ||
-      ! -x "$python" || ! -x "$venv/bin/vllm" || ! -x "$venv/bin/lmcache" ]]; then
+      ! -x "$python" || ! -x "$venv/bin/vllm" || ! -x "$venv/bin/lmcache" ||
+      ! -x "$venv/bin/vllm-router" ]]; then
   printf 'Build the runtime for source commit %s in %s before running the smoke test.\n' \
     "$project_commit" "$root" >&2
   exit 1
@@ -129,6 +130,7 @@ export FLASHINFER_EXTRA_LDFLAGS="${FLASHINFER_EXTRA_LDFLAGS:+$FLASHINFER_EXTRA_L
 "$python" - "$worker_count" "$root/build-receipt.json" <<'PY'
 import json
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import torch
@@ -140,6 +142,8 @@ count = int(sys.argv[1])
 if torch.version.cuda != "13.2" or torch.cuda.device_count() != count:
     raise SystemExit(f"Expected CUDA 13.2 and {count} visible GPUs")
 receipt = json.loads(Path(sys.argv[2]).read_text())
+if receipt["versions"].get("vllm-router") != version("vllm-router"):
+    raise SystemExit("Installed vllm-router differs from the build receipt")
 built = set(receipt["cuda_architectures"].split(";"))
 visible = {".".join(map(str, torch.cuda.get_device_capability(i))) for i in range(count)}
 if not visible <= built:
@@ -234,7 +238,7 @@ for phase in "${phases[@]}"; do
   cache_port=$((base + 5))
   cache_metrics_port=$((cache_port + 1))
   start_shared_mp
-  api_ports=() engine_pids=() decoder_hosts=()
+  api_ports=() engine_pids=()
   printf 'worker\tgpu\tapi_port\tlmcache_port\tlmcache_http_port\n' > "$results/topology.tsv"
   for i in "${!worker_roles[@]}"; do
     actor="${worker_roles[i]}"
@@ -243,7 +247,6 @@ for phase in "${phases[@]}"; do
     kv_role=kv_producer
     if (( i > 0 )); then
       kv_role=kv_consumer
-      decoder_hosts+=(127.0.0.1)
     fi
     launch_engine "$actor" "${gpus[i]}" "$port" "$cache_port" "$kv_role" "$((port + 1))" "$((port + 2))"
     engine_pids[i]=$last_pid
@@ -264,11 +267,52 @@ for phase in "${phases[@]}"; do
       "${api_ports[0]}" "${api_ports[1]}" "$model" "$revision" \
       --seed-metrics-port "$cache_metrics_port" --reuse-metrics-port "$cache_metrics_port"
   else
-    proxy="$source_dir/third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
-    launch_process proxy "$python" -B "$proxy" --host 127.0.0.1 --port "$proxy_port" \
-      --prefiller-hosts 127.0.0.1 --prefiller-ports "${api_ports[0]}" \
-      --decoder-hosts "${decoder_hosts[@]}" --decoder-ports "${api_ports[@]:1}"
-    wait_http "$last_pid" "$proxy_port" healthcheck proxy
+    router_args=(--host 127.0.0.1 --port "$proxy_port"
+      --prometheus-host 127.0.0.1 --prometheus-port "$((base + 1))"
+      --vllm-pd-disaggregation --kv-connector nixl --policy round_robin
+      --intra-node-data-parallel-size 1 --disable-retries
+      --prefill "http://127.0.0.1:${api_ports[0]}")
+    for port in "${api_ports[@]:1}"; do
+      router_args+=(--decode "http://127.0.0.1:$port")
+    done
+    launch_process router "$venv/bin/vllm-router" "${router_args[@]}"
+    "$python" -B - "$last_pid" "$proxy_port" "$results" "$num_decoders" "${router_args[@]}" <<'PY'
+import json
+import os
+import sys
+import time
+from importlib.metadata import version
+from pathlib import Path
+from urllib.request import ProxyHandler, build_opener
+
+pid, port, results, num_decoders, *args = sys.argv[1:]
+endpoint = f"http://127.0.0.1:{port}/readiness"
+expected = {
+    "prefill": {"healthy": 1, "total": 1},
+    "decode": {"healthy": int(num_decoders), "total": int(num_decoders)},
+}
+http = build_opener(ProxyHandler({}))
+deadline = time.monotonic() + 900
+# The router can report HTTP 200 before all decoders are available.
+while time.monotonic() < deadline:
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        raise SystemExit(f"vllm-router exited before all workers were ready. See {results}/router.log")
+    try:
+        with http.open(endpoint, timeout=2) as response:
+            readiness = json.load(response)
+        if all(readiness.get(role) == counts for role, counts in expected.items()):
+            receipt = {"implementation": "vllm-router", "version": version("vllm-router"),
+                       "args": args, "readiness": readiness}
+            (Path(results) / "router.json").write_text(json.dumps(receipt, indent=2) + "\n")
+            break
+    except (OSError, ValueError):
+        pass
+    time.sleep(2)
+else:
+    raise SystemExit(f"vllm-router timed out waiting for all workers. See {results}/router.log")
+PY
     if [[ "$conversations" == 1 && "$num_decoders" == 1 ]]; then
       "$python" -B "$launcher_dir/scripts/upstream_pd_replay.py" "$manifest" "$results" \
         "$proxy_port" "${api_ports[1]}" "$model" "$revision"

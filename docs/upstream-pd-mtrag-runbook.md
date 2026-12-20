@@ -1,17 +1,18 @@
 # Test upstream PD with shared LMCache MP on Slurm
 
-Run one prefill worker and one or three decode workers. Every worker uses `LMCacheMPConnector` with the same node-local 8 GiB LMCache server for CPU offload and prefix reuse. During PD, the pinned upstream proxy routes decode requests round-robin and `MultiConnector` uses NIXL for the current request’s handoff. [Pinned LMCache MP deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/deployment.rst#L121-L127)
+Run one prefill worker and one or three decode workers. Every worker uses `LMCacheMPConnector` with the same node-local 8 GiB LMCache server for CPU offload and prefix reuse. Standalone `vllm-router` runs in PD mode with explicit `--policy round_robin`, and `MultiConnector` uses NIXL for the current request’s handoff. [Pinned LMCache MP deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/deployment.rst#L121-L127) · [vLLM Router PD guide](https://github.com/vllm-project/router#prefill-decode-disaggregation)
 
 All three smoke tests replay the same five frozen Chat turns from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
 ## Published reports
 
-Open the report for a Slurm job to find its measurements, evidence links, and archive. The 1P+3D column lists the runs built and launched from each deployment's own branch.
+Open a Slurm job report to find its measurements, evidence links, and archive. Jobs 32114, 32128, 32143, 31883, 31926, and 32099 used vLLM's example proxy. Per-engine MP job 33018 validated standalone vLLM Router on 1P+3D.
 
 | Deployment | 1P+3D | 1P+1D |
 | --- | --- | --- |
 | NIXL-only | [Job 32114](https://github.com/Kibnelson/evidence_store_2/blob/75c8a95345d659f7fee75048e6d2b56349363373/reports/upstream-pd/nixl-1p3d-32114/README.md) | [Job 31883](https://github.com/Kibnelson/evidence_store_2/blob/0355f354d062f702b2718f9fcb36f7079f77966d/reports/upstream-pd/nixl-concurrent-31883/README.md) |
 | Shared LMCache MP | [Job 32128](https://github.com/Kibnelson/evidence_store_2/blob/80c69542c18032375545e0466a02b1b15c38dd5f/reports/upstream-pd/mp-1p3d-32128/README.md) | [Job 31926](https://github.com/Kibnelson/evidence_store_2/blob/5836c73174870238dd57b2b0073d49b278862e9f/reports/upstream-pd/mp-concurrent-31926/README.md) |
+| Per-engine LMCache MP, standalone router | [Job 33018](https://github.com/Kibnelson/evidence_store_2/blob/b32517d5359882812960f8b5cdb89df920591eb4/reports/upstream-pd/mp-per-engine-1p3d-33018/README.md) | — |
 | LMCache P2P | [Job 32143](https://github.com/Kibnelson/evidence_store_2/blob/df60891fb4b90b76859f0560e2d37d8a31c16c3d/reports/upstream-pd/p2p-1p3d-32143/README.md) | [Job 32099](https://github.com/Kibnelson/evidence_store_2/blob/4d28a419b8223ca0f47c2fa7519b1a7ab65fc63c/reports/upstream-pd/p2p-concurrent-32099/README.md) |
 
 ### Comparisons
@@ -163,7 +164,7 @@ For an optional source audit before the build, run the verifier from the job che
 
 ## 4. Build the runtime from source
 
-The build compiles vLLM and LMCache from the tracked job checkout. It uses `uv`, GCC and G++ 13 or newer, CUDA 13.2 build dependencies, and network access for packages and pinned native dependencies. Step 4 puts temporary build intermediates and wheel staging under `/home/slurm/llminference`. The checkout, installed native extensions, and virtual environment still need node-local `/tmp` space. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
+The build compiles vLLM and LMCache from the tracked job checkout and installs `vllm-router==0.1.17` in the job virtual environment. It uses `uv`, GCC and G++ 13 or newer, CUDA 13.2 build dependencies, and network access for packages and pinned native dependencies. Step 4 puts temporary build intermediates and wheel staging under `/home/slurm/llminference`. The checkout, installed native extensions, and virtual environment still need node-local `/tmp` space. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
 
 ```bash
 (
@@ -187,7 +188,7 @@ Once the build succeeds, keep the allocation open for the smoke test. A subseque
 
 ## 5. Run the five-turn smoke test
 
-The smoke starts one 8 GiB LMCache server and the requested workers. It seeds the first prompt on P and verifies that a cold decode GPU restores the matching KV from shared CPU. With three decoders, this direct probe targets D0. Fresh workers and a fresh cache then replay all five frozen turns through the upstream proxy. The 1P+3D smoke checks native completions and NIXL transfer counters on D0, D1, and D2. The first start may download the pinned model to `common/`. The smoke defaults to 90% GPU memory utilization and one active sequence per worker. Set `ES2_PD_GPU_MEMORY_UTILIZATION` if the allocation needs a different GPU memory budget, or `ES2_PD_PORT_BASE` if the default loopback range is busy. A retry starts fresh serving processes in the same runtime. [Smoke launcher](../scripts/upstream_pd_smoke.sh)
+The smoke starts one 8 GiB LMCache server and the requested workers. It seeds the first prompt on P and verifies that a cold decode GPU restores the matching KV from shared CPU. With three decoders, this direct probe targets D0. Fresh workers and a fresh cache then replay all five frozen turns through `vllm-router`. The router waits for P and every decoder to be healthy. The 1P+3D smoke verifies a 2 / 2 / 1 completion split and NIXL transfers on D0, D1, and D2. The first start may download the pinned model to `common/`. The smoke defaults to 90% GPU memory utilization and one active sequence per worker. Set `ES2_PD_GPU_MEMORY_UTILIZATION` if the allocation needs a different GPU memory budget, or `ES2_PD_PORT_BASE` if the default loopback range is busy. [Smoke launcher](../scripts/upstream_pd_smoke.sh)
 
 ```bash
 (
@@ -204,7 +205,7 @@ The smoke starts one 8 GiB LMCache server and the requested workers. It seeds th
 
 ## 6. Run 5, 10, and 20 concurrent conversations
 
-Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers and one shared LMCache CPU server. The workers use a 4,096-token context and vLLM's default scheduler limits. The proxy routes decode requests round-robin. LMCache uses an 8 GiB total budget and 256-token chunks. In the four-GPU case, the launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [NIXL-only baseline](https://github.com/Kibnelson/evidence_store_2/blob/0355f354d062f702b2718f9fcb36f7079f77966d/reports/upstream-pd/nixl-concurrent-31883/README.md)
+Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers, one shared LMCache CPU server, and a new round-robin router. The workers use a 4,096-token context and vLLM's default scheduler limits. LMCache uses an 8 GiB total budget and 256-token chunks. In the four-GPU case, the launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [NIXL-only baseline](https://github.com/Kibnelson/evidence_store_2/blob/0355f354d062f702b2718f9fcb36f7079f77966d/reports/upstream-pd/nixl-concurrent-31883/README.md)
 
 Run in the same allocation after both smoke phases in Step 5 pass. Use the launcher and runtime from this branch checkout. Both commits are recorded in the results.
 
@@ -235,7 +236,7 @@ Run in the same allocation after both smoke phases in Step 5 pass. Use the launc
 - Each `results.*/pd` contains the native Prometheus scrapes from P, every decoder, and the one shared LMCache server. `native-metrics.jsonl.gz` stores the time series, and `*-before.prom` and `*-after.prom` retain the endpoint snapshots. Compare queue depth, queue time, and GPU KV usage by worker. `topology.tsv` records the GPU and shared cache endpoint for each worker. In 1P+3D, `summary.json` reports native completed requests and NIXL transfers, bytes, and failures per decoder.
 - Shared LMCache metrics show tokens requested and found, chunks committed to CPU, chunks restored to a GPU, and peak CPU cache occupancy. A token found during lookup can still be supplied by another connector. The loaded-chunk counter records actual restores. [Pinned LMCache metric definitions](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/observability/metrics.rst)
 - Both connectors can check a request. The first connector with a match supplies the external KV. NIXL is first on D, and LMCache can supply a match when NIXL offers no tokens. The cache-only probe in Step 5 independently verifies cross-engine reuse from shared CPU. [Pinned vLLM connector selection](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py#L492-L539)
-- To build a side-by-side report, add `--nixl` with the NIXL-only campaign directory. Use matching topology, routing, model, and prompt receipts across deployments. The archived NIXL run in this section used 1P+1D. Add `--cache-probe` with the path to Step 5's `cache-probe/summary.json` to include the direct cross-engine reuse measurement. The report script also runs on a workstation with Python 3.10 or newer. [Report script](../scripts/upstream_pd_mp_report.py)
+- To build a side-by-side report, add `--nixl` with the NIXL-only campaign directory. Match the topology, router version, routing policy, model, and prompt receipts to isolate cache differences. The archived NIXL run in this section used 1P+1D and vLLM's example proxy. The report identifies differences in router implementation or version. Add `--cache-probe` with the path to Step 5's `cache-probe/summary.json` to include the direct cross-engine reuse measurement. The report script also runs on a workstation with Python 3.10 or newer. [Report script](../scripts/upstream_pd_mp_report.py)
 
 ## 7. Review the results
 
@@ -246,17 +247,18 @@ read -r -p 'Results directory: ' results
 cat "$results/cache-probe/summary.json" "$results/pd/summary.json"
 cat "$results/source-commit.txt" "$results/launcher-commit.txt" "$results/upstream-pins.tsv" "$results/gpus.csv"
 cat "$results/build-receipt.json"
+cat "$results/pd/router.json"
 ```
 
 - The cache probe stores the first prompt through engine A. A cold engine B loads matching KV from the shared LMCache server into its GPU. B has zero GPU prefix hits, at least 512 LMCache hit tokens, and the same generated token IDs as A.
-- Fresh workers replay all five turns. The 1P+1D smoke verifies positive NIXL bytes and transfers with zero failures on the first turn. The 1P+3D smoke checks positive NIXL traffic on all decoders and checks that their native completion counts sum to five.
-- The build receipt and logs record the project commit, source pins, and runtime used for the test.
+- Fresh workers replay all five turns. The 1P+1D smoke verifies positive NIXL bytes and transfers with zero failures on the first turn. The 1P+3D smoke checks positive NIXL traffic on all decoders and a 2 / 2 / 1 completion split.
+- The build receipt records the project commit, source pins, and installed router version. `pd/router.json` records the round-robin command and readiness, and `pd/router.log` records startup and runtime messages.
 
 If a check fails, inspect the logs and metrics in this results directory. Rerun Step 5 after addressing a serving or replay issue.
 
 ## 8. Publish the report to GitHub and verify a fresh pull
 
-For 1P + 3D, run this block in the GPU shell after the sweep completes. It uses `$SLURM_JOB_ID` to find the completed smoke attempt and 5-, 10-, and 20-conversation campaign on `/home/slurm/llminference`. From a different shell with the shared mount, set `ES2_PD_RESULTS_JOB` to the completed job ID first. The packager checks the build and launcher receipts, prompt receipts, the direct shared-cache probe, shared LMCache metrics, and each decoder's NIXL counters. It produces a readable report, summary JSONs, and a checksummed archive of the raw evidence. The push uses your GitHub SSH credentials.
+For 1P + 3D, run this block in the GPU shell after the sweep completes. It uses `$SLURM_JOB_ID` to find the completed smoke attempt and 5-, 10-, and 20-conversation campaign on `/home/slurm/llminference`. From a different shell with the shared mount, set `ES2_PD_RESULTS_JOB` to the completed job ID first. The packager checks the build, router, launcher and prompt receipts, the direct shared-cache probe, shared LMCache metrics, and each decoder's NIXL counters. It produces a readable report, summary JSONs, and a checksummed archive of the raw evidence. The push uses your GitHub SSH credentials.
 
 ```bash
 (

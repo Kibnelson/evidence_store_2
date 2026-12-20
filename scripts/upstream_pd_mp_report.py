@@ -93,6 +93,11 @@ def validate_run(path, summary, cohort, *, shared_mp):
         deployment = "mp" if shared_mp else "nixl"
         if summary.get("deployment", deployment) != deployment:
             raise ValueError(f"expected a {deployment} deployment receipt")
+        if "router" in summary:
+            router = summary["router"]
+            if (router["implementation"] != "vllm-router"
+                    or not isinstance(router["version"], str) or not router["version"]):
+                raise ValueError("expected a versioned vLLM Router receipt")
         worker_roles = workers(summary)
         for field in CONTEXT[:3]:
             if not isinstance(summary[field], str) or not summary[field]:
@@ -301,12 +306,14 @@ def mean_ms(metrics, metric):
 def render(output, mp, nixl, probe):
     reference = next(iter(mp.values()))[1]
     _, decoders, routing = topology(reference)
+    router = reference.get("router")
+    router_label = f"`{router['implementation']}=={router['version']}`" if router else "vLLM's example proxy"
     lines = [
         "# Concurrent PD with shared LMCache MP",
         "",
         "The replay starts the selected conversations together and sends each conversation's turns in order.",
         f"One prefill worker and {decoders} decode {'worker' if decoders == 1 else 'workers'} use "
-        f"{routing} decode routing and share a single 8 GiB LMCache server.",
+        f"{routing} decode routing through {router_label} and share a single 8 GiB LMCache server.",
         f"Model `{reference['model']}` at revision `{reference['model_revision']}`. "
         f"Layout `{reference['layout']}` and context limit {reference['max_model_len']:,} tokens.",
         f"Frozen cohort SHA-256 `{reference['cohort_sha256']}`.",
@@ -314,6 +321,9 @@ def render(output, mp, nixl, probe):
         "## Concurrent PD",
         "",
     ]
+    if any(summary.get("router") != router for _, summary in nixl.values()):
+        lines.extend(["The NIXL-only comparison includes a change in router implementation or version "
+                      "alongside the cache changes.", ""])
     headers = ["Conversations", "Verified turns", "Prompt tokens", "NIXL transfers", "NIXL GiB",
                "NIXL failures"]
     rows = []
@@ -485,6 +495,8 @@ def main():
             path, summary = mp[cohort]
             receipts = validate_run(path, summary, cohort, shared_mp=True)
             validate_context(reference, summary, path)
+            if summary.get("router") != reference.get("router"):
+                raise ValueError(f"{path}: router differs from {reference_path}")
             if receipts != all_receipts[:cohort]:
                 raise ValueError(f"{path}: ordered prompt receipts are not a prefix of {reference_path}")
         nixl = collect_nixl(args.nixl, mp) if args.nixl else {}
