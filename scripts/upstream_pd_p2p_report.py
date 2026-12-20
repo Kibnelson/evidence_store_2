@@ -266,6 +266,11 @@ def cache_rows(runs):
                        {True: "Drained", False: pending, None: "Unavailable"}.get(drained, "Unavailable")]
 
 
+def router_label(summary):
+    router = summary.get("router")
+    return f"`{router['implementation']}=={router['version']}`" if router else "the upstream example proxy"
+
+
 def render(output, runs, probe):
     p2p = runs["P2P"]
     reference = next(iter(p2p.values()))[1]
@@ -276,7 +281,7 @@ def render(output, runs, probe):
         routing = f"One prefill GPU and {decoder_count} decode GPUs serve the cohort with {policy} decode routing."
     lines = [
         "# Concurrent PD with LMCache P2P", "",
-        f"{routing} Each conversation sends its turns in order.",
+        f"{routing} P2P requests use {router_label(reference)}. Each conversation sends its turns in order.",
         f"Model `{reference['model']}` at `{reference['model_revision']}`, {reference['layout']} layout, "
         f"{reference['max_model_len']:,}-token context. Frozen cohort SHA-256 `{reference['cohort_sha256']}`.",
         "", "## NIXL handoff", "",
@@ -288,6 +293,12 @@ def render(output, runs, probe):
             "Each baseline matches the cohort SHA-256, ordered conversation and prompt receipts, model, "
             "revision, layout, context limit, PD topology, and routing policy.", "",
         ])
+        for mode, campaign in runs.items():
+            if mode != "P2P":
+                baseline = next(iter(campaign.values()))[1]
+                if baseline.get("router") != reference.get("router"):
+                    lines.extend([f"The {mode} baseline uses {router_label(baseline)}. "
+                                  "This comparison includes router differences alongside cache differences.", ""])
     transport = []
     decoder_metrics = []
     worker_gauges = []
@@ -405,9 +416,12 @@ def main():
         path, reference = p2p[cohorts[-1]]
         receipts = validate_run(path, reference, cohorts[-1], "P2P")
         for mode, campaign in runs.items():
+            baseline_router = campaign[cohorts[-1]][1].get("router")
             for count, (path, summary) in campaign.items():
                 candidate = validate_run(path, summary, count, mode)
                 match_context(reference, summary, path)
+                if summary.get("router") != baseline_router:
+                    raise ValueError(f"{path}: router differs within the {mode} campaign")
                 if candidate != receipts[:count]:
                     raise ValueError(f"{path}: ordered conversation and prompt receipts differ from P2P")
         probe = None

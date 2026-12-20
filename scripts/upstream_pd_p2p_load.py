@@ -20,6 +20,7 @@ from upstream_pd_cohort import (
     metrics_delta,
     nixl_counters,
     replay_turn,
+    router_identity,
     write_report,
 )
 
@@ -246,9 +247,11 @@ def run(args):
     if num_decoders == 3:
         decoder_completed = {role: completed_requests(after[role], role) - completed_requests(before[role], role)
                              for role in decoder_roles}
-        if any(count <= 0 for count in decoder_completed.values()) or sum(decoder_completed.values()) != turns_verified:
+        completions = decoder_completed.values()
+        if (sum(completions) != turns_verified or min(completions) <= 0
+                or max(completions) - min(completions) > 1):
             raise ValueError(f"Decoder completion deltas {decoder_completed} do not account for "
-                             f"all {turns_verified} verified turns across the three decoders")
+                             f"an even round-robin split of {turns_verified} verified turns")
     caches = {}
     cache_counters = P2P_CACHE_COUNTERS if args.deployment == "p2p" else CACHE_COUNTERS
     for worker in cache_ports:
@@ -283,6 +286,9 @@ def run(args):
         "run_nixl_delta": nixl,
         "conversations": verified,
     }
+    router = router_identity(results)
+    if router:
+        report["router"] = router
     if caches:
         report.update({
             "lmcache_cpu_capacity_gib": 8,

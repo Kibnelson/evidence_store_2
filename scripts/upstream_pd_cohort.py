@@ -126,3 +126,11 @@ def write_report(path, report):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(report, indent=2) + "\n")
     temporary.replace(path)
+
+
+def router_identity(results):
+    path = results / "router.json"
+    if path.is_file():
+        router = json.loads(path.read_text())
+        return {key: router[key] for key in ("implementation", "version")}
+    return None

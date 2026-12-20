@@ -118,6 +118,34 @@ def verify_peer_topology(phase):
                 and {adapter["peer_transfer_channel_server_url"] for adapter in adapters}
                 == {instances[peer]["p2p_advertised_url"] for peer in peers},
                 f"Expected a healthy 2 GiB DRAM LMCache connected to all three peers in {phase}/{role}")
+    return [f"http://127.0.0.1:{row['api_port']}" for row in topology]
+
+
+def verify_router(attempt, summary, receipt, workers):
+    phase = attempt / "pd"
+    path = phase / "router.json"
+    version = receipt["versions"].get("vllm-router")
+    if version is None:
+        require("router" not in summary and not path.exists() and not (phase / "router.log").exists(),
+                f"Unexpected standalone router evidence for an example-proxy build in {attempt}")
+        return
+    router = read_json(path)
+    args = router["args"]
+    readiness = router["readiness"]
+    prefill, *decoders = workers
+    identity = {"implementation": "vllm-router", "version": version}
+    require(summary["router"] == identity
+            and all(router[key] == value for key, value in identity.items())
+            and f"vllm-router=={version}" in (attempt / "packages.txt").read_text().splitlines()
+            and readiness["prefill"] == {"healthy": 1, "total": 1}
+            and readiness["decode"] == {"healthy": len(decoders), "total": len(decoders)}
+            and "--vllm-pd-disaggregation" in args and "--disable-retries" in args
+            and [value for flag, value in zip(args, args[1:]) if flag == "--kv-connector"] == ["nixl"]
+            and [value for flag, value in zip(args, args[1:]) if flag == "--policy"] == ["round_robin"]
+            and [value for flag, value in zip(args, args[1:]) if flag == "--prefill"] == [prefill]
+            and [value for flag, value in zip(args, args[1:]) if flag == "--decode"] == decoders
+            and (phase / "router.log").stat().st_size > 0,
+            f"Expected a pinned round-robin vLLM Router for the worker endpoints in {attempt}")
 
 
 def verify_response(path, ids):
@@ -193,7 +221,8 @@ def verify_attempt(attempt, summary, count, job, cohort, expected_pins):
     }
     require(all(summary.get(key) == value for key, value in settings.items()), f"Replay settings differ in {attempt}")
     validate_run(pd / "summary.json", summary, count, "P2P")
-    verify_peer_topology(pd)
+    workers = verify_peer_topology(pd)
+    verify_router(attempt, summary, receipt, workers)
 
     expected = []
     for conversation in cohort["conversations"][:count]:
@@ -218,8 +247,9 @@ def verify_attempt(attempt, summary, count, job, cohort, expected_pins):
         require(delta == nixl[role] and delta["transfers"] > 0 and delta["bytes"] > 0 and delta["failures"] == 0
                 and replies == completed[role] > 0, f"Unverified NIXL or completed requests in {attempt}/{role}")
     summed = {key: sum(nixl[role][key] for role in DECODERS) for key in ("bytes", "transfers", "failures")}
-    require(summary["run_nixl_delta"] == summed and sum(completed.values()) == turns,
-            f"Decoder totals differ from verified turns or aggregate NIXL counters in {attempt}")
+    counts = completed.values()
+    require(summary["run_nixl_delta"] == summed and sum(counts) == turns and max(counts) - min(counts) <= 1,
+            f"Expected a round-robin split of verified turns and matching aggregate NIXL counters in {attempt}")
     metrics = CACHE_METRICS | {name: name for name in (CACHE_MEMORY, *CACHE_JOBS)}
     cache = summary["p2p_lmcache_delta"]
     require(cache.keys() == set(ENGINES), f"Missing per-worker LMCache receipts in {attempt}")
@@ -257,6 +287,8 @@ def write_readme(package, job, attempts, receipt, gpus, archive_name, probe):
                 for count, (_, path, summary) in attempts.items() if count in CAMPAIGN_COUNTS}
     readme = package / "README.md"
     body = render(readme, {"P2P": campaign}, (probe_path, probe)).partition("\n\n")[2]
+    router_link = (f" · [Router version and command](evidence/{smoke}/pd/router.json)"
+                   if "router" in smoke_summary else "")
     rows = [
         f"# Branch-native LMCache P2P 1P+3D on Slurm job {job}", "",
         f"The source build ran on `{receipt['host']}` with four {gpus[0]['name']} GPUs, "
@@ -274,7 +306,7 @@ def write_readme(package, job, attempts, receipt, gpus, archive_name, probe):
         f"{smoke_summary['run_nixl_delta']['failures']} failures. "
         f"[Smoke summary](evidence/{smoke}/pd/summary.json) · "
         f"[Peer registrations](evidence/{smoke}/pd/coordinator-instances.json) · "
-        f"[Worker topology](evidence/{smoke}/pd/topology.tsv)", "",
+        f"[Worker topology](evidence/{smoke}/pd/topology.tsv){router_link}", "",
         "## Concurrent campaign", "", body.rstrip(), "",
     ]
     with (attempts[1][0] / "build.log").open(encoding="utf-8", errors="replace") as stream:
@@ -388,6 +420,8 @@ def package_results(smoke, campaign, output, job):
                     (evidence / phase).mkdir()
                     for name in CACHE_EVIDENCE:
                         shutil.copyfile(attempt / phase / name, evidence / phase / name)
+                if "router" in attempts[count][2]:
+                    shutil.copyfile(attempt / "pd/router.json", evidence / "pd/router.json")
         with archive.open("rb") as stream:
             for index, part in enumerate(iter(lambda: stream.read(PART_BYTES), b"")):
                 (package / f"{archive_name}.part-{index:03d}").write_bytes(part)

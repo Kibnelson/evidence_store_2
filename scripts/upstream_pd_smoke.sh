@@ -72,7 +72,7 @@ venv="$root/venv"
 python="$venv/bin/python"
 if [[ ! -r "$root/runtime-ready" || "$(<"$root/runtime-ready")" != "$project_commit" ||
       ! -s "$root/build-receipt.json" || ! -s "$root/build.log" || ! -s "$root/packages.txt" ||
-      ! -x "$python" || ! -x "$venv/bin/vllm" ||
+      ! -x "$python" || ! -x "$venv/bin/vllm" || ! -x "$venv/bin/vllm-router" ||
       ( "$mode" != nixl && ! -x "$venv/bin/lmcache" ) ]]; then
   printf 'Build the runtime for source commit %s in %s before running the smoke test.\n' \
     "$project_commit" "$root" >&2
@@ -132,6 +132,7 @@ export FLASHINFER_EXTRA_LDFLAGS="${FLASHINFER_EXTRA_LDFLAGS:+$FLASHINFER_EXTRA_L
 "$python" - "$worker_count" "$root/build-receipt.json" "$mode" <<'PY'
 import json
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import torch
@@ -144,6 +145,8 @@ count = int(sys.argv[1])
 if torch.version.cuda != "13.2" or torch.cuda.device_count() != count:
     raise SystemExit(f"Expected CUDA 13.2 and {count} visible GPUs")
 receipt = json.loads(Path(sys.argv[2]).read_text())
+if receipt["versions"].get("vllm-router") != version("vllm-router"):
+    raise SystemExit("Installed vllm-router differs from the build receipt")
 built = set(receipt["cuda_architectures"].split(";"))
 visible = {".".join(map(str, torch.cuda.get_device_capability(i))) for i in range(count)}
 if not visible <= built:
@@ -151,7 +154,7 @@ if not visible <= built:
 PY
 
 base="${ES2_PD_PORT_BASE:-18780}"
-phase_ports=$((2 + 7 * worker_count))
+phase_ports=$((3 + 7 * worker_count))
 total_ports=$((phase_ports * ${#phases[@]}))
 if ! [[ "$base" =~ ^[1-9][0-9]{0,4}$ ]] || (( base < 1024 || base + total_ports > 65536 )); then
   printf 'ES2_PD_PORT_BASE must be an integer from 1024 through %s\n' "$((65536 - total_ports))" >&2
@@ -209,6 +212,53 @@ wait_http() {
   done
 }
 
+start_router() {
+  local port
+  local -a router_args=(--host 127.0.0.1 --port "$proxy_port"
+    --prometheus-host 127.0.0.1 --prometheus-port "$((base + phase_ports - 1))"
+    --vllm-pd-disaggregation --kv-connector nixl --policy round_robin
+    --intra-node-data-parallel-size 1 --disable-retries
+    --prefill "http://127.0.0.1:${api_ports[0]}")
+  for port in "${api_ports[@]:1}"; do
+    router_args+=(--decode "http://127.0.0.1:$port")
+  done
+  launch_process router "$venv/bin/vllm-router" "${router_args[@]}"
+  "$python" -B - "$last_pid" "$proxy_port" "$results" "$num_decoders" "${router_args[@]}" <<'PY'
+import json
+import os
+import sys
+import time
+from importlib.metadata import version
+from pathlib import Path
+from urllib.request import ProxyHandler, build_opener
+
+pid, port, results, decoders, *args = sys.argv[1:]
+endpoint = f"http://127.0.0.1:{port}/readiness"
+expected = {"prefill": {"healthy": 1, "total": 1}, "decode": {"healthy": int(decoders), "total": int(decoders)}}
+http = build_opener(ProxyHandler({}))
+deadline = time.monotonic() + 900
+# The router can report HTTP 200 before all configured decoders are available.
+while time.monotonic() < deadline:
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        raise SystemExit(f"vllm-router exited before all workers were ready. See {results}/router.log")
+    try:
+        with http.open(endpoint, timeout=2) as response:
+            readiness = json.load(response)
+        if all(readiness.get(role) == counts for role, counts in expected.items()):
+            receipt = {"implementation": "vllm-router", "version": version("vllm-router"),
+                       "args": args, "readiness": readiness}
+            (Path(results) / "router.json").write_text(json.dumps(receipt, indent=2) + "\n")
+            break
+    except (OSError, ValueError):
+        pass
+    time.sleep(2)
+else:
+    raise SystemExit(f"vllm-router timed out waiting for all workers. See {results}/router.log")
+PY
+}
+
 start_shared_mp() {
   local port="${cache_ports[0]}" i
   for i in "${!cache_ports[@]}"; do cache_ports[i]="$port"; done
@@ -246,11 +296,10 @@ if [[ "$mode" == p2p ]]; then peer_probe=(--require-p2p); fi
 for phase in "${phases[@]}"; do
   results="$report/$phase"
   mkdir "$results"
-  api_ports=() cache_ports=() decoder_hosts=()
+  api_ports=() cache_ports=()
   for i in "${!worker_roles[@]}"; do
     api_ports[i]=$((base + 2 + 7 * i))
     cache_ports[i]=$((api_ports[i] + 3))
-    if (( i > 0 )); then decoder_hosts+=(127.0.0.1); fi
   done
   case "$mode" in
     p2p) start_p2p ;;
@@ -293,11 +342,7 @@ for phase in "${phases[@]}"; do
       --seed-metrics-port "${cache_metrics_ports[0]}" --reuse-metrics-port "${cache_metrics_ports[1]}" \
       "${peer_probe[@]}"
   else
-    proxy="$source_dir/third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
-    launch_process proxy "$python" -B "$proxy" --host 127.0.0.1 --port "$proxy_port" \
-      --prefiller-hosts 127.0.0.1 --prefiller-ports "${api_ports[0]}" \
-      --decoder-hosts "${decoder_hosts[@]}" --decoder-ports "${api_ports[@]:1}"
-    wait_http "$last_pid" "$proxy_port" healthcheck proxy
+    start_router
     if [[ "$conversations" == 1 && "$num_decoders" == 1 ]]; then
       "$python" -B "$launcher_dir/scripts/upstream_pd_replay.py" "$manifest" "$results" \
         "$proxy_port" "${api_ports[1]}" "$model" "$revision"

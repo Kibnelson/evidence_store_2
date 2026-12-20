@@ -9,6 +9,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from prometheus_client.parser import text_string_to_metric_families
 
+from upstream_pd_cohort import router_identity
+
 
 MANIFEST_SHA = "7b1b9360bc5be717b50387e197c10db8d1255574aabea76380994dee7d24136f"
 CONVERSATION = "1534a095279f2cb888fb0bea17bd70da"
@@ -203,6 +205,10 @@ def main():
         "manifest_sha256": MANIFEST_SHA,
         **evidence,
     }
+    if args.seed_metrics_port is None:
+        router = router_identity(args.results)
+        if router:
+            report["router"] = router
     output = json.dumps(report, indent=2) + "\n"
     (args.results / "summary.json").write_text(output, encoding="utf-8")
     print(output, end="")
