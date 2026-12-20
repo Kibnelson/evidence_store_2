@@ -1,5 +1,9 @@
 # Test upstream PD with LMCache P2P on Slurm
 
+> **GPU validation pending for P2P.** The `vllm-router==0.1.17` round-robin launcher passed checks with mock workers. This branch still needs its first end-to-end GPU test with the standalone router. Run the [GPU smoke test in Step 5](#5-run-the-peer-probe-and-five-turn-smoke-test) after building the runtime.
+>
+> **Working reference.** Per-engine MP job 33018 passed the 1P+3D GPU smoke test and the 5-, 10-, and 20-conversation runs on `gpu-grad-01` with the same router version and policy. That validation covers Per-engine MP. [Job 33018 results and router receipt](https://github.com/Kibnelson/evidence_store_2/blob/b32517d5359882812960f8b5cdb89df920591eb4/reports/upstream-pd/mp-per-engine-1p3d-33018/README.md)
+
 Follow Steps 1–9 in order to run one prefill worker (P) and three decoders (D0–D2). Each worker has its own 2 GiB LMCache server, and the coordinator lets the four servers discover each other for peer KV reads. Standalone `vllm-router` pairs P with a decoder using `--vllm-pd-disaggregation` and explicit `--policy round_robin`. NIXL handles the current request’s PD handoff. [Pinned PD deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst) · [Pinned localhost P2P setup](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/p2p.rst#L216-L289) · [Pinned vLLM Router](https://github.com/vllm-project/router/tree/v0.1.17)
 
 The smoke test replays five frozen Chat turns from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
@@ -15,8 +19,6 @@ Open the report for a Slurm job to find its measurements, evidence links, and ar
 | NIXL-only | [Job 32114](https://github.com/Kibnelson/evidence_store_2/blob/75c8a95345d659f7fee75048e6d2b56349363373/reports/upstream-pd/nixl-1p3d-32114/README.md) | [Job 31883](https://github.com/Kibnelson/evidence_store_2/blob/0355f354d062f702b2718f9fcb36f7079f77966d/reports/upstream-pd/nixl-concurrent-31883/README.md) |
 | Shared LMCache MP | [Job 32128](https://github.com/Kibnelson/evidence_store_2/blob/80c69542c18032375545e0466a02b1b15c38dd5f/reports/upstream-pd/mp-1p3d-32128/README.md) | [Job 31926](https://github.com/Kibnelson/evidence_store_2/blob/5836c73174870238dd57b2b0073d49b278862e9f/reports/upstream-pd/mp-concurrent-31926/README.md) |
 | LMCache P2P | [Job 32143](https://github.com/Kibnelson/evidence_store_2/blob/df60891fb4b90b76859f0560e2d37d8a31c16c3d/reports/upstream-pd/p2p-1p3d-32143/README.md) | [Job 32099](https://github.com/Kibnelson/evidence_store_2/blob/4d28a419b8223ca0f47c2fa7519b1a7ab65fc63c/reports/upstream-pd/p2p-concurrent-32099/README.md) |
-
-Per-engine MP job `33018` validated the standalone router with 1P+3D and the same smoke and concurrent workloads. [Router validation report](https://github.com/Kibnelson/evidence_store_2/blob/b32517d5359882812960f8b5cdb89df920591eb4/reports/upstream-pd/mp-per-engine-1p3d-33018/README.md)
 
 ### Comparisons
 
