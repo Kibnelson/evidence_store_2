@@ -7,11 +7,11 @@ if [[ $# != 2 ]]; then
   exit 2
 fi
 : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
-num_decoders="${ES2_PD_DECODERS:-1}"
-case "$num_decoders" in
-  1|3) worker_count=$((1 + num_decoders)) ;;
-  *) printf 'ES2_PD_DECODERS must be 1 or 3\n' >&2; exit 2 ;;
-esac
+if [[ "${ES2_PD_DECODERS:-3}" != 3 ]]; then
+  printf 'Per-engine LMCache MP requires one prefill worker and three decode workers.\n' >&2
+  exit 2
+fi
+worker_count=4
 host="$(hostname -s)"
 case "$host" in
   gpu-grad-01|gpu-teach-01) ;;
@@ -31,13 +31,18 @@ if [[ "$source_dir" != "$root/source" ]]; then
   printf 'Run the build from the job checkout at %s/source.\n' "$root" >&2
   exit 1
 fi
+deployment="$(cat "$source_dir/deployment")"
+if [[ "$deployment" != mp_per_engine ]]; then
+  printf 'Build from the per-engine LMCache MP branch checkout.\n' >&2
+  exit 2
+fi
 exec 9>"$root/.smoke.lock"
 flock -n 9
 commit="$(git -C "$source_dir" rev-parse HEAD)"
 if [[ -f "$root/runtime-ready" ]]; then
   if [[ "$(cat "$root/runtime-ready")" == "$commit" && -x "$root/venv/bin/python" &&
         -s "$root/build-receipt.json" && -s "$root/build.log" && -s "$root/packages.txt" ]]; then
-    printf 'Runtime ready at %s\n' "$root"
+    printf 'Per-engine LMCache MP runtime ready at %s\n' "$root"
     exit 0
   fi
   printf 'Existing build receipt differs from this checkout. Use a fresh job directory.\n' >&2
@@ -47,12 +52,6 @@ if ! git -C "$source_dir" diff --quiet HEAD --; then
   printf 'The job checkout has tracked edits. Commit the intended source and stage a fresh clone.\n' >&2
   exit 1
 fi
-
-deployment=nixl
-if [[ -f "$source_dir/deployment" ]]; then
-  read -r deployment < "$source_dir/deployment"
-fi
-case "$deployment" in nixl|mp|p2p) ;; *) exit 2 ;; esac
 
 export PATH="$HOME/.local/bin:$PATH"
 unset PYTHONPATH PYTHONHOME SETUPTOOLS_SCM_PRETEND_VERSION VLLM_DOCKER_BUILD_CONTEXT \
@@ -134,13 +133,11 @@ PY
     uv --no-config --verbose pip install --python "$python" --torch-backend=cu132 \
     --no-build-isolation --editable "$vllm_source"
 
-  if [[ "$deployment" != nixl ]]; then
-    uv --no-config pip install --python "$python" -r "$lmcache_source/requirements/build.txt"
-    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_LMCACHE=0.1.dev1 \
-      BUILD_WITH_CUDA=1 NO_GPU_EXT=0 LMCACHE_CUDA_MAJOR=13 \
-      uv --no-config pip install --python "$python" --torch-backend=cu132 \
-      --no-build-isolation "$lmcache_source"
-  fi
+  uv --no-config pip install --python "$python" -r "$lmcache_source/requirements/build.txt"
+  SETUPTOOLS_SCM_PRETEND_VERSION_FOR_LMCACHE=0.1.dev1 \
+    BUILD_WITH_CUDA=1 NO_GPU_EXT=0 LMCACHE_CUDA_MAJOR=13 \
+    uv --no-config pip install --python "$python" --torch-backend=cu132 \
+    --no-build-isolation "$lmcache_source"
   uv --no-config pip install --python "$python" 'nixl==1.5.2' 'nixl-cu13==1.5.2'
   uv --no-config pip check --python "$python"
   uv --no-config pip freeze --python "$python" > "$root/packages.txt"
@@ -153,8 +150,10 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
+import lmcache.cuda_ops
 import torch
 import vllm
+from lmcache.integration.vllm import lmcache_mp_connector
 from vllm import _C_stable_libtorch
 
 source, root, commit, deployment, job, host = sys.argv[1:]
@@ -162,18 +161,15 @@ root = Path(root)
 source = Path(source)
 if not Path(vllm.__file__).resolve().is_relative_to(source / "third_party/checkouts/vllm"):
     raise SystemExit("vLLM must import from the job checkout")
-native = {"vllm": str(Path(_C_stable_libtorch.__file__).resolve())}
+native = {
+    "vllm": str(Path(_C_stable_libtorch.__file__).resolve()),
+    "lmcache": str(Path(lmcache.cuda_ops.__file__).resolve()),
+}
 if not hasattr(torch.ops._C_cache_ops, "reshape_and_cache_flash"):
     raise SystemExit("vLLM CUDA KV-cache operator is unavailable")
-packages = ["vllm", "torch", "nixl", "nixl-cu13"]
-if deployment != "nixl":
-    import lmcache.cuda_ops
-    from lmcache.integration.vllm import lmcache_mp_connector
-
-    native["lmcache"] = str(Path(lmcache.cuda_ops.__file__).resolve())
-    if not hasattr(lmcache_mp_connector, "LMCacheMPConnector"):
-        raise SystemExit("LMCache MP connector is unavailable")
-    packages.append("lmcache")
+packages = ["vllm", "torch", "nixl", "nixl-cu13", "lmcache"]
+if not hasattr(lmcache_mp_connector, "LMCacheMPConnector"):
+    raise SystemExit("LMCache MP connector is unavailable")
 if any(not Path(path).is_relative_to(root) for path in native.values()):
     raise SystemExit("CUDA extensions must load from the job directory")
 
@@ -201,4 +197,4 @@ PY
 
 printf '%s\n' "$commit" > "$root/runtime-ready.tmp"
 mv -f -- "$root/runtime-ready.tmp" "$root/runtime-ready"
-printf 'Runtime ready at %s\n' "$root"
+printf 'Per-engine LMCache MP runtime ready at %s\n' "$root"

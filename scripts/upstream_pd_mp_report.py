@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render verified shared LMCache MP concurrent PD results as Markdown."""
+"""Render verified per-engine LMCache MP concurrent PD results as Markdown."""
 
 import argparse
 import json
@@ -13,9 +13,18 @@ from urllib.parse import quote
 COHORTS = (5, 10, 20)
 CONTEXT = ("model", "model_revision", "layout", "max_model_len", "cohort_sha256")
 NIXL_COUNTERS = ("transfers", "bytes", "failures")
-MP_COUNTERS = ("store_requests_completed", "chunks_loaded_to_gpu")
-MP_OPTIONAL_COUNTERS = ("lookup_requests", "lookup_requested_tokens", "lookup_hit_tokens",
-                        "chunks_written_to_cpu", "chunks_evicted_from_cpu")
+MP_COUNTER_COLUMNS = (
+    ("Store samples", "store_requests_completed"),
+    ("Chunks loaded to GPU", "chunks_loaded_to_gpu"),
+    ("Lookups", "lookup_requests"),
+    ("Lookup tokens requested", "lookup_requested_tokens"),
+    ("Lookup tokens hit", "lookup_hit_tokens"),
+    ("Chunks written to CPU", "chunks_written_to_cpu"),
+    ("Chunks evicted from CPU", "chunks_evicted_from_cpu"),
+)
+MP_COUNTERS = tuple(key for _, key in MP_COUNTER_COLUMNS) + (
+    "store_requests_submitted", "store_requests_finished", "retrieve_requests_submitted", "retrieve_requests_finished",
+)
 GAUGES = (
     ("Running", "vllm:num_requests_running"),
     ("Waiting", "vllm:num_requests_waiting"),
@@ -88,12 +97,14 @@ def ordered_receipts(summary):
     ]
 
 
-def validate_run(path, summary, cohort, *, shared_mp):
+def validate_run(path, summary, cohort, *, per_engine_mp):
     try:
-        deployment = "mp" if shared_mp else "nixl"
-        if summary.get("deployment", deployment) != deployment:
+        deployment = "mp_per_engine" if per_engine_mp else "nixl"
+        if summary.get("deployment", "nixl") != deployment:
             raise ValueError(f"expected a {deployment} deployment receipt")
         worker_roles = workers(summary)
+        if per_engine_mp and topology(summary) != (1, 3, "round-robin"):
+            raise ValueError("expected 1P/3D with round-robin routing for per-engine LMCache MP")
         for field in CONTEXT[:3]:
             if not isinstance(summary[field], str) or not summary[field]:
                 raise ValueError(f"{field} must be a nonempty string")
@@ -144,21 +155,23 @@ def validate_run(path, summary, cohort, *, shared_mp):
             total = sum(require_count(completions[role], f"{role} completed requests") for role in decoders)
             if total != summary["turns_verified"]:
                 raise ValueError("native decoder completions differ from the verified turn count")
-        if shared_mp:
-            counters = summary["shared_lmcache_delta"]
-            for name in MP_COUNTERS:
-                require_count(counters[name], f"shared_lmcache_delta.{name}")
-            for name in MP_OPTIONAL_COUNTERS:
-                if counters.get(name) is not None:
-                    require_count(counters[name], f"shared_lmcache_delta.{name}")
-            cache_gauges = summary["peak_native_gauges"].get("lmcache", {})
-            for name in MP_GAUGES:
-                if cache_gauges.get(name) is not None:
-                    require_number(cache_gauges[name], f"LMCache peak {name}")
-            for role, deltas in summary.get("shared_lmcache_worker_delta", {}).items():
+        if per_engine_mp:
+            for field, expected in (("lmcache_cpu_capacity_gib", 8),
+                                    ("lmcache_cpu_capacity_gib_per_cache", 2),
+                                    ("lmcache_chunk_tokens", 256)):
+                if require_count(summary[field], field) != expected:
+                    raise ValueError(f"{field} must equal {expected}")
+            caches = summary["lmcache_delta_by_worker"]
+            if caches.keys() != {role for role, _ in worker_roles}:
+                raise ValueError("LMCache receipt keys differ from the configured workers")
+            for role, deltas in caches.items():
                 for name in MP_COUNTERS:
                     require_count(deltas[name], f"LMCache {role} delta {name}")
-            if "lmcache_transfers_drained" in summary and type(summary["lmcache_transfers_drained"]) is not bool:
+                cache_gauges = summary["peak_native_gauges"][f"lmcache_{role}"]
+                require_number(cache_gauges[MP_GAUGES[0]], f"LMCache {role} peak {MP_GAUGES[0]}")
+                if MP_GAUGES[1] in cache_gauges:
+                    require_number(cache_gauges[MP_GAUGES[1]], f"LMCache {role} peak {MP_GAUGES[1]}")
+            if type(summary["lmcache_transfers_drained"]) is not bool:
                 raise ValueError("lmcache_transfers_drained must be a Boolean")
         for worker, _ in worker_roles:
             gauges = summary["peak_native_gauges"][worker]
@@ -214,47 +227,18 @@ def validate_context(reference, candidate, path):
     if different:
         raise ValueError(f"{path}: replay context differs in {', '.join(different)}")
     if topology(reference) != topology(candidate):
-        raise ValueError(f"{path}: worker topology or routing differs from shared MP")
+        raise ValueError(f"{path}: worker topology or routing differs from per-engine LMCache MP")
 
 
 def collect_nixl(root, mp):
     selected = collect_campaign(root, mp, "NIXL-only")
     for cohort, (path, summary) in selected.items():
         _, reference = mp[cohort]
-        receipts = validate_run(path, summary, cohort, shared_mp=False)
+        receipts = validate_run(path, summary, cohort, per_engine_mp=False)
         validate_context(reference, summary, path)
         if receipts != ordered_receipts(reference):
             raise ValueError(f"{path}: ordered conversation and prompt receipts differ from MP")
     return selected
-
-
-def validate_probe(path, summary, reference):
-    try:
-        for field in CONTEXT[:3]:
-            if summary[field] != reference[field]:
-                raise ValueError(f"cache probe {field} differs from concurrent PD")
-        identifier = summary["conversation_id"]
-        tokens = require_count(summary["prompt_tokens"], "probe prompt_tokens", 1)
-        digest = summary["prompt_sha256"]
-        require_sha256(digest, "probe prompt_sha256")
-        if (identifier, [(1, tokens, digest)]) not in [
-            (conversation, turns[:1]) for conversation, turns in ordered_receipts(reference)
-        ]:
-            raise ValueError("cache probe prompt does not match a concurrent cohort first turn")
-        if summary["output_token_ids_match"] is not True:
-            raise ValueError("cache probe did not verify matching output token IDs")
-        require_count(summary["completed_seed_stores"], "completed_seed_stores", 1)
-        require_count(summary["chunks_restored_to_reuse_gpu"], "chunks_restored_to_reuse_gpu", 1)
-        reuse = summary["reuse_cached_token_stats"]
-        require_count(reuse["num_lmcache_extra_cached_tokens"], "num_lmcache_extra_cached_tokens", 1)
-        if (summary["seed_cached_token_stats"]["num_vllm_cached_tokens"],
-            summary["seed_cached_token_stats"]["num_lmcache_cached_tokens"],
-            reuse["num_vllm_cached_tokens"]) != (0, 0, 0):
-            raise ValueError("cache probe did not verify cold seed and reuse GPUs")
-        if "chunks_loaded_from_peer" in summary:
-            raise ValueError("expected the shared LMCache MP probe")
-    except (KeyError, TypeError, ValueError) as error:
-        raise ValueError(f"{path}: {error}") from error
 
 
 def link(label, path, output):
@@ -298,15 +282,17 @@ def mean_ms(metrics, metric):
     return f"{total * 1_000 / samples:,.1f} ({int(samples):,})"
 
 
-def render(output, mp, nixl, probe):
+def render(output, mp, nixl):
     reference = next(iter(mp.values()))[1]
     _, decoders, routing = topology(reference)
     lines = [
-        "# Concurrent PD with shared LMCache MP",
+        "# Concurrent PD with per-engine LMCache MP",
         "",
         "The replay starts the selected conversations together and sends each conversation's turns in order.",
-        f"One prefill worker and {decoders} decode {'worker' if decoders == 1 else 'workers'} use "
-        f"{routing} decode routing and share a single 8 GiB LMCache server.",
+        f"One prefill worker and {decoders} decode workers use {routing} routing. "
+        f"Each worker has its own {reference['lmcache_cpu_capacity_gib_per_cache']} GiB LMCache CPU cache "
+        f"with {reference['lmcache_chunk_tokens']}-token chunks. Total cache capacity is "
+        f"{reference['lmcache_cpu_capacity_gib']} GiB. Each server serves only its own engine.",
         f"Model `{reference['model']}` at revision `{reference['model_revision']}`. "
         f"Layout `{reference['layout']}` and context limit {reference['max_model_len']:,} tokens.",
         f"Frozen cohort SHA-256 `{reference['cohort_sha256']}`.",
@@ -315,7 +301,7 @@ def render(output, mp, nixl, probe):
         "",
     ]
     headers = ["Conversations", "Verified turns", "Prompt tokens", "NIXL transfers", "NIXL GiB",
-               "NIXL failures"]
+               "NIXL failures", "Cache transfers drained"]
     rows = []
     for cohort, (path, summary) in mp.items():
         counters = summary["run_nixl_delta"]
@@ -323,10 +309,11 @@ def render(output, mp, nixl, probe):
         rows.append([
             link(cohort, path, output), summary["turns_verified"], f"{prompt_tokens:,}",
             counters["transfers"], f"{counters['bytes'] / 2**30:.2f}", counters["failures"],
+            "Yes" if summary["lmcache_transfers_drained"] else "Pending at final scrape",
         ])
     lines.extend(table(headers, rows))
     decoder_rows = []
-    for mode, campaign in (("Shared MP", mp), ("NIXL only", nixl)):
+    for mode, campaign in (("Per-engine MP", mp), ("NIXL only", nixl)):
         for cohort, (_, summary) in campaign.items():
             if "decoder_nixl_delta" not in summary:
                 continue
@@ -347,46 +334,27 @@ def render(output, mp, nixl, probe):
         "The PD replay uses both NIXL and LMCacheMP through vLLM's MultiConnector. "
         "NIXL totals come from decoder counter deltas.",
         "",
-        "## Shared LMCache server",
+        "## LMCache activity by engine",
         "",
-        "These native counter deltas aggregate the activity of all workers. Cache lookups can occur "
-        "alongside NIXL handoff. Store samples count completed transfers with measured payload. "
-        "CPU writes and GPU loads count chunks.",
+        "Each row comes from that worker's LMCache server. A lookup hit records availability "
+        "in its CPU cache. The GPU load counter records completed restores. "
+        "Store samples count completed transfers with measured payload. CPU writes and GPU loads count chunks.",
         "",
     ])
     rows = []
     for cohort, (_, summary) in mp.items():
-        counters = summary["shared_lmcache_delta"]
-        gauges = summary["peak_native_gauges"].get("lmcache", {})
-        peak_bytes, peak_ratio = (gauges.get(key) for key in MP_GAUGES)
-        drained = summary.get("lmcache_transfers_drained")
-        rows.append([
-            cohort, *(count(counters.get(key)) for key in (*MP_COUNTERS, *MP_OPTIONAL_COUNTERS)),
-            "Unavailable" if peak_bytes is None else f"{peak_bytes / 2**30:.2f}",
-            "Unavailable" if peak_ratio is None else f"{peak_ratio:.1%}",
-            {True: "Yes", False: "Pending at final scrape", None: "Unavailable"}[drained],
-        ])
+        for role, label in workers(summary):
+            counters = summary["lmcache_delta_by_worker"][role]
+            gauges = summary["peak_native_gauges"][f"lmcache_{role}"]
+            peak_ratio = gauges.get(MP_GAUGES[1])
+            rows.append([
+                cohort, label, *(count(counters[key]) for _, key in MP_COUNTER_COLUMNS),
+                f"{gauges[MP_GAUGES[0]] / 2**30:.2f}",
+                "Unavailable" if peak_ratio is None else f"{peak_ratio:.1%}",
+            ])
     lines.extend(table([
-        "Conversations", "Store samples", "Chunks loaded to GPU", "Lookups", "Lookup tokens requested",
-        "Lookup tokens hit", "Chunks written to CPU", "Chunks evicted from CPU", "Peak CPU GiB", "Peak CPU use",
-        "Transfers drained",
+        "Conversations", "Worker", *(label for label, _ in MP_COUNTER_COLUMNS), "Peak CPU GiB", "Peak CPU use",
     ], rows))
-
-    if any(summary.get("shared_lmcache_worker_delta") for _, summary in mp.values()):
-        lines.extend([
-            "### Shared-server transfers by worker",
-            "",
-            "Worker attribution joins native exporter IDs to vLLM startup logs. "
-            "The shared-server totals above also include traffic with no matched worker ID.",
-            "",
-        ])
-        rows = []
-        for cohort, (_, summary) in mp.items():
-            deltas = summary.get("shared_lmcache_worker_delta", {})
-            for role, label in [*workers(summary), ("unattributed", "Unattributed")]:
-                worker = deltas.get(role, {})
-                rows.append([cohort, label, *(count(worker.get(key)) for key in MP_COUNTERS)])
-        lines.extend(table(["Conversations", "Worker", "Store samples", "Chunks loaded to GPU"], rows))
 
     if nixl:
         lines.extend([
@@ -394,24 +362,24 @@ def render(output, mp, nixl, probe):
             "",
             "For each row, the cohort SHA-256, ordered prompt receipts, model revision, layout, and "
             "context limit match across deployments, along with the topology and decode routing. "
-            "A negative byte change means the shared MP run "
+            "A negative byte change means the per-engine MP run "
             "transferred fewer bytes over NIXL.",
             "",
         ])
         rows = []
         for cohort, (path, summary) in nixl.items():
             baseline = summary["run_nixl_delta"]
-            shared = mp[cohort][1]["run_nixl_delta"]
-            delta_bytes = shared["bytes"] - baseline["bytes"]
+            per_engine = mp[cohort][1]["run_nixl_delta"]
+            delta_bytes = per_engine["bytes"] - baseline["bytes"]
             rows.append([
-                link(cohort, path, output), baseline["transfers"], shared["transfers"],
-                f"{baseline['bytes'] / 2**30:.2f}", f"{shared['bytes'] / 2**30:.2f}",
+                link(cohort, path, output), baseline["transfers"], per_engine["transfers"],
+                f"{baseline['bytes'] / 2**30:.2f}", f"{per_engine['bytes'] / 2**30:.2f}",
                 f"{delta_bytes:+,}" if delta_bytes else "0",
-                baseline["failures"], shared["failures"],
+                baseline["failures"], per_engine["failures"],
             ])
         lines.extend(table([
-            "Conversations", "NIXL-only transfers", "Shared MP transfers", "NIXL-only GiB",
-            "Shared MP NIXL GiB", "Byte change", "NIXL-only failures", "Shared MP failures",
+            "Conversations", "NIXL-only transfers", "Per-engine MP transfers", "NIXL-only GiB",
+            "Per-engine MP NIXL GiB", "Byte change", "NIXL-only failures", "Per-engine MP failures",
         ], rows))
 
     lines.extend([
@@ -421,11 +389,11 @@ def render(output, mp, nixl, probe):
         "",
     ])
     lines.extend(table(["Conversations", "Deployment", "Worker", *(label for label, _ in GAUGES)],
-                       [*native_rows(mp, "Shared MP"), *native_rows(nixl, "NIXL only")]))
+                       [*native_rows(mp, "Per-engine MP"), *native_rows(nixl, "NIXL only")]))
 
     if any(summary.get("engine_metrics_delta") for _, summary in mp.values()):
         lines.extend([
-            "## Shared MP worker prefix and latency counters",
+            "## Per-engine MP worker prefix and latency counters",
             "",
             "Means use each worker's native histogram sum and sample-count deltas. The sample count "
             "appears in parentheses. TTFT starts when the request arrives at that worker.",
@@ -445,25 +413,6 @@ def render(output, mp, nixl, probe):
             "Mean queue (ms) · samples", "Mean TTFT (ms) · samples",
         ], rows))
 
-    if probe:
-        path, summary = probe
-        reuse = summary["reuse_cached_token_stats"]
-        decoder = workers(reference)[1][1]
-        lines.extend([
-            "## Direct shared-cache smoke probe",
-            "",
-            f"The probe sent one prompt directly to P and repeated it on the cold {decoder} GPU. "
-            "The concurrent PD runs used the proxy and have their own counters.",
-            "",
-        ])
-        lines.extend(table([
-            "Evidence", "Prompt tokens", "Completed seed stores", "Extra LMCache tokens at decode",
-            "Chunks restored to decode GPU", "Matching output token IDs",
-        ], [[
-            link("Probe summary", path, output), summary["prompt_tokens"],
-            summary["completed_seed_stores"], reuse["num_lmcache_extra_cached_tokens"],
-            summary["chunks_restored_to_reuse_gpu"], "Yes",
-        ]]))
     return "\n".join(lines)
 
 
@@ -474,30 +423,24 @@ def main():
     parser.add_argument("--cohorts", type=int, nargs="+", choices=COHORTS, default=COHORTS,
                         help="conversation counts to report (default: 5 10 20)")
     parser.add_argument("--nixl", type=Path, help="NIXL-only campaign or published archive directory")
-    parser.add_argument("--cache-probe", type=Path, help="direct smoke cache-probe/summary.json")
     args = parser.parse_args()
     cohorts = sorted(set(args.cohorts))
     try:
         mp = collect_campaign(args.mp_results, cohorts, "MP")
         reference_path, reference = mp[cohorts[-1]]
-        all_receipts = validate_run(reference_path, reference, cohorts[-1], shared_mp=True)
+        all_receipts = validate_run(reference_path, reference, cohorts[-1], per_engine_mp=True)
         for cohort in cohorts[:-1]:
             path, summary = mp[cohort]
-            receipts = validate_run(path, summary, cohort, shared_mp=True)
+            receipts = validate_run(path, summary, cohort, per_engine_mp=True)
             validate_context(reference, summary, path)
             if receipts != all_receipts[:cohort]:
                 raise ValueError(f"{path}: ordered prompt receipts are not a prefix of {reference_path}")
         nixl = collect_nixl(args.nixl, mp) if args.nixl else {}
-        probe = None
-        if args.cache_probe:
-            summary = read_summary(args.cache_probe)
-            validate_probe(args.cache_probe, summary, reference)
-            probe = args.cache_probe, summary
-        markdown = render(args.output, mp, nixl, probe)
+        markdown = render(args.output, mp, nixl)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(markdown, encoding="utf-8")
     except (OSError, ValueError) as error:
-        parser.exit(1, f"Shared LMCache MP report failed: {error}\n")
+        parser.exit(1, f"Per-engine LMCache MP report failed: {error}\n")
     print(f"Wrote {args.output}")
 
 

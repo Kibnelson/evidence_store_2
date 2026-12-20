@@ -1,8 +1,8 @@
-# Test upstream PD with shared LMCache MP on Slurm
+# Test upstream PD with one LMCache MP server per worker
 
-Run one prefill worker and one or three decode workers. Every worker uses `LMCacheMPConnector` with the same node-local 8 GiB LMCache server for CPU offload and prefix reuse. During PD, the pinned upstream proxy routes decode requests round-robin and `MultiConnector` uses NIXL for the current request’s handoff. [Pinned LMCache MP deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/deployment.rst#L121-L127)
+Run one prefill worker and three decode workers. Each worker connects to its own node-local 2 GiB LMCache MP server, for 8 GiB of RAM across the four servers. The caches are independent. Each serves its own worker's offload and prefix reuse. Every worker uses `MultiConnector` with `NixlConnector` for the current request's handoff and `LMCacheMPConnector` for cross-request reuse. The official LMCache manual uses `vllm-router`. This benchmark uses vLLM's upstream toy NIXL proxy to match the other three branch runs, with round-robin decode routing. [Pinned LMCache PD guide](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst#L20-L48) · [Pinned vLLM proxy](../third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py)
 
-All three smoke tests replay the same five frozen Chat turns from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
+The smoke replays the same five frozen Chat turns as the other deployments, from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
 ## Published reports
 
@@ -26,7 +26,7 @@ Open the report for a Slurm job to find its measurements, evidence links, and ar
 The checkout, installed extensions, build receipts, and Python environment live on the GPU node for this Slurm allocation.
 
 ```text
-/tmp/<user>/es2-upstream-pd/<job>/<deployment>/
+/tmp/<user>/es2-upstream-pd/<job>/mp-per-engine/
   source/             EvidenceStore checkout with both upstream source trees
   build.log           build output
   build-receipt.json  runtime and source provenance
@@ -37,11 +37,9 @@ The shared filesystem holds package and model downloads, build intermediates, an
 
 ```text
 /home/slurm/llminference/<user>/es2-upstream-pd/
-  common/              frozen manifest, model and package downloads
-  nixl/results/<job>/  NIXL-only results
-  mp/build-tmp/<job>/  build intermediates and wheel staging
-  mp/results/<job>/    shared LMCache MP results
-  p2p/results/<job>/   LMCache peer-to-peer results
+  common/                        frozen manifest, model and package downloads
+  mp-per-engine/build-tmp/<job>/ build intermediates and wheel staging
+  mp-per-engine/results/<job>/   per-engine LMCache MP results
 ```
 
 Each deployment uses its own checkout and runtime. Run the build and smoke test in the same allocation.
@@ -51,10 +49,10 @@ Each deployment uses its own checkout and runtime. Run the build and smoke test 
 On `teach-node-09`, start or attach to a tmux session.
 
 ```bash
-tmux new-session -A -s es2-upstream-pd-mp /bin/bash -il
+tmux new-session -A -s es2-upstream-pd-mp-per-engine /bin/bash -il
 ```
 
-Inside tmux, load Slurm and check the node. The example requests four GPUs and 192 GiB of host memory for P, D0, D1, and D2. For a 1P+1D run, request `--gpus=2` and `--mem=48G` and use `ES2_PD_DECODERS=1` in the GPU shell.
+Inside tmux, load Slurm and check the node. Request four GPUs and 192 GiB of host memory for P, D0, D1, and D2.
 
 ```bash
 module unload slurm 2>/dev/null || true
@@ -65,10 +63,9 @@ module load slurm &&
     --gpus=4 -c 16 --mem=192G -t 12:00:00 --pty /bin/bash -l
 ```
 
-At the `gpu-grad-01` prompt, select the decoder count and check the allocation, driver, and filesystems. Keep the same `ES2_PD_DECODERS` setting for the build, smoke, and sweep.
+At the `gpu-grad-01` prompt, check the allocation, driver, and filesystems. The build, smoke, and sweep use three decoders.
 
 ```bash
-export ES2_PD_DECODERS=3
 printf 'Host %s | job %s | GPUs %s\n' \
   "$(hostname -s)" "${SLURM_JOB_ID:-unset}" "${CUDA_VISIBLE_DEVICES:-unset}"
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv
@@ -79,11 +76,11 @@ df -h /tmp /home/slurm/llminference
 
 **Driver preflight.** The pinned runtime uses CUDA 13.2. CUDA 13.x requires NVIDIA driver branch 580 or newer, and CUDA 13.2 ships with an R595 driver. The prior CUDA 13.2 runs on `gpu-grad-01` used driver `595.71.05`. The build script checks the driver before compiling. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html) · [CUDA 13.2 release notes](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-toolkit-release-notes/index.html)
 
-Detach with `Ctrl+b`, then `d`. Reattach from `teach-node-09` with `tmux attach-session -t es2-upstream-pd-mp`.
+Detach with `Ctrl+b`, then `d`. Reattach from `teach-node-09` with `tmux attach-session -t es2-upstream-pd-mp-per-engine`.
 
 ## 2. Clone EvidenceStore in the GPU allocation
 
-Run Steps 2–5 on `gpu-grad-01`. Clone the published EvidenceStore branch directly into node-local scratch. The checkout includes the full vLLM and LMCache source trees and the frozen MT-RAG workloads.
+Run Steps 2 through 7 on `gpu-grad-01`. Clone the published EvidenceStore branch directly into node-local scratch. The checkout includes the full vLLM and LMCache source trees and the frozen MT-RAG workloads.
 
 ```bash
 (
@@ -92,8 +89,8 @@ Run Steps 2–5 on `gpu-grad-01`. Clone the published EvidenceStore branch direc
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   test "$(hostname -s)" = gpu-grad-01
 
-  branch=evidence_store_2_upstream_pd_mp
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp"
+  branch=evidence_store_2_upstream_pd_mp_per_engine
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
   source_dir="$root/source"
   mkdir -p "$root"
   exec 9>"$root/.smoke.lock"
@@ -122,7 +119,7 @@ Run Steps 2–5 on `gpu-grad-01`. Clone the published EvidenceStore branch direc
 
 ## 3. Stage the frozen prompts
 
-Copy the checked-in smoke manifest to the shared workspace and verify its SHA-256. All three branches carry the same manifest. [Frozen smoke manifest](../workloads/upstream_pd_mtrag_smoke.json)
+Copy the checked-in smoke manifest to the shared workspace and verify its SHA-256. The benchmark branches use the same manifest. [Frozen smoke manifest](../workloads/upstream_pd_mtrag_smoke.json)
 
 ```bash
 (
@@ -131,7 +128,7 @@ Copy the checked-in smoke manifest to the shared workspace and verify its SHA-25
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   common="$workspace/common"
-  source_dir="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp/source"
+  source_dir="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine/source"
   findmnt --mountpoint /home/slurm/llminference -no TARGET,FSTYPE,OPTIONS
   mkdir -p "$common"
   exec 8>"$common/.manifest.lock"
@@ -156,7 +153,7 @@ For an optional source audit before the build, run the verifier from the job che
 (
   set -euo pipefail
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
-  cd "/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp/source"
+  cd "/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine/source"
   bash scripts/upstream_pd_sources.sh verify
 )
 ```
@@ -170,13 +167,13 @@ The build compiles vLLM and LMCache from the tracked job checkout. It uses `uv`,
   set -euo pipefail
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp"
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
   options="$(findmnt --mountpoint /home/slurm/llminference -no OPTIONS)"
   case ",$options," in
     *,ro,*|*,noexec,*) printf 'Shared build scratch must be writable and allow execution.\n' >&2; exit 1 ;;
   esac
   cd "$root/source"
-  ES2_PD_BUILD_TMPDIR="$workspace/mp/build-tmp/$SLURM_JOB_ID" \
+  ES2_PD_DECODERS=3 ES2_PD_BUILD_TMPDIR="$workspace/mp-per-engine/build-tmp/$SLURM_JOB_ID" \
     bash scripts/upstream_pd_build.sh "$root" "$workspace/common"
 )
 ```
@@ -187,43 +184,49 @@ Once the build succeeds, keep the allocation open for the smoke test. A subseque
 
 ## 5. Run the five-turn smoke test
 
-The smoke starts one 8 GiB LMCache server and the requested workers. It seeds the first prompt on P and verifies that a cold decode GPU restores the matching KV from shared CPU. With three decoders, this direct probe targets D0. Fresh workers and a fresh cache then replay all five frozen turns through the upstream proxy. The 1P+3D smoke checks native completions and NIXL transfer counters on D0, D1, and D2. The first start may download the pinned model to `common/`. The smoke defaults to 90% GPU memory utilization and one active sequence per worker. Set `ES2_PD_GPU_MEMORY_UTILIZATION` if the allocation needs a different GPU memory budget, or `ES2_PD_PORT_BASE` if the default loopback range is busy. A retry starts fresh serving processes in the same runtime. [Smoke launcher](../scripts/upstream_pd_smoke.sh)
+The smoke starts four fresh workers and four private LMCache servers. It checks cache readiness, records each status, and replays all five frozen turns through the upstream proxy. D0, D1, and D2 report native request completions and NIXL transfers. Each cache serves one GPU worker, and direct reuse from another worker's CPU cache is unavailable in this deployment. The first start may download the pinned model to `common/`. The smoke uses 90% GPU memory utilization and one active sequence per worker. Set `ES2_PD_PORT_BASE` if the default loopback range is busy. A retry starts fresh serving processes in the same runtime. [Smoke launcher](../scripts/upstream_pd_smoke.sh)
 
 ```bash
 (
   set -euo pipefail
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  deployment="$workspace/mp"
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp"
+  deployment="$workspace/mp-per-engine"
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
   cd "$root/source"
-  bash scripts/upstream_pd_smoke.sh "$workspace/common/manifest.json" "$root" \
+  ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90 \
+    bash scripts/upstream_pd_smoke.sh "$workspace/common/manifest.json" "$root" \
     "$deployment/results/$SLURM_JOB_ID"
 )
 ```
 
 ## 6. Run 5, 10, and 20 concurrent conversations
 
-Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers and one shared LMCache CPU server. The workers use a 4,096-token context and vLLM's default scheduler limits. The proxy routes decode requests round-robin. LMCache uses an 8 GiB total budget and 256-token chunks. In the four-GPU case, the launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [NIXL-only baseline](https://github.com/Kibnelson/evidence_store_2/blob/0355f354d062f702b2718f9fcb36f7079f77966d/reports/upstream-pd/nixl-concurrent-31883/README.md)
+Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers and private LMCache servers. The workers use a 4,096-token context and vLLM's default scheduler limits. Decode routing is round-robin. LMCache uses 256-token chunks and four 2 GiB RAM caches, the same 8 GiB total budget as shared MP and P2P. The launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [Four-GPU NIXL baseline](https://github.com/Kibnelson/evidence_store_2/blob/75c8a95345d659f7fee75048e6d2b56349363373/reports/upstream-pd/nixl-1p3d-32114/README.md)
 
-Run in the same allocation after both smoke phases in Step 5 pass. Use the launcher and runtime from this branch checkout. Both commits are recorded in the results.
+Run in the same allocation after the smoke in Step 5 passes. Use the launcher and runtime from this branch checkout. Both commits are recorded in the results.
 
 ```bash
 (
   set -euo pipefail
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp"
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
   launcher="$root/source"
-  results_dir="$workspace/mp/results/$SLURM_JOB_ID"
+  results_dir="$workspace/mp-per-engine/results/$SLURM_JOB_ID"
   mkdir -p "$results_dir"
+  if ! compgen -G "$results_dir/results.*/pd/summary.json" >/dev/null; then
+    printf 'Complete the five-turn smoke in Step 5 first.\n' >&2
+    exit 1
+  fi
   campaign="$(mktemp -d "$results_dir/concurrent.XXXXXX")"
   printf 'Campaign directory %s\n' "$campaign"
 
   for count in 5 10 20; do
     printf '\nRunning %s concurrent conversations\n' "$count"
-    bash "$launcher/scripts/upstream_pd_smoke.sh" "$workspace/common/manifest.json" \
-      "$root" "$campaign" --concurrent "$count"
+    ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90 \
+      bash "$launcher/scripts/upstream_pd_smoke.sh" "$workspace/common/manifest.json" \
+        "$root" "$campaign" --concurrent "$count"
   done
 
   "$root/venv/bin/python" -B "$launcher/scripts/upstream_pd_mp_report.py" \
@@ -232,31 +235,32 @@ Run in the same allocation after both smoke phases in Step 5 pass. Use the launc
 )
 ```
 
-- Each `results.*/pd` contains the native Prometheus scrapes from P, every decoder, and the one shared LMCache server. `native-metrics.jsonl.gz` stores the time series, and `*-before.prom` and `*-after.prom` retain the endpoint snapshots. Compare queue depth, queue time, and GPU KV usage by worker. `topology.tsv` records the GPU and shared cache endpoint for each worker. In 1P+3D, `summary.json` reports native completed requests and NIXL transfers, bytes, and failures per decoder.
-- Shared LMCache metrics show tokens requested and found, chunks committed to CPU, chunks restored to a GPU, and peak CPU cache occupancy. A token found during lookup can still be supplied by another connector. The loaded-chunk counter records actual restores. [Pinned LMCache metric definitions](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/observability/metrics.rst)
-- Both connectors can check a request. The first connector with a match supplies the external KV. NIXL is first on D, and LMCache can supply a match when NIXL offers no tokens. The cache-only probe in Step 5 independently verifies cross-engine reuse from shared CPU. [Pinned vLLM connector selection](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py#L492-L539)
-- To build a side-by-side report, add `--nixl` with the NIXL-only campaign directory. Use matching topology, routing, model, and prompt receipts across deployments. The archived NIXL run in this section used 1P+1D. Add `--cache-probe` with the path to Step 5's `cache-probe/summary.json` to include the direct cross-engine reuse measurement. The report script also runs on a workstation with Python 3.10 or newer. [Report script](../scripts/upstream_pd_mp_report.py)
+- Each `results.*/pd` contains native Prometheus scrapes from P, D0–D2, and all four caches. `native-metrics.jsonl.gz` stores the time series. Files such as `lmcache_prefill-before.prom` and `lmcache_decode0-after.prom` retain the endpoint snapshots. `topology.tsv` records each worker's GPU and private cache endpoint. The summary reports native completions and NIXL transfers, bytes, and failures per decoder.
+- Per-cache metrics show lookup requests and matches, chunks written into CPU, chunks restored to a GPU, and peak CPU cache occupancy. A lookup match can occur while NIXL supplies the request's KV. The loaded-chunk counter shows whether LMCache actually restored it to a GPU. [Pinned LMCache metric definitions](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/observability/metrics.rst)
+- Both connectors can check a request. The first connector with a match supplies the external KV. NIXL comes first on D, and its local LMCache can supply a match when NIXL offers no tokens. [Pinned vLLM connector selection](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py#L492-L539)
+- To compare against job 32114, pass its published `evidence/concurrent-1p3d.7QXhe1` directory to `upstream_pd_mp_report.py --nixl`. The reporter checks matching topology, routing, model, and ordered prompt receipts. [Report script](../scripts/upstream_pd_mp_report.py)
 
 ## 7. Review the results
 
 For the concurrent campaign, read `README.md` from the campaign directory printed in Step 6. To review the original smoke, paste its results directory below. Both are already on the shared filesystem.
 
 ```bash
-read -r -p 'Results directory: ' results
-cat "$results/cache-probe/summary.json" "$results/pd/summary.json"
+read -r -p 'Smoke results directory: ' results
+cat "$results/pd/summary.json" "$results/pd/topology.tsv"
+cat "$results"/pd/cache-{prefill,decode0,decode1,decode2}-status.json
 cat "$results/source-commit.txt" "$results/launcher-commit.txt" "$results/upstream-pins.tsv" "$results/gpus.csv"
 cat "$results/build-receipt.json"
 ```
 
-- The cache probe stores the first prompt through engine A. A cold engine B loads matching KV from the shared LMCache server into its GPU. B has zero GPU prefix hits, at least 512 LMCache hit tokens, and the same generated token IDs as A.
-- Fresh workers replay all five turns. The 1P+1D smoke verifies positive NIXL bytes and transfers with zero failures on the first turn. The 1P+3D smoke checks positive NIXL traffic on all decoders and checks that their native completion counts sum to five.
-- The build receipt and logs record the project commit, source pins, and runtime used for the test.
+- The topology lists four distinct cache endpoints. Each status reports a 2 GiB DRAM cache with 256-token chunks and zero L2 adapters. The deployment runs without a coordinator or peer connections.
+- Fresh workers replay all five turns. Each decoder records positive NIXL traffic with zero failures, and native completion counts sum to five.
+- The build receipt records deployment `mp_per_engine`, the runtime source commit, and the upstream source pins. The launcher commit is recorded alongside it.
 
 If a check fails, inspect the logs and metrics in this results directory. Rerun Step 5 after addressing a serving or replay issue.
 
 ## 8. Publish the report to GitHub and verify a fresh pull
 
-For 1P + 3D, run this block in the GPU shell after the sweep completes. It uses `$SLURM_JOB_ID` to find the completed smoke attempt and 5-, 10-, and 20-conversation campaign on `/home/slurm/llminference`. From a different shell with the shared mount, set `ES2_PD_RESULTS_JOB` to the completed job ID first. The packager checks the build and launcher receipts, prompt receipts, the direct shared-cache probe, shared LMCache metrics, and each decoder's NIXL counters. It produces a readable report, summary JSONs, and a checksummed archive of the raw evidence. The push uses your GitHub SSH credentials.
+Run this block in the GPU shell after the sweep completes. It uses `$SLURM_JOB_ID` to find the completed smoke and 5-, 10-, and 20-conversation campaign on `/home/slurm/llminference`. From a different shell with the shared mount, set `ES2_PD_RESULTS_JOB` to the completed job ID first. The packager checks the build and launcher receipts, frozen prompts, isolated cache topology, per-cache metrics, and each decoder's NIXL counters. It writes a report, summary JSONs, and a checksummed raw archive named `mp-per-engine-1p3d-<job>.tar.gz.part-*`. The push uses your GitHub SSH credentials.
 
 ```bash
 (
@@ -269,12 +273,12 @@ For 1P + 3D, run this block in the GPU shell after the sweep completes. It uses 
   fi
 
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  job_results="$workspace/mp/results/$job"
+  job_results="$workspace/mp-per-engine/results/$job"
   github=https://github.com/Kibnelson/evidence_store_2.git
   push_url=git@github.com:Kibnelson/evidence_store_2.git
-  branch="results/upstream-pd-mp-1p3d-$job"
+  branch="results/upstream-pd-mp-per-engine-1p3d-$job"
   ref="refs/heads/$branch"
-  report="reports/upstream-pd/mp-1p3d-$job"
+  report="reports/upstream-pd/mp-per-engine-1p3d-$job"
 
   existing="$(git ls-remote --refs "$github" "$ref")"
   if [[ -n "$existing" ]]; then
@@ -287,10 +291,10 @@ For 1P + 3D, run this block in the GPU shell after the sweep completes. It uses 
     exit 1
   fi
 
-  stage="$(mktemp -d "$workspace/mp/publish-$job.XXXXXX")"
+  stage="$(mktemp -d "$workspace/mp-per-engine/publish-$job.XXXXXX")"
   repo="$stage/source"
   git clone --depth=1 --filter=blob:none --no-tags --single-branch --sparse \
-    --branch evidence_store_2_upstream_pd_mp "$github" "$repo"
+    --branch evidence_store_2_upstream_pd_mp_per_engine "$github" "$repo"
   git -C "$repo" sparse-checkout set --cone scripts third_party/upstream "$report"
   git -C "$repo" switch -c "$branch"
   python3 -B "$repo/scripts/upstream_pd_mp_results.py" \
@@ -298,7 +302,7 @@ For 1P + 3D, run this block in the GPU shell after the sweep completes. It uses 
   (cd "$repo/$report" && sha256sum -c SHA256SUMS)
   git -C "$repo" add -- "$report"
   git -C "$repo" diff --cached --check
-  git -C "$repo" commit -m "Archive shared MP 1P + 3D results for job $job"
+  git -C "$repo" commit -m "Archive per-engine MP 1P + 3D results for job $job"
   commit="$(git -C "$repo" rev-parse HEAD)"
   printf 'Git publication checkout %s\n' "$repo"
   git -C "$repo" push "$push_url" "HEAD:$ref"
@@ -308,7 +312,7 @@ For 1P + 3D, run this block in the GPU shell after the sweep completes. It uses 
 )
 ```
 
-On a workstation, enter the job ID and the full commit printed by the publisher. Run this in the directory where you want the review checkout. Repeat the same block to pull updates into that checkout. `README.md` links the summaries and shows how to extract the raw evidence.
+On a workstation, run this block in Bash from the directory where you want the review checkout. Enter the job ID and the full commit printed by the publisher. Repeat the same block to pull updates into that checkout. `README.md` links the summaries and shows how to extract the raw evidence.
 
 ```bash
 (
@@ -317,9 +321,9 @@ On a workstation, enter the job ID and the full commit printed by the publisher.
   read -r -p 'Published Git commit: ' commit
   [[ "$job" =~ ^[0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ ]]
   github=https://github.com/Kibnelson/evidence_store_2.git
-  branch="results/upstream-pd-mp-1p3d-$job"
-  report="reports/upstream-pd/mp-1p3d-$job"
-  checkout="mp-1p3d-$job-git"
+  branch="results/upstream-pd-mp-per-engine-1p3d-$job"
+  report="reports/upstream-pd/mp-per-engine-1p3d-$job"
+  checkout="mp-per-engine-1p3d-$job-git"
 
   if [[ ! -d "$checkout/.git" ]]; then
     git clone --depth=1 --filter=blob:none --no-tags --single-branch --sparse \
@@ -345,7 +349,7 @@ On a workstation, enter the job ID and the full commit printed by the publisher.
 
 After the Step 8 GitHub readback passes, run this block in the completed four-GPU allocation. It checks the published results branch and lists this job's checkout and runtime, shared build scratch, and publication checkouts. Type `yes` once to remove every listed path, including write-protected files inside those paths.
 
-To also remove this job's Slurm-side result copies, run `export ES2_PD_RECLAIM_RESULTS=1` before the block. The published archive contains the direct shared-cache probe, the verified smoke, and the sweep. Check the shared results directory first for any other attempts you want to keep. Review the printed paths before confirming.
+To also remove this job's Slurm-side result copies, run `export ES2_PD_RECLAIM_RESULTS=1` before the block. The published archive contains the verified smoke and sweep. Check the shared results directory first for any other attempts you want to keep. Review the printed paths before confirming.
 
 ```bash
 (
@@ -355,7 +359,7 @@ To also remove this job's Slurm-side result copies, run `export ES2_PD_RECLAIM_R
   test "$(hostname -s)" = gpu-grad-01
   mountpoint -q /home/slurm/llminference
   github=https://github.com/Kibnelson/evidence_store_2.git
-  ref="refs/heads/results/upstream-pd-mp-1p3d-$job"
+  ref="refs/heads/results/upstream-pd-mp-per-engine-1p3d-$job"
   if ! published="$(git ls-remote --refs --exit-code "$github" "$ref")"; then
     printf 'Publish and verify job %s in Step 8 before reclaiming it.\n' "$job" >&2
     exit 1
@@ -363,8 +367,8 @@ To also remove this job's Slurm-side result copies, run `export ES2_PD_RECLAIM_R
   printf 'Published evidence %s\n' "$published"
 
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  deployment="$workspace/mp"
-  root="/tmp/$(id -un)/es2-upstream-pd/$job/mp"
+  deployment="$workspace/mp-per-engine"
+  root="/tmp/$(id -un)/es2-upstream-pd/$job/mp-per-engine"
   if [[ -d "$root" ]]; then
     exec 9>"$root/.smoke.lock"
     flock -n 9
@@ -397,4 +401,4 @@ To also remove this job's Slurm-side result copies, run `export ES2_PD_RECLAIM_R
 )
 ```
 
-Run `exit` from the GPU shell after reclaiming the files. For the next branch-native benchmark, use a new allocation and follow the [four-GPU P2P runbook](https://github.com/Kibnelson/evidence_store_2/blob/evidence_store_2_upstream_pd_p2p/docs/upstream-pd-mtrag-runbook.md#8-run-p2p-with-one-prefill-and-three-decode-workers).
+Run `exit` from the GPU shell after reclaiming the files.

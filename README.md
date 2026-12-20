@@ -1,8 +1,8 @@
-# EvidenceStore 2 upstream PD with shared LMCache MP
+# EvidenceStore 2 upstream PD with per-engine LMCache MP
 
-This branch runs one prefill worker (P) and one or three decode workers. The workers' `LMCacheMPConnector` instances connect to one node-local `lmcache server` and share its 8 GiB CPU cache. The `NixlConnector` in each worker's `MultiConnector` handles the current request's P-to-D KV transfer. [LMCache MP deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/deployment.rst#L121-L127) · [vLLM NIXL guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/nixl_connector_usage.md)
+This branch runs one prefill worker (P) and three decode workers (D0–D2). Each worker's `LMCacheMPConnector` connects to its own node-local `lmcache server` with a 2 GiB RAM cache. There are four separate servers, and each worker reuses KV from its own server across requests. The `NixlConnector` in each worker's `MultiConnector` handles the current request's P-to-D handoff. [Pinned LMCache PD guide](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst#L20-L48) · [vLLM NIXL guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/nixl_connector_usage.md)
 
-The shared-server wiring follows LMCache's general MP topology. The LMCache PD guide documents `MultiConnector` with one server per worker and is also the reference for the separate-server topology on `evidence_store_2_upstream_pd_p2p`. [LMCache PD guide](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst#L20-L48)
+The official LMCache example uses `vllm-router`. This branch uses vLLM's upstream toy NIXL proxy for the same round-robin routing as the NIXL-only, shared MP, and P2P benchmarks. Its four caches use the same 8 GiB total RAM budget as shared MP and P2P. [Pinned vLLM proxy](third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py) · [Published benchmark reports](docs/upstream-pd-mtrag-runbook.md#published-reports)
 
 | Component | Tracked source files | Verified upstream pin |
 | --- | --- | --- |
@@ -24,23 +24,19 @@ The build uses the tracked source directories inside one disposable EvidenceStor
 ## Repository additions
 
 - The build script compiles vLLM and LMCache from their tracked sources in a job-local Python 3.12 and CUDA 13.2 environment and runs `uv pip check`. The LMCache pin includes an official upstream change that lifts the OpenTelemetry version caps. [Build script](scripts/upstream_pd_build.sh) · [LMCache upstream dependency change](https://github.com/LMCache/LMCache/commit/bb3d7b6e935ae95811e72adf7741a97e816784b3)
-- The launcher sets one loopback gRPC endpoint for all workers, an 8 GiB CPU cache, and 256-token LMCache chunks. It selects CUDA IPC for GPU↔LMCache copies and disables generated-answer offload for the smoke test. NIXL handles the PD handoff.
+- The launcher sets one loopback gRPC endpoint and one HTTP metrics endpoint per cache server. It configures 256-token chunks, LRU eviction, GPU↔LMCache copies over CUDA IPC, and prompt-only offload. Each server has zero L2 adapters. The topology has no coordinator or P2P links. [Launcher](scripts/upstream_pd_smoke.sh)
 - The vLLM and LMCache source trees match the commits above byte-for-byte. The optional source audit checks their Git tree IDs and clean working files. [Source integrity rules](AGENTS.md)
 
 ## Slurm smoke test
 
-Run on `gpu-grad-01` with four allocated GPUs and `ES2_PD_DECODERS=3` for 1P+3D. The two-GPU deployment uses `ES2_PD_DECODERS=1`. The EvidenceStore checkout and its runtime live under `/tmp/$(id -un)/es2-upstream-pd/<job>/mp`. Model and package downloads are shared in `/home/slurm/llminference/$(id -un)/es2-upstream-pd/common/`. Temporary build intermediates go under `mp/build-tmp/<job>/` and results go under `mp/results/<job>/` on that shared mount.
+Run on `gpu-grad-01` with four allocated GPUs and `ES2_PD_DECODERS=3`. The EvidenceStore checkout and its runtime live under `/tmp/$(id -un)/es2-upstream-pd/<job>/mp-per-engine`. Model and package downloads are shared in `/home/slurm/llminference/$(id -un)/es2-upstream-pd/common/`. Temporary build files and results go under `mp-per-engine/build-tmp/<job>/` and `mp-per-engine/results/<job>/` on that shared mount.
 
-The [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md) builds the runtime first and then runs a fixed five-turn Chat conversation in the same allocation. The launcher starts fresh processes for each check.
+The runbook builds the runtime, then runs a fixed five-turn MT-RAG Chat conversation in the same allocation. Each smoke and sweep attempt starts fresh workers and cache servers. [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md)
 
-- `cache-probe/summary.json` verifies a store from engine A and a load from the shared server into engine B’s cold GPU. B must report at least 512 LMCache hit tokens, zero GPU prefix hits, and the same generated token IDs as A.
-- `pd/summary.json` verifies all five frozen MT-RAG prompts and positive NIXL transfers with zero failures. For 1P+3D, it records completed requests and NIXL traffic for D0, D1, and D2.
-- `build-receipt.json`, `source-commit.txt`, and `upstream-pins.tsv` record the runtime and the source revisions. [Replay and pass checks](scripts/upstream_pd_replay.py)
+- `pd/topology.tsv` and the four `pd/cache-*-status.json` files verify that each worker has a distinct, healthy 2 GiB cache endpoint.
+- `pd/summary.json` verifies all five frozen prompts and records completed requests, NIXL transfers, bytes, and failures for D0–D2. Direct reuse from another worker's private CPU cache is unavailable in this deployment.
+- `build-receipt.json` records deployment `mp_per_engine`. The source and launcher receipts identify the project commits and pinned upstream trees.
 
-The source build and both smoke checks passed on `gpu-grad-01` in job `31926`. The cache probe restored 512 tokens in two chunks into the cold decode GPU. The five-turn PD replay recorded five NIXL transfers with zero failures.
+Step 6 replays 5, 10, and 20 concurrent conversations. The report combines native queue and GPU KV metrics with lookup, CPU store, and GPU restore evidence for all four LMCache servers. [Concurrent replay and reporting](docs/upstream-pd-mtrag-runbook.md#6-run-5-10-and-20-concurrent-conversations)
 
-Step 6 of the runbook replays 5, 10, and 20 concurrent conversations. The report combines native queue and GPU KV metrics with shared LMCache lookup, CPU store, and GPU restore evidence. It can also compare against the matching NIXL-only cohort. [Concurrent replay and reporting](docs/upstream-pd-mtrag-runbook.md#6-run-5-10-and-20-concurrent-conversations)
-
-Step 8 publishes the completed 1P+3D report, smoke probe, and checksummed raw evidence to a job-specific results branch. Verify the GitHub readback before reclaiming the job files. [Publish and verify the report](docs/upstream-pd-mtrag-runbook.md#8-publish-the-report-to-github-and-verify-a-fresh-pull)
-
-Job `31926` completed all three load levels. The shared cache found CPU matches at each level and recorded zero GPU restores during concurrent PD. [Shared MP and NIXL-only results](reports/upstream-pd/mp-concurrent-31926/README.md)
+Step 8 publishes the completed 1P+3D report and checksummed smoke and sweep evidence to a job-specific results branch. Verify the GitHub readback before reclaiming the job files. [Publish and verify the report](docs/upstream-pd-mtrag-runbook.md#8-publish-the-report-to-github-and-verify-a-fresh-pull)

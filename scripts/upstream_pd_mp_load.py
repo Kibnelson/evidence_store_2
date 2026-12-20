@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Replay concurrent MT-RAG conversations and capture native vLLM and LMCache metrics."""
+"""Replay concurrent MT-RAG conversations with one LMCache MP server per engine."""
 
 import argparse
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 import gzip
 import json
 from pathlib import Path
-import re
 from threading import Barrier, Event
 import time
 from urllib.request import ProxyHandler, build_opener
@@ -116,39 +115,6 @@ def cache_drained(payload):
     ) and transfers[PREFETCH_GAUGE] == 0
 
 
-def cache_worker_deltas(before, after, results, workers):
-    roles = {}
-    for role in workers:
-        log = (results / f"{role}.log").read_text(errors="replace")
-        ids = set(re.findall(r"LMCache MP worker adapter created with instance_id=(\d+)", log))
-        if len(ids) == 1:
-            roles[ids.pop()] = role
-    if len(roles) != len(workers):
-        return {}
-
-    native_labels = {
-        "lmcache_mp_l0_l1_store_throughput_GB_per_second_count": "engine_id",
-        "lmcache_mp_num_chunks_loaded_total": "worker_id",
-    }
-
-    def totals(payload):
-        counts = {role: {CACHE_COUNTERS[name]: 0 for name in native_labels}
-                  for role in (*roles.values(), "unattributed")}
-        for family in text_string_to_metric_families(payload):
-            for sample in family.samples:
-                if sample.name in native_labels:
-                    role = roles.get(sample.labels.get(native_labels[sample.name]), "unattributed")
-                    counts[role][CACHE_COUNTERS[sample.name]] += int(sample.value)
-        return counts
-
-    initial, final = totals(before), totals(after)
-    deltas = {role: {key: value - initial[role][key] for key, value in counts.items()}
-              for role, counts in final.items()}
-    if any(value < 0 for counts in deltas.values() for value in counts.values()):
-        raise ValueError("An LMCache worker counter reset during concurrent replay")
-    return deltas
-
-
 def completed_requests(payload, role):
     # The same vLLM counter includes stopped, aborted, and failed requests.
     counts = [
@@ -180,14 +146,13 @@ def replay_conversation(conversation, proxy_port, output, start, stop):
 
 
 def run(args):
-    num_decoders = len(args.decode_port)
-    if num_decoders not in (1, 3):
-        raise ValueError("Specify one or three decoder ports")
-    decoder_roles = ("decode",) if num_decoders == 1 else ("decode0", "decode1", "decode2")
+    decoder_roles = ("decode0", "decode1", "decode2")
     engine_ports = {"prefill": args.prefill_port, **dict(zip(decoder_roles, args.decode_port, strict=True))}
-    ports = engine_ports | {"lmcache": args.cache_port}
+    cache_roles = {role: f"lmcache_{role}" for role in engine_ports}
+    cache_ports = dict(zip(cache_roles.values(), args.worker_cache_ports, strict=True))
+    ports = engine_ports | cache_ports
     if len(set(ports.values()) | {args.proxy_port}) != len(ports) + 1:
-        raise ValueError("Use a distinct port for each worker, shared cache server, and proxy")
+        raise ValueError("Use a distinct port for each worker, LMCache server, and proxy")
     conversations, cohort_digest = load_conversations(
         args.manifest, args.cohort, args.conversations, args.max_context
     )
@@ -202,8 +167,9 @@ def run(args):
     stop = Event()
     with gzip.open(results / "native-metrics.jsonl.gz", "wt", compresslevel=1) as stream:
         before = scrape(http, ports, stream, "before", peaks)
-        if CACHE_GAUGES[0] not in peaks["lmcache"]:
-            raise ValueError("Shared LMCache did not expose its native L1 memory gauge")
+        for role in cache_ports:
+            if CACHE_GAUGES[0] not in peaks[role]:
+                raise ValueError(f"{role} did not expose its native L1 memory gauge")
         with ThreadPoolExecutor(max_workers=len(conversations)) as executor:
             futures = []
             try:
@@ -229,9 +195,11 @@ def run(args):
         time.sleep(2)
         after = scrape(http, ports, stream, "after", peaks)
         deadline = time.monotonic() + 15
-        while not cache_drained(after["lmcache"]) and time.monotonic() < deadline:
+        drained = all(cache_drained(after[role]) for role in cache_ports)
+        while not drained and time.monotonic() < deadline:
             time.sleep(1)
             after = scrape(http, ports, stream, "after", peaks)
+            drained = all(cache_drained(after[role]) for role in cache_ports)
 
     verified = [future.result() for future in futures]
     turns_verified = sum(len(row["turns"]) for row in verified)
@@ -247,19 +215,29 @@ def run(args):
         decoder_nixl[role] = delta
     nixl = {key: sum(delta[key] for delta in decoder_nixl.values())
             for key in ("bytes", "transfers", "failures")}
-    if not any(sample.name == CACHE_GAUGES[0]
-               for family in text_string_to_metric_families(after["lmcache"])
-               for sample in family.samples):
-        raise ValueError("Shared LMCache L1 gauge disappeared from the final scrape")
-    cache = counter_deltas(before["lmcache"], after["lmcache"], CACHE_COUNTERS, lazy=True)
+    cache_deltas = {}
+    for worker, role in cache_roles.items():
+        if not any(sample.name == CACHE_GAUGES[0]
+                   for family in text_string_to_metric_families(after[role])
+                   for sample in family.samples):
+            raise ValueError(f"{role} L1 memory gauge disappeared from the final scrape")
+        cache = counter_deltas(before[role], after[role], CACHE_COUNTERS, lazy=True)
+        cache_deltas[worker] = {name: int(value) for name, value in cache.items()}
     engines = {
         role: counter_deltas(before[role], after[role], ENGINE_COUNTERS)
         for role in engine_ports
     }
+    decoder_completed = {
+        role: completed_requests(after[role], role) - completed_requests(before[role], role)
+        for role in decoder_roles
+    }
+    if any(count <= 0 for count in decoder_completed.values()) or sum(decoder_completed.values()) != turns_verified:
+        raise ValueError(f"Decoder completion deltas {decoder_completed} do not account for "
+                         f"all {turns_verified} verified turns across the three decoders")
     report = {
-        "deployment": "mp",
+        "deployment": "mp_per_engine",
         "num_prefillers": 1,
-        "num_decoders": num_decoders,
+        "num_decoders": len(decoder_roles),
         "routing_policy": "round-robin",
         "layout": "chat",
         "model": MODEL,
@@ -267,7 +245,7 @@ def run(args):
         "max_model_len": args.max_context,
         "gpu_memory_utilization": args.gpu_memory_utilization,
         "lmcache_cpu_capacity_gib": 8,
-        "lmcache_cpu_capacity_gib_per_cache": 8,
+        "lmcache_cpu_capacity_gib_per_cache": 2,
         "lmcache_chunk_tokens": 256,
         "cohort_sha256": cohort_digest,
         "concurrent_conversations": args.conversations,
@@ -276,29 +254,21 @@ def run(args):
         "metrics_scrape_interval_seconds": SCRAPE_INTERVAL_SECONDS,
         "peak_native_gauges": peaks,
         "engine_metrics_delta": engines,
-        "shared_lmcache_delta": {key: int(value) for key, value in cache.items()},
-        "shared_lmcache_worker_delta": cache_worker_deltas(before["lmcache"], after["lmcache"], results, engine_ports),
-        "lmcache_transfers_drained": cache_drained(after["lmcache"]),
+        "lmcache_delta_by_worker": cache_deltas,
+        "lmcache_transfers_drained": drained,
+        "decoder_completed_requests": decoder_completed,
         "decoder_nixl_delta": decoder_nixl,
         "run_nixl_delta": nixl,
         "conversations": verified,
     }
-    if num_decoders == 3:
-        decoder_completed = {
-            role: completed_requests(after[role], role) - completed_requests(before[role], role)
-            for role in decoder_roles
-        }
-        if any(count <= 0 for count in decoder_completed.values()) or sum(decoder_completed.values()) != turns_verified:
-            raise ValueError(f"Decoder completion deltas {decoder_completed} do not account for "
-                             f"all {turns_verified} verified turns across the three decoders")
-        report["decoder_completed_requests"] = decoder_completed
     write_report(results / "summary.json", report)
     for role in engines:
         peak = peaks[role].get("vllm:num_requests_waiting")
         print(f"{role} peak sampled waiting requests: {peak if peak is not None else 'unavailable'}")
-    print(f"Shared LMCache: {int(cache['lookup_hit_tokens']):,} lookup-hit tokens, "
-          f"{int(cache['chunks_written_to_cpu']):,} chunks written to CPU, "
-          f"{int(cache['chunks_loaded_to_gpu']):,} chunks restored to GPU")
+    for role, cache in cache_deltas.items():
+        print(f"{role} LMCache: {cache['lookup_hit_tokens']:,} lookup-hit tokens, "
+              f"{cache['chunks_written_to_cpu']:,} chunks written to CPU, "
+              f"{cache['chunks_loaded_to_gpu']:,} chunks restored to GPU")
 
 
 def main():
@@ -306,9 +276,10 @@ def main():
     parser.add_argument("manifest", type=Path)
     parser.add_argument("results", type=Path)
     parser.add_argument("proxy_port", type=int)
-    parser.add_argument("decode_port", type=int, nargs="+")
+    parser.add_argument("decode_port", type=int, nargs=3)
     parser.add_argument("--prefill-port", type=int, required=True)
-    parser.add_argument("--cache-port", type=int, required=True)
+    parser.add_argument("--worker-cache-ports", type=int, nargs=4, required=True,
+                        metavar=("P", "D0", "D1", "D2"), help="LMCache HTTP metrics ports in engine order")
     parser.add_argument("--cohort", type=Path, required=True)
     parser.add_argument("--conversations", type=int, choices=(1, 5, 10, 20), required=True)
     parser.add_argument("--max-context", type=int, required=True)
