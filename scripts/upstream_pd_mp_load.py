@@ -157,6 +157,7 @@ def run(args):
         args.manifest, args.cohort, args.conversations, args.max_context
     )
     results = args.results
+    router = json.loads((results / "router.json").read_text())
     peaks = {role: {} for role in ports}
     outputs = [results / "conversations" / row["conversation_id"] for row in conversations]
     for output in outputs:
@@ -231,14 +232,17 @@ def run(args):
         role: completed_requests(after[role], role) - completed_requests(before[role], role)
         for role in decoder_roles
     }
-    if any(count <= 0 for count in decoder_completed.values()) or sum(decoder_completed.values()) != turns_verified:
+    completions = decoder_completed.values()
+    if (sum(completions) != turns_verified or min(completions) <= 0
+            or max(completions) - min(completions) > 1):
         raise ValueError(f"Decoder completion deltas {decoder_completed} do not account for "
-                         f"all {turns_verified} verified turns across the three decoders")
+                         f"an even round-robin split of {turns_verified} verified turns")
     report = {
         "deployment": "mp_per_engine",
         "num_prefillers": 1,
         "num_decoders": len(decoder_roles),
         "routing_policy": "round-robin",
+        "router": {key: router[key] for key in ("implementation", "version")},
         "layout": "chat",
         "model": MODEL,
         "model_revision": MODEL_REVISION,

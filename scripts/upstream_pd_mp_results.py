@@ -50,7 +50,7 @@ METRIC_LINE = re.compile(r"^([^\s{#]+)(?:\{([^}]*)\})?\s+(\S+)")
 SUCCESS_REASON = re.compile(r'(?:^|,)\s*finished_reason="(?:length|stop)"(?:,|$)')
 PROVENANCE = ("source-commit.txt", "launcher-commit.txt", "upstream-pins.tsv", "build-receipt.json",
               "deployment.txt", "gpus.csv", "packages.txt")
-CACHE_EVIDENCE = ("topology.tsv", "summary.json", *(f"cache-{role}-status.json" for role in ENGINES))
+CACHE_EVIDENCE = ("topology.tsv", "summary.json", "router.json", *(f"cache-{role}-status.json" for role in ENGINES))
 PART_BYTES = 40 * 1024**2
 
 
@@ -105,6 +105,7 @@ def verify_per_engine_caches(phase):
                 and storage["l1_capacity_bytes_by_backend"] == {"dram": 2 * 1024**3}
                 and storage["num_l2_adapters"] == 0,
                 f"Expected one healthy private 2 GiB DRAM LMCache in {path}")
+    return [f"http://127.0.0.1:{row['api_port']}" for row in topology]
 
 
 def verify_response(path, ids):
@@ -151,7 +152,23 @@ def verify_attempt(attempt, summary, count, job, cohort, expected_pins):
     }
     require(all(summary.get(key) == value for key, value in settings.items()), f"Replay settings differ in {attempt}")
     validate_run(pd / "summary.json", summary, count, per_engine_mp=True)
-    verify_per_engine_caches(pd)
+    prefill, *decoders = verify_per_engine_caches(pd)
+    router = read_json(pd / "router.json")
+    version = receipt["versions"]["vllm-router"]
+    args = router["args"]
+    readiness = router["readiness"]
+    require(summary["router"] == {"implementation": "vllm-router", "version": version}
+            and router["implementation"] == "vllm-router" and router["version"] == version
+            and f"vllm-router=={version}" in (attempt / "packages.txt").read_text().splitlines()
+            and readiness["prefill"] == {"healthy": 1, "total": 1}
+            and readiness["decode"] == {"healthy": 3, "total": 3}
+            and "--vllm-pd-disaggregation" in args and "--disable-retries" in args
+            and [value for flag, value in zip(args, args[1:]) if flag == "--kv-connector"] == ["nixl"]
+            and [value for flag, value in zip(args, args[1:]) if flag == "--policy"] == ["round_robin"]
+            and [value for flag, value in zip(args, args[1:]) if flag == "--prefill"] == [prefill]
+            and [value for flag, value in zip(args, args[1:]) if flag == "--decode"] == decoders
+            and (pd / "router.log").stat().st_size > 0,
+            f"Expected a pinned round-robin vLLM Router for the worker endpoints in {attempt}")
 
     expected = []
     for conversation in cohort["conversations"][:count]:
@@ -176,8 +193,9 @@ def verify_attempt(attempt, summary, count, job, cohort, expected_pins):
         require(delta == nixl[role] and delta["transfers"] > 0 and delta["bytes"] > 0 and delta["failures"] == 0
                 and replies == completed[role] > 0, f"Unverified NIXL or completed requests in {attempt}/{role}")
     summed = {key: sum(nixl[role][key] for role in DECODERS) for key in ("bytes", "transfers", "failures")}
-    require(summary["run_nixl_delta"] == summed and sum(completed.values()) == turns,
-            f"Decoder totals differ from verified turns or aggregate NIXL counters in {attempt}")
+    counts = completed.values()
+    require(summary["run_nixl_delta"] == summed and sum(counts) == turns and max(counts) - min(counts) <= 1,
+            f"Expected a round-robin split of verified turns and matching aggregate NIXL counters in {attempt}")
     metrics = CACHE_METRICS | {CACHE_MEMORY: CACHE_MEMORY, CACHE_PREFETCH: CACHE_PREFETCH}
     cache = summary["lmcache_delta_by_worker"]
     require(cache.keys() == set(ENGINES), f"Expected a cache receipt for every worker in {attempt}")
@@ -229,7 +247,8 @@ def write_readme(package, job, attempts, receipt, gpus, archive_name):
         f"requests. NIXL recorded {smoke_summary['run_nixl_delta']['transfers']} transfers and "
         f"{smoke_summary['run_nixl_delta']['failures']} failures. "
         f"[Smoke summary](evidence/{smoke}/pd/summary.json) · "
-        f"[Worker topology](evidence/{smoke}/pd/topology.tsv)", "",
+        f"[Worker topology](evidence/{smoke}/pd/topology.tsv) · "
+        f"[Router version and command](evidence/{smoke}/pd/router.json)", "",
         " · ".join(f"[{role} cache status](evidence/{smoke}/pd/cache-{role}-status.json)" for role in ENGINES), "",
         "## Concurrent campaign", "", body.rstrip(), "",
     ]

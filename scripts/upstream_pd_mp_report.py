@@ -285,11 +285,13 @@ def mean_ms(metrics, metric):
 def render(output, mp, nixl):
     reference = next(iter(mp.values()))[1]
     _, decoders, routing = topology(reference)
+    router = reference.get("router")
+    router_label = f"`{router['implementation']}=={router['version']}`" if router else "the upstream example proxy"
     lines = [
         "# Concurrent PD with per-engine LMCache MP",
         "",
         "The replay starts the selected conversations together and sends each conversation's turns in order.",
-        f"One prefill worker and {decoders} decode workers use {routing} routing. "
+        f"One prefill worker and {decoders} decode workers use {routing} routing through {router_label}. "
         f"Each worker has its own {reference['lmcache_cpu_capacity_gib_per_cache']} GiB LMCache CPU cache "
         f"with {reference['lmcache_chunk_tokens']}-token chunks. Total cache capacity is "
         f"{reference['lmcache_cpu_capacity_gib']} GiB. Each server serves only its own engine.",
@@ -300,6 +302,9 @@ def render(output, mp, nixl):
         "## Concurrent PD",
         "",
     ]
+    if any(summary.get("router") != router for _, summary in nixl.values()):
+        lines.extend(["The NIXL-only comparison uses a different router implementation or version. "
+                      "The comparison includes routing differences alongside cache differences.", ""])
     headers = ["Conversations", "Verified turns", "Prompt tokens", "NIXL transfers", "NIXL GiB",
                "NIXL failures", "Cache transfers drained"]
     rows = []
@@ -433,6 +438,8 @@ def main():
             path, summary = mp[cohort]
             receipts = validate_run(path, summary, cohort, per_engine_mp=True)
             validate_context(reference, summary, path)
+            if summary.get("router") != reference.get("router"):
+                raise ValueError(f"{path}: router differs from {reference_path}")
             if receipts != all_receipts[:cohort]:
                 raise ValueError(f"{path}: ordered prompt receipts are not a prefix of {reference_path}")
         nixl = collect_nixl(args.nixl, mp) if args.nixl else {}

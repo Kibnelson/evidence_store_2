@@ -1,12 +1,12 @@
 # Test upstream PD with one LMCache MP server per worker
 
-Run one prefill worker and three decode workers. Each worker connects to its own node-local 2 GiB LMCache MP server, for 8 GiB of RAM across the four servers. The caches are independent. Each serves its own worker's offload and prefix reuse. Every worker uses `MultiConnector` with `NixlConnector` for the current request's handoff and `LMCacheMPConnector` for cross-request reuse. The official LMCache manual uses `vllm-router`. This benchmark uses vLLM's upstream toy NIXL proxy to match the other three branch runs, with round-robin decode routing. [Pinned LMCache PD guide](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst#L20-L48) · [Pinned vLLM proxy](../third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py)
+Run one prefill worker and three decode workers. Each worker connects to its own node-local 2 GiB LMCache MP server, for 8 GiB of RAM across the four servers. The caches are independent. Each serves its own worker's offload and prefix reuse. Every worker uses `MultiConnector` with `NixlConnector` for the current request's handoff and `LMCacheMPConnector` for cross-request reuse. Standalone `vllm-router` fronts the workers with `--vllm-pd-disaggregation` and `--policy round_robin`. It routes requests to P and rotates among D0–D2. [Pinned LMCache PD guide](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst#L20-L48) · [vLLM Router PD guide](https://github.com/vllm-project/router#prefill-decode-disaggregation)
 
 The smoke replays the same five frozen Chat turns as the other deployments, from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
 ## Published reports
 
-Open the report for a Slurm job to find its measurements, evidence links, and archive. The 1P+3D column lists the runs built and launched from each deployment's own branch.
+Open the report for a Slurm job to find its measurements, evidence links, and archive. The 1P+3D column lists the runs built and launched from each deployment's own branch. The historical runs below used vLLM's example proxy.
 
 | Deployment | 1P+3D | 1P+1D |
 | --- | --- | --- |
@@ -30,6 +30,7 @@ The checkout, installed extensions, build receipts, and Python environment live 
   source/             EvidenceStore checkout with both upstream source trees
   build.log           build output
   build-receipt.json  runtime and source provenance
+  packages.txt       installed package versions
   runtime-ready       project commit for this runtime
 ```
 
@@ -160,7 +161,7 @@ For an optional source audit before the build, run the verifier from the job che
 
 ## 4. Build the runtime from source
 
-The build compiles vLLM and LMCache from the tracked job checkout. It uses `uv`, GCC and G++ 13 or newer, CUDA 13.2 build dependencies, and network access for packages and pinned native dependencies. Step 4 puts temporary build intermediates and wheel staging under `/home/slurm/llminference`. The checkout, installed native extensions, and virtual environment still need node-local `/tmp` space. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
+The build compiles vLLM and LMCache from the tracked job checkout and installs `vllm-router==0.1.17` into the job virtual environment. It uses `uv`, GCC and G++ 13 or newer, CUDA 13.2 build dependencies, and network access for packages and pinned native dependencies. Step 4 puts temporary build intermediates and wheel staging under `/home/slurm/llminference`. The checkout, installed native extensions, and virtual environment still need node-local `/tmp` space. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
 
 ```bash
 (
@@ -184,7 +185,7 @@ Once the build succeeds, keep the allocation open for the smoke test. A subseque
 
 ## 5. Run the five-turn smoke test
 
-The smoke starts four fresh workers and four private LMCache servers. It checks cache readiness, records each status, and replays all five frozen turns through the upstream proxy. D0, D1, and D2 report native request completions and NIXL transfers. Each cache serves one GPU worker, and direct reuse from another worker's CPU cache is unavailable in this deployment. The first start may download the pinned model to `common/`. The smoke uses 90% GPU memory utilization and one active sequence per worker. Set `ES2_PD_PORT_BASE` if the default loopback range is busy. A retry starts fresh serving processes in the same runtime. [Smoke launcher](../scripts/upstream_pd_smoke.sh)
+The smoke starts four fresh workers and four private LMCache servers. It records cache status, waits for the router to report all four workers healthy, and replays all five frozen turns through `vllm-router`. Round-robin should split the five completions as 2, 2, and 1 in some order across D0–D2. Each decoder must record NIXL transfers. The launcher saves the router configuration and readiness in `pd/router.json` and logs in `pd/router.log`. The first start may download the pinned model to `common/`. The smoke uses 90% GPU memory utilization and one active sequence per worker. Set `ES2_PD_PORT_BASE` if the default loopback range is busy. A retry starts fresh serving processes in the same runtime. [Smoke launcher](../scripts/upstream_pd_smoke.sh)
 
 ```bash
 (
@@ -202,7 +203,7 @@ The smoke starts four fresh workers and four private LMCache servers. It checks 
 
 ## 6. Run 5, 10, and 20 concurrent conversations
 
-Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers and private LMCache servers. The workers use a 4,096-token context and vLLM's default scheduler limits. Decode routing is round-robin. LMCache uses 256-token chunks and four 2 GiB RAM caches, the same 8 GiB total budget as shared MP and P2P. The launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [Four-GPU NIXL baseline](https://github.com/Kibnelson/evidence_store_2/blob/75c8a95345d659f7fee75048e6d2b56349363373/reports/upstream-pd/nixl-1p3d-32114/README.md)
+Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers, private LMCache servers, and a router. The workers use a 4,096-token context and vLLM's default scheduler limits. The router runs with `--policy round_robin`. LMCache uses 256-token chunks and four 2 GiB RAM caches, the same 8 GiB total budget as shared MP and P2P. The launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [Four-GPU NIXL baseline](https://github.com/Kibnelson/evidence_store_2/blob/75c8a95345d659f7fee75048e6d2b56349363373/reports/upstream-pd/nixl-1p3d-32114/README.md)
 
 Run in the same allocation after the smoke in Step 5 passes. Use the launcher and runtime from this branch checkout. Both commits are recorded in the results.
 
@@ -238,7 +239,7 @@ Run in the same allocation after the smoke in Step 5 passes. Use the launcher an
 - Each `results.*/pd` contains native Prometheus scrapes from P, D0–D2, and all four caches. `native-metrics.jsonl.gz` stores the time series. Files such as `lmcache_prefill-before.prom` and `lmcache_decode0-after.prom` retain the endpoint snapshots. `topology.tsv` records each worker's GPU and private cache endpoint. The summary reports native completions and NIXL transfers, bytes, and failures per decoder.
 - Per-cache metrics show lookup requests and matches, chunks written into CPU, chunks restored to a GPU, and peak CPU cache occupancy. A lookup match can occur while NIXL supplies the request's KV. The loaded-chunk counter shows whether LMCache actually restored it to a GPU. [Pinned LMCache metric definitions](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/observability/metrics.rst)
 - Both connectors can check a request. The first connector with a match supplies the external KV. NIXL comes first on D, and its local LMCache can supply a match when NIXL offers no tokens. [Pinned vLLM connector selection](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/vllm/distributed/kv_transfer/kv_connector/v1/multi_connector.py#L492-L539)
-- To compare against job 32114, pass its published `evidence/concurrent-1p3d.7QXhe1` directory to `upstream_pd_mp_report.py --nixl`. The reporter checks matching topology, routing, model, and ordered prompt receipts. [Report script](../scripts/upstream_pd_mp_report.py)
+- To compare against job 32114, pass its published `evidence/concurrent-1p3d.7QXhe1` directory to `upstream_pd_mp_report.py --nixl`. That historical comparison includes the switch from vLLM's example proxy to the standalone router. The reporter checks the topology, routing policy, model, and ordered prompt receipts. [Report script](../scripts/upstream_pd_mp_report.py)
 
 ## 7. Review the results
 
@@ -246,21 +247,22 @@ For the concurrent campaign, read `README.md` from the campaign directory printe
 
 ```bash
 read -r -p 'Smoke results directory: ' results
-cat "$results/pd/summary.json" "$results/pd/topology.tsv"
+cat "$results/pd/summary.json" "$results/pd/topology.tsv" "$results/pd/router.json"
 cat "$results"/pd/cache-{prefill,decode0,decode1,decode2}-status.json
 cat "$results/source-commit.txt" "$results/launcher-commit.txt" "$results/upstream-pins.tsv" "$results/gpus.csv"
 cat "$results/build-receipt.json"
+grep -F "vllm-router==" "$results/packages.txt"
 ```
 
 - The topology lists four distinct cache endpoints. Each status reports a 2 GiB DRAM cache with 256-token chunks and zero L2 adapters. The deployment runs without a coordinator or peer connections.
 - Fresh workers replay all five turns. Each decoder records positive NIXL traffic with zero failures, and native completion counts sum to five.
-- The build receipt records deployment `mp_per_engine`, the runtime source commit, and the upstream source pins. The launcher commit is recorded alongside it.
+- Verify the router version in `build-receipt.json` and `packages.txt`. Inspect `pd/router.json` for the round-robin policy and `pd/router.log` for startup and runtime logs. The build receipt also records the deployment, runtime source commit, and upstream source pins.
 
 If a check fails, inspect the logs and metrics in this results directory. Rerun Step 5 after addressing a serving or replay issue.
 
 ## 8. Publish the report to GitHub and verify a fresh pull
 
-Run this block in the GPU shell after the sweep completes. It uses `$SLURM_JOB_ID` to find the completed smoke and 5-, 10-, and 20-conversation campaign on `/home/slurm/llminference`. From a different shell with the shared mount, set `ES2_PD_RESULTS_JOB` to the completed job ID first. The packager checks the build and launcher receipts, frozen prompts, isolated cache topology, per-cache metrics, and each decoder's NIXL counters. It writes a report, summary JSONs, and a checksummed raw archive named `mp-per-engine-1p3d-<job>.tar.gz.part-*`. The push uses your GitHub SSH credentials.
+Run this block in the GPU shell after the sweep completes. It uses `$SLURM_JOB_ID` to find the completed smoke and 5-, 10-, and 20-conversation campaign on `/home/slurm/llminference`. From a different shell with the shared mount, set `ES2_PD_RESULTS_JOB` to the completed job ID first. The packager checks the build and launcher receipts, router configuration, frozen prompts, isolated cache topology, per-cache metrics, and each decoder's NIXL counters. It writes a report, summary JSONs, and a checksummed raw archive named `mp-per-engine-1p3d-<job>.tar.gz.part-*`. The push uses your GitHub SSH credentials.
 
 ```bash
 (
