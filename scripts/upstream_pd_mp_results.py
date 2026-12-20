@@ -13,7 +13,7 @@ import shutil
 import tarfile
 from tempfile import TemporaryDirectory
 
-from upstream_pd_mp_report import render, validate_run
+from upstream_pd_mp_report import STORAGE_MODES, render, storage_mode, validate_run
 
 
 RUNS = {1: (5, 2048), 5: (34, 4096), 10: (69, 4096), 20: (147, 4096)}
@@ -44,6 +44,17 @@ CACHE_METRICS = {
     "lmcache_mp_num_submitted_retrieves_total": "retrieve_requests_submitted",
     "lmcache_mp_num_finished_retrieves_total": "retrieve_requests_finished",
 }
+L2_METRICS = {
+    "lmcache_mp_l2_store_completed_objects_chunks_total": "store_chunks_completed",
+    "lmcache_mp_l2_store_throughput_GB_per_second_count": "store_io_samples",
+    "lmcache_mp_l2_prefetch_load_completed_chunks_total": "prefetch_chunks_loaded",
+    "lmcache_mp_lookup_hit_l2_tokens_total": "lookup_hit_tokens",
+}
+PROBE_METRICS = {
+    "lmcache_mp_l2_store_completed_objects_chunks_total": "l2_chunks_stored",
+    "lmcache_mp_l2_prefetch_load_completed_chunks_total": "l2_chunks_loaded",
+    "lmcache_mp_num_chunks_loaded_total": "gpu_chunks_restored",
+}
 CACHE_MEMORY = "lmcache_mp_l1_memory_usage_bytes"
 CACHE_PREFETCH = "lmcache_mp_active_prefetch_jobs"
 METRIC_LINE = re.compile(r"^([^\s{#]+)(?:\{([^}]*)\})?\s+(\S+)")
@@ -71,12 +82,17 @@ def read_json(path):
     return json.loads(path.read_bytes())
 
 
-def read_metrics(path, metrics):
+def read_metrics(path, metrics, cache_salt=None):
     totals = {}
+    salt_pattern = None if cache_salt is None else re.compile(
+        rf'(?:^|,)\s*cache_salt="{re.escape(cache_salt)}"(?:,|$)'
+    )
     with path.open(encoding="utf-8") as stream:
         for line in stream:
             match = METRIC_LINE.match(line)
             if not match or match[1] not in metrics:
+                continue
+            if salt_pattern is not None and not salt_pattern.search(match[2] or ""):
                 continue
             field = metrics[match[1]]
             if field == "completed" and not SUCCESS_REASON.search(match[2] or ""):
@@ -87,7 +103,47 @@ def read_metrics(path, metrics):
     return totals
 
 
-def verify_per_engine_caches(phase):
+def verify_storage(phase, summary):
+    mode = storage_mode(summary)
+    path = phase / "storage.json"
+    if not path.is_file():
+        require("storage_mode" not in summary and mode == "memory", f"Missing storage receipt in {phase}")
+        return {role: None for role in ENGINES}
+
+    receipt = read_json(path)
+    require(receipt["mode"] == summary["storage_mode"], f"Storage mode differs in {path}")
+    adapters = receipt["adapters"]
+    require(adapters.keys() == set(ENGINES), f"Storage receipt must describe all four servers in {path}")
+    if mode == "memory":
+        require(receipt["l2_root"] is None and all(adapter is None for adapter in adapters.values()),
+                f"Memory mode must have four DRAM-only caches in {path}")
+        return adapters
+
+    root = Path(receipt["l2_root"])
+    require(root.is_absolute() and ".." not in root.parts and not root.is_relative_to(phase.parent),
+            f"Expected an absolute L2 scratch directory outside the attempt in {path}")
+    shared = mode == "shared-l2"
+    bases, temp_dirs = set(), set()
+    for role, adapter in adapters.items():
+        base = Path(adapter["base_path"])
+        temp_dir = Path(adapter["relative_tmp_dir"])
+        require(adapter["type"] == "fs" and adapter["shared"] is shared
+                and base.is_relative_to(root) and ".." not in base.parts
+                and len(temp_dir.parts) == 1 and not temp_dir.is_absolute() and temp_dir.name != "..",
+                f"Expected a filesystem L2 adapter under {root} for {role} in {path}")
+        bases.add(base)
+        temp_dirs.add(base / temp_dir)
+    require(len(bases) == (1 if shared else len(ENGINES)) and len(temp_dirs) == len(ENGINES),
+            f"Wrong number of L2 data or temporary directories for {mode} in {path}")
+    usage = summary["l2_disk_usage"]
+    require(usage.keys() == {str(base) for base in bases}
+            and sum(entry["files"] for entry in usage.values()) > 0
+            and sum(entry["bytes"] for entry in usage.values()) > 0,
+            f"Expected nonempty L2 data files in the configured directories in {path}")
+    return adapters
+
+
+def verify_per_engine_caches(phase, summary):
     with (phase / "topology.tsv").open(newline="") as stream:
         topology = list(csv.DictReader(stream, delimiter="\t"))
     endpoint_columns = ("api_port", "lmcache_port", "lmcache_http_port")
@@ -95,17 +151,30 @@ def verify_per_engine_caches(phase):
             and len({row["gpu"] for row in topology if row["gpu"]}) == 4
             and len({int(row[column]) for row in topology for column in endpoint_columns}) == 12,
             f"Expected four distinct GPU workers and private LMCache endpoints in {phase}")
+    adapters = verify_storage(phase, summary)
+    statuses = {}
     for role in ENGINES:
-        path = phase / f"cache-{role}-status.json"
-        status = read_json(path)
-        storage = status["storage_manager"]
-        require(status["is_healthy"] is True and status["engine_type"] == "MPCacheServer"
-                and status["chunk_size"] == 256 and status["p2p_enabled"] is False
-                and len(status["registered_gpu_ids"]) == 1
-                and storage["l1_capacity_bytes_by_backend"] == {"dram": 2 * 1024**3}
-                and storage["num_l2_adapters"] == 0,
-                f"Expected one healthy private 2 GiB DRAM LMCache in {path}")
-    return [f"http://127.0.0.1:{row['api_port']}" for row in topology]
+        adapter = adapters[role]
+        status_paths = [phase / f"cache-{role}-status.json"]
+        if "storage_mode" in summary:
+            status_paths.append(phase / f"cache-{role}-final-status.json")
+        for path in status_paths:
+            status = read_json(path)
+            storage = status["storage_manager"]
+            l2 = storage["l2_adapters"]
+            expected_count = int(adapter is not None)
+            require(status["is_healthy"] is True and status["engine_type"] == "MPCacheServer"
+                    and status["chunk_size"] == 256 and status["p2p_enabled"] is False
+                    and len(status["registered_gpu_ids"]) == 1
+                    and storage["l1_capacity_bytes_by_backend"] == {"dram": 2 * 1024**3}
+                    and storage["num_l2_adapters"] == len(l2) == expected_count,
+                    f"Expected a healthy private 2 GiB DRAM cache with {expected_count} L2 adapters in {path}")
+            if adapter is not None:
+                require(l2[0]["is_healthy"] is True and l2[0]["type"] == "FSL2Adapter"
+                        and l2[0]["base_path"] == adapter["base_path"],
+                        f"Filesystem L2 status differs from its storage receipt in {path}")
+            statuses[role] = status
+    return [f"http://127.0.0.1:{row['api_port']}" for row in topology], statuses
 
 
 def verify_response(path, ids):
@@ -114,9 +183,53 @@ def verify_response(path, ids):
     require(choice["prompt_token_ids"] == ids and reply["usage"]["prompt_tokens"] == len(ids)
             and len(choice["token_ids"]) == 8,
             f"Raw response differs from the frozen prompt or output budget in {path}")
+    return reply
 
 
-def verify_attempt(attempt, summary, count, job, cohort, expected_pins):
+def verify_l2_probe(smoke, turn, mode):
+    pd = smoke / "pd"
+    probe = pd / "l2-probe"
+    receipt = read_json(probe / "summary.json")
+    adapters = read_json(pd / "storage.json")["adapters"]
+    reuse_role = "prefill" if mode == "independent-l2" else "decode0"
+    ids = turn["token_ids"]
+    chunks = len(ids) // 256
+    salt = receipt["cache_salt"]
+    require(isinstance(salt, str) and bool(salt), f"Missing isolated probe cache salt in {probe}")
+    require(receipt["storage_mode"] == mode and receipt["seed_role"] == "prefill"
+            and receipt["seed_path"] == adapters["prefill"]["base_path"]
+            and receipt["reuse_role"] == reuse_role and receipt["reuse_path"] == adapters[reuse_role]["base_path"]
+            and receipt["prompt_tokens"] == len(ids) and receipt["prompt_sha256"] == turn["prompt_sha256"],
+            f"Probe storage, worker, or prompt differs in {probe}")
+    seed = verify_response(probe / "seed.json", ids)
+    reuse = verify_response(probe / "reuse.json", ids)
+    seed_stats = seed["kv_transfer_params"]["cached_token_stats"]
+    reuse_stats = reuse["kv_transfer_params"]["cached_token_stats"]
+    require(receipt["seed_cached_token_stats"] == seed_stats and receipt["reuse_cached_token_stats"] == reuse_stats
+            and seed_stats["num_vllm_cached_tokens"] == seed_stats["num_lmcache_cached_tokens"] == 0
+            and reuse_stats["num_vllm_cached_tokens"] == 0
+            and reuse_stats["num_lmcache_extra_cached_tokens"] >= chunks * 256
+            and receipt["output_token_ids_match"] is True
+            and seed["choices"][0]["token_ids"] == reuse["choices"][0]["token_ids"],
+            f"Probe did not verify a cold seed and a matching LMCache GPU restore in {probe}")
+    for phase, names in (("seed", {"l2_chunks_stored"}), ("reuse", {"l2_chunks_loaded", "gpu_chunks_restored"})):
+        metrics = {metric: name for metric, name in PROBE_METRICS.items() if name in names}
+        before, after = (read_metrics(probe / f"{phase}-{when}.prom", metrics, salt)
+                         for when in ("before", "after"))
+        for name in names:
+            observed = after.get(name, 0) - before.get(name, 0)
+            require(observed == receipt[name] and observed >= chunks,
+                    f"Expected at least {chunks} verified probe chunks for {name} in {probe}")
+    if mode == "independent-l2":
+        cleared = read_json(probe / "clear-l1.json")
+        status = read_json(probe / "cleared-l1-status.json")
+        reset = read_json(probe / "reset-prefix-cache.json")
+        require(cleared["cleared"] == {"tier": "l1"} and status["storage_manager"]["l1_usage"][0] == 0
+                and reset["success"] is True,
+                f"Expected the prefill DRAM and GPU prefix caches to be cleared in {probe}")
+
+
+def verify_attempt(attempt, summary, count, job, cohort, expected_pins, mode):
     turns, context = RUNS[count]
     pd = attempt / "pd"
     receipt = read_json(attempt / "build-receipt.json")
@@ -152,7 +265,9 @@ def verify_attempt(attempt, summary, count, job, cohort, expected_pins):
     }
     require(all(summary.get(key) == value for key, value in settings.items()), f"Replay settings differ in {attempt}")
     validate_run(pd / "summary.json", summary, count, per_engine_mp=True)
-    prefill, *decoders = verify_per_engine_caches(pd)
+    require(storage_mode(summary) == mode, f"Expected storage mode {mode} in {attempt}")
+    worker_urls, statuses = verify_per_engine_caches(pd, summary)
+    prefill, *decoders = worker_urls
     router = read_json(pd / "router.json")
     version = receipt["versions"]["vllm-router"]
     args = router["args"]
@@ -196,7 +311,11 @@ def verify_attempt(attempt, summary, count, job, cohort, expected_pins):
     counts = completed.values()
     require(summary["run_nixl_delta"] == summed and sum(counts) == turns and max(counts) - min(counts) <= 1,
             f"Expected a round-robin split of verified turns and matching aggregate NIXL counters in {attempt}")
-    metrics = CACHE_METRICS | {CACHE_MEMORY: CACHE_MEMORY, CACHE_PREFETCH: CACHE_PREFETCH}
+    l2_cache = summary.get("l2_delta_by_worker")
+    metrics = CACHE_METRICS | {metric: f"l2_{name}" for metric, name in L2_METRICS.items()} | {
+        CACHE_MEMORY: CACHE_MEMORY,
+        CACHE_PREFETCH: CACHE_PREFETCH,
+    }
     cache = summary["lmcache_delta_by_worker"]
     require(cache.keys() == set(ENGINES), f"Expected a cache receipt for every worker in {attempt}")
     drained = True
@@ -206,10 +325,21 @@ def verify_attempt(attempt, summary, count, job, cohort, expected_pins):
         delta = {key: after.get(key, 0) - before.get(key, 0) for key in CACHE_METRICS.values()}
         require(all(value >= 0 for value in delta.values()) and delta == cache[role],
                 f"Unverified per-engine LMCache counter deltas in {attempt}/{role}")
+        if l2_cache is not None:
+            l2_delta = {key: after.get(f"l2_{key}", 0) - before.get(f"l2_{key}", 0) for key in L2_METRICS.values()}
+            require(all(value >= 0 for value in l2_delta.values()) and l2_delta == l2_cache[role],
+                    f"Unverified filesystem L2 counter deltas in {attempt}/{role}")
         drained &= all(after.get(f"{kind}_requests_submitted", 0) <= after.get(f"{kind}_requests_finished", 0)
                        for kind in ("store", "retrieve")) and after.get(CACHE_PREFETCH, 0) == 0
+        if mode != "memory":
+            controller = statuses[role]["storage_manager"]["store_controller"]
+            drained &= all(controller[key] == 0 for key in ("pending_keys_count", "queued_keys_count",
+                                                            "in_flight_task_count"))
     require(cache["prefill"]["chunks_written_to_cpu"] > 0, f"Missing prefill cache stores in {attempt}")
     require(summary["lmcache_transfers_drained"] is drained, f"LMCache drain receipt differs in {attempt}")
+    if mode != "memory":
+        require(drained and sum(deltas["store_io_samples"] for deltas in l2_cache.values()) > 0,
+                f"Expected completed and drained filesystem L2 writes in {attempt}")
     with gzip.open(pd / "native-metrics.jsonl.gz", "rt", encoding="utf-8") as stream:
         snapshots = {}
         for line in stream:
@@ -229,6 +359,7 @@ def write_readme(package, job, attempts, receipt, gpus, archive_name):
     pins = receipt["upstream_base"]
     smoke = attempts[1][1]
     smoke_summary = attempts[1][2]
+    mode = storage_mode(smoke_summary)
     campaign = {count: (package / "evidence" / path / "pd/summary.json", summary)
                 for count, (_, path, summary) in attempts.items() if count in CAMPAIGN_COUNTS}
     readme = package / "README.md"
@@ -238,6 +369,9 @@ def write_readme(package, job, attempts, receipt, gpus, archive_name):
         f"The source build ran on `{receipt['host']}` with four {gpus[0]['name']} GPUs, "
         f"driver `{gpus[0]['driver_version']}`, and CUDA `{receipt['torch_cuda']}`.", "",
         "P and D0–D2 each use their own LMCache MP server with 2 GiB of CPU memory and 256-token chunks.", "",
+        f"Storage mode `{mode}`.",
+        *([f"[Storage configuration](evidence/{smoke}/pd/storage.json)"] if "storage_mode" in smoke_summary else []),
+        "",
         f"[Build and launcher commit](https://github.com/Kibnelson/evidence_store_2/commit/{commit}) · "
         f"[Build receipt](evidence/{smoke}/build-receipt.json) · [Source pins](evidence/{smoke}/upstream-pins.tsv) · "
         f"[GPU inventory](evidence/{smoke}/gpus.csv)", "",
@@ -250,8 +384,19 @@ def write_readme(package, job, attempts, receipt, gpus, archive_name):
         f"[Worker topology](evidence/{smoke}/pd/topology.tsv) · "
         f"[Router version and command](evidence/{smoke}/pd/router.json)", "",
         " · ".join(f"[{role} cache status](evidence/{smoke}/pd/cache-{role}-status.json)" for role in ENGINES), "",
-        "## Concurrent campaign", "", body.rstrip(), "",
     ]
+    if mode != "memory":
+        probe = read_json(attempts[1][0] / "pd/l2-probe/summary.json")
+        rows += [
+            "## Separate filesystem L2 smoke probe",
+            "",
+            f"Prefill stored {probe['l2_chunks_stored']} chunks. "
+            f"The `{probe['reuse_role']}` worker read {probe['l2_chunks_loaded']} chunks from the filesystem "
+            f"and restored {probe['gpu_chunks_restored']} to its GPU. This probe follows the timed replay.",
+            f"[Probe evidence](evidence/{smoke}/pd/l2-probe/summary.json)",
+            "",
+        ]
+    rows += ["## Concurrent campaign", "", body.rstrip(), ""]
     with (attempts[1][0] / "build.log").open(encoding="utf-8", errors="replace") as stream:
         build_tmp = next((line.removeprefix("Build temporary directory ").strip() for line in stream
                           if line.startswith("Build temporary directory ")), "")
@@ -288,15 +433,17 @@ def completed_summary(summary, count):
             and summary.get("max_model_len") == context)
 
 
-def discover_attempts(results_dir):
+def discover_attempts(results_dir, mode="memory"):
     campaigns = []
     for campaign in sorted(results_dir.glob("concurrent.*")):
         try:
             attempts = campaign_attempts(campaign)
+            modes = {storage_mode(summary) for _, _, summary in attempts.values()}
         except (OSError, KeyError, ValueError, TypeError):
             continue
-        campaigns.append((campaign, attempts))
-    require(campaigns, f"No complete 5-, 10-, and 20-conversation per-engine MP campaign found in {results_dir}")
+        if modes == {mode}:
+            campaigns.append((campaign, attempts))
+    require(campaigns, f"No complete 5-, 10-, and 20-conversation {mode} per-engine MP campaign found in {results_dir}")
     require(len(campaigns) == 1, "Multiple complete per-engine MP campaigns in the supplied job results. "
             + ", ".join(str(path) for path, _ in campaigns))
     campaign, attempts = campaigns[0]
@@ -311,7 +458,7 @@ def discover_attempts(results_dir):
             receipt = read_json(attempt / "build-receipt.json")
         except (OSError, ValueError):
             continue
-        if completed_summary(summary, 1) and receipt == receipts[0]:
+        if completed_summary(summary, 1) and receipt == receipts[0] and storage_mode(summary) == mode:
             smokes.append(attempt)
     require(smokes, f"No verified five-turn smoke with the same build receipt as {campaign}")
     require(len(smokes) == 1, "Multiple matching per-engine MP smoke attempts in the supplied job results. "
@@ -319,7 +466,7 @@ def discover_attempts(results_dir):
     return smokes[0], campaign
 
 
-def package_results(smoke, campaign, output, job):
+def package_results(smoke, campaign, output, job, mode="memory"):
     smoke, campaign, output = smoke.resolve(), campaign.resolve(), output.resolve()
     require(job > 0, "JOB_ID must be a positive Slurm job ID")
     require(not output.exists() or (output.is_dir() and not any(output.iterdir())),
@@ -337,19 +484,24 @@ def package_results(smoke, campaign, output, job):
     expected_pins = {name: {"commit": commit, "tree": tree} for name, commit, tree in (
         line.split("\t") for line in pins_path.read_text().splitlines()
     )}
-    reference = verify_attempt(smoke, attempts[1][2], 1, job, cohort, expected_pins)
+    reference = verify_attempt(smoke, attempts[1][2], 1, job, cohort, expected_pins, mode)
     for count in (5, 10, 20):
         attempt, _, summary = attempts[count]
-        require(verify_attempt(attempt, summary, count, job, cohort, expected_pins) == reference,
+        require(verify_attempt(attempt, summary, count, job, cohort, expected_pins, mode) == reference,
                 f"Build receipt or GPU inventory differs in {attempt}")
+    if mode != "memory":
+        roots = {read_json(attempt / "pd/storage.json")["l2_root"] for attempt, _, _ in attempts.values()}
+        require(len(roots) == len(attempts), "Every filesystem L2 attempt must use a fresh scratch directory")
+        verify_l2_probe(smoke, cohort["conversations"][0]["turns"][0], mode)
     output.parent.mkdir(parents=True, exist_ok=True)
-    archive_name = f"mp-per-engine-1p3d-{job}.tar.gz"
+    archive_suffix = str(job) if mode == "memory" else f"{mode}-{job}"
+    archive_name = f"mp-per-engine-1p3d-{archive_suffix}.tar.gz"
     with TemporaryDirectory(prefix=".mp-evidence-", dir=output.parent) as temp:
         package = Path(temp) / "package"
         package.mkdir()
         archive = Path(temp) / archive_name
         with tarfile.open(archive, "w:gz", compresslevel=6) as stream:
-            for attempt, path, _ in attempts.values():
+            for count, (attempt, path, summary) in attempts.items():
                 stream.add(attempt, arcname=path.as_posix())
                 evidence = package / "evidence" / path
                 evidence.mkdir(parents=True)
@@ -358,6 +510,15 @@ def package_results(smoke, campaign, output, job):
                 (evidence / "pd").mkdir()
                 for name in CACHE_EVIDENCE:
                     shutil.copyfile(attempt / "pd" / name, evidence / "pd" / name)
+                if "storage_mode" in summary:
+                    shutil.copyfile(attempt / "pd/storage.json", evidence / "pd/storage.json")
+                    for role in ENGINES:
+                        name = f"cache-{role}-final-status.json"
+                        shutil.copyfile(attempt / "pd" / name, evidence / "pd" / name)
+                if mode != "memory" and count == 1:
+                    probe = evidence / "pd/l2-probe"
+                    probe.mkdir()
+                    shutil.copyfile(attempt / "pd/l2-probe/summary.json", probe / "summary.json")
         with archive.open("rb") as stream:
             for index, part in enumerate(iter(lambda: stream.read(PART_BYTES), b"")):
                 (package / f"{archive_name}.part-{index:03d}").write_bytes(part)
@@ -370,14 +531,16 @@ def package_results(smoke, campaign, output, job):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results-dir", type=Path, required=True, help="Slurm job results directory")
+    parser.add_argument("--storage-mode", choices=STORAGE_MODES, default="memory",
+                        help="storage mode to publish (default: memory)")
     parser.add_argument("output_dir", type=Path)
     parser.add_argument("job_id", type=int)
     args = parser.parse_args()
     try:
-        smoke, campaign = discover_attempts(args.results_dir)
+        smoke, campaign = discover_attempts(args.results_dir, args.storage_mode)
         print(f"Selected smoke {smoke}", flush=True)
         print(f"Selected campaign {campaign}", flush=True)
-        package_results(smoke, campaign, args.output_dir, args.job_id)
+        package_results(smoke, campaign, args.output_dir, args.job_id, args.storage_mode)
     except (OSError, KeyError, ValueError, TypeError, IndexError, ArithmeticError, tarfile.TarError) as error:
         parser.exit(1, f"Per-engine MP results verification failed: {error}\n")
     print(f"Verified per-engine MP results and wrote {args.output_dir / 'README.md'}")

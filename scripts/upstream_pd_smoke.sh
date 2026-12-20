@@ -17,6 +17,11 @@ case "${4:-smoke}:$conversations" in
     scheduler_args=(--max-model-len "$max_context") ;;
   *) printf 'Unsupported concurrent conversation count: %s\n' "$conversations" >&2; exit 2 ;;
 esac
+storage_mode="${ES2_PD_STORAGE_MODE:-memory}"
+case "$storage_mode" in
+  memory|independent-l2|shared-l2) ;;
+  *) printf 'ES2_PD_STORAGE_MODE must be memory, independent-l2, or shared-l2.\n' >&2; exit 2 ;;
+esac
 : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
 if [[ "${ES2_PD_DECODERS:-3}" != 3 ]]; then
   printf 'Per-engine LMCache MP requires one prefill worker and three decode workers.\n' >&2
@@ -55,6 +60,17 @@ root="$(cd "$2" && pwd -P)"
 source_dir="$root/source"
 mkdir -p "$3"
 results_dir="$(cd "$3" && pwd -P)"
+l2_parent=
+if [[ "$storage_mode" != memory ]]; then
+  : "${ES2_PD_L2_ROOT:?Set ES2_PD_L2_ROOT to the job directory on the shared filesystem}"
+  mkdir -p -- "$ES2_PD_L2_ROOT"
+  l2_parent="$(cd "$ES2_PD_L2_ROOT" && pwd -P)"
+  case "$l2_parent/" in
+    "$results_dir/"*)
+      printf 'ES2_PD_L2_ROOT must be outside the results directory.\n' >&2
+      exit 2 ;;
+  esac
+fi
 exec 9>"$root/.smoke.lock"
 flock -n 9
 export PATH="$HOME/.local/bin:$PATH"
@@ -84,6 +100,11 @@ fi
 
 report="$(mktemp -d "$results_dir/results.XXXXXX")"
 printf 'Results directory %s\n' "$report"
+l2_root=
+if [[ -n "$l2_parent" ]]; then
+  l2_root="$(mktemp -d "$l2_parent/${report##*/}.XXXXXX")"
+  printf 'L2 directory %s\n' "$l2_root"
+fi
 pids=()
 ipc_dir=
 stop_processes() {
@@ -182,6 +203,10 @@ export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
 export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
 export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
 export VLLM_NO_USAGE_STATS="${VLLM_NO_USAGE_STATS:-1}"
+if [[ "$storage_mode" == independent-l2 && "$conversations" == 1 ]]; then
+  # The direct proof resets P's GPU prefix cache after the measured replay.
+  export VLLM_SERVER_DEV_MODE=1
+fi
 
 launch_process() {
   local actor="$1"
@@ -217,6 +242,25 @@ launch_engine() {
 
 results="$report/pd"
 mkdir "$results"
+"$python" -B - "$results/storage.json" "$storage_mode" "$l2_root" "${worker_roles[@]}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+receipt, mode, root, *workers = sys.argv[1:]
+adapters = dict.fromkeys(workers)
+if root:
+    shared = mode == "shared-l2"
+    for worker in workers:
+        directory = Path(root) / ("shared" if shared else worker)
+        directory.mkdir(exist_ok=True)
+        # Writes become visible by atomic rename. Give concurrent writers
+        # separate temporary files even when their final keys match.
+        adapters[worker] = {"type": "fs", "base_path": str(directory),
+                            "relative_tmp_dir": f".tmp-{worker}", "shared": shared}
+storage = {"mode": mode, "l2_root": root or None, "adapters": adapters}
+Path(receipt).write_text(json.dumps(storage, indent=2) + "\n")
+PY
 proxy_port=$base
 api_ports=() cache_ports=() cache_metrics_ports=() cache_pids=() engine_pids=()
 printf 'worker\tgpu\tapi_port\tlmcache_port\tlmcache_http_port\n' > "$results/topology.tsv"
@@ -225,10 +269,22 @@ for i in "${!worker_roles[@]}"; do
   api_ports[i]=$((base + 2 + 7 * i))
   cache_ports[i]=$((api_ports[i] + 3))
   cache_metrics_ports[i]=$((cache_ports[i] + 1))
+  cache_args=(--coordinator-url "")
+  if [[ -n "$l2_root" ]]; then
+    adapter="$("$python" -B -c '
+import json
+import sys
+from pathlib import Path
+
+storage = json.loads(Path(sys.argv[1]).read_text())
+print(json.dumps(storage["adapters"][sys.argv[2]]))
+' "$results/storage.json" "$actor")"
+    cache_args+=(--l2-adapter "$adapter")
+  fi
   launch_process "lmcache-$actor" env CUDA_VISIBLE_DEVICES="${gpus[i]}" \
     "$venv/bin/lmcache" server --instance-id "$actor" --host 127.0.0.1 --transport grpc \
     --port "${cache_ports[i]}" --http-host 127.0.0.1 --http-port "${cache_metrics_ports[i]}" \
-    --l1-size-gb 2 --chunk-size 256 --eviction-policy LRU --coordinator-url ""
+    --l1-size-gb 2 --chunk-size 256 --eviction-policy LRU "${cache_args[@]}"
   cache_pids[i]=$last_pid
   printf '%s\t%s\t%s\t%s\t%s\n' "$actor" "${gpus[i]}" "${api_ports[i]}" \
     "${cache_ports[i]}" "${cache_metrics_ports[i]}" >> "$results/topology.tsv"
@@ -300,11 +356,16 @@ PY
   --worker-cache-ports "${cache_metrics_ports[@]}" \
   --cohort "$report/cohort.json.gz" --conversations "$conversations" --max-context "$max_context" \
   --gpu-memory-utilization "$gpu_memory"
+if [[ -n "$l2_root" && "$conversations" == 1 ]]; then
+  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_l2_probe.py" "$report/manifest.json" "$results" \
+    --storage-mode "$storage_mode" --prefill-port "${api_ports[0]}" --decoder-port "${api_ports[1]}" \
+    --prefill-cache-port "${cache_metrics_ports[0]}" --decoder-cache-port "${cache_metrics_ports[1]}"
+fi
 stop_processes
 
 if [[ "$conversations" == 1 ]]; then
-  printf 'Upstream per-engine LMCache MP 1P+3D smoke passed (five turns). Results %s\n' "$report"
+  printf 'Upstream per-engine LMCache MP 1P+3D smoke passed (five turns, %s). Results %s\n' "$storage_mode" "$report"
 else
-  printf 'Upstream per-engine LMCache MP 1P+3D replay passed for %s concurrent conversations. Results %s\n' \
-    "$conversations" "$report"
+  printf 'Upstream per-engine LMCache MP 1P+3D replay passed for %s concurrent conversations (%s). Results %s\n' \
+    "$conversations" "$storage_mode" "$report"
 fi

@@ -49,6 +49,12 @@ CACHE_COUNTERS = {
     "lmcache_mp_num_submitted_retrieves_total": "retrieve_requests_submitted",
     "lmcache_mp_num_finished_retrieves_total": "retrieve_requests_finished",
 }
+L2_COUNTERS = {
+    "lmcache_mp_l2_store_completed_objects_chunks_total": "store_chunks_completed",
+    "lmcache_mp_l2_store_throughput_GB_per_second_count": "store_io_samples",
+    "lmcache_mp_l2_prefetch_load_completed_chunks_total": "prefetch_chunks_loaded",
+    "lmcache_mp_lookup_hit_l2_tokens_total": "lookup_hit_tokens",
+}
 ENGINE_COUNTERS = {
     "vllm:prefix_cache_hits_total": "local_prefix_tokens",
     "vllm:external_prefix_cache_hits_total": "external_prefix_tokens",
@@ -115,6 +121,30 @@ def cache_drained(payload):
     ) and transfers[PREFETCH_GAUGE] == 0
 
 
+def cache_statuses(http, ports):
+    statuses = {}
+    for role, port in ports.items():
+        with http.open(f"http://127.0.0.1:{port}/status", timeout=10) as response:
+            statuses[role] = json.load(response)
+    return statuses
+
+
+def l2_stores_drained(statuses):
+    counters = ("pending_keys_count", "queued_keys_count", "in_flight_task_count")
+    return all(status["storage_manager"]["store_controller"][counter] == 0
+               for status in statuses.values() for counter in counters)
+
+
+def l2_disk_usage(storage):
+    # Count final files once for a shared directory, excluding worker temp files.
+    paths = sorted({adapter["base_path"] for adapter in storage["adapters"].values() if adapter})
+    usage = {}
+    for directory in paths:
+        sizes = [file.stat().st_size for file in Path(directory).glob("*.data")]
+        usage[directory] = {"files": len(sizes), "bytes": sum(sizes)}
+    return usage
+
+
 def completed_requests(payload, role):
     # The same vLLM counter includes stopped, aborted, and failed requests.
     counts = [
@@ -158,6 +188,8 @@ def run(args):
     )
     results = args.results
     router = json.loads((results / "router.json").read_text())
+    storage = json.loads((results / "storage.json").read_text())
+    disk_enabled = storage["mode"] != "memory"
     peaks = {role: {} for role in ports}
     outputs = [results / "conversations" / row["conversation_id"] for row in conversations]
     for output in outputs:
@@ -194,13 +226,20 @@ def run(args):
                 raise
         # Allow asynchronous publications after the last response, then drain cache transfers.
         time.sleep(2)
-        after = scrape(http, ports, stream, "after", peaks)
-        deadline = time.monotonic() + 15
-        drained = all(cache_drained(after[role]) for role in cache_ports)
-        while not drained and time.monotonic() < deadline:
-            time.sleep(1)
+        deadline = time.monotonic() + (90 if disk_enabled else 15)
+        while True:
             after = scrape(http, ports, stream, "after", peaks)
             drained = all(cache_drained(after[role]) for role in cache_ports)
+            final_status = cache_statuses(http, cache_ports)
+            if disk_enabled:
+                drained = drained and l2_stores_drained(final_status)
+            if drained or time.monotonic() >= deadline:
+                break
+            time.sleep(1)
+    if disk_enabled and not drained:
+        raise ValueError("LMCache L2 operations did not drain before the end of the replay")
+    for worker, endpoint in cache_roles.items():
+        write_report(results / f"cache-{worker}-final-status.json", final_status[endpoint])
 
     verified = [future.result() for future in futures]
     turns_verified = sum(len(row["turns"]) for row in verified)
@@ -217,6 +256,7 @@ def run(args):
     nixl = {key: sum(delta[key] for delta in decoder_nixl.values())
             for key in ("bytes", "transfers", "failures")}
     cache_deltas = {}
+    l2_deltas = {}
     for worker, role in cache_roles.items():
         if not any(sample.name == CACHE_GAUGES[0]
                    for family in text_string_to_metric_families(after[role])
@@ -224,6 +264,12 @@ def run(args):
             raise ValueError(f"{role} L1 memory gauge disappeared from the final scrape")
         cache = counter_deltas(before[role], after[role], CACHE_COUNTERS, lazy=True)
         cache_deltas[worker] = {name: int(value) for name, value in cache.items()}
+        cache_l2 = counter_deltas(before[role], after[role], L2_COUNTERS, lazy=True)
+        l2_deltas[worker] = {name: int(value) for name, value in cache_l2.items()}
+    disk_usage = l2_disk_usage(storage)
+    if disk_enabled and (not any(row["bytes"] for row in disk_usage.values())
+                         or not any(row["store_io_samples"] for row in l2_deltas.values())):
+        raise ValueError("LMCache filesystem L2 did not publish any KV files during the replay")
     engines = {
         role: counter_deltas(before[role], after[role], ENGINE_COUNTERS)
         for role in engine_ports
@@ -243,6 +289,7 @@ def run(args):
         "num_decoders": len(decoder_roles),
         "routing_policy": "round-robin",
         "router": {key: router[key] for key in ("implementation", "version")},
+        "storage_mode": storage["mode"],
         "layout": "chat",
         "model": MODEL,
         "model_revision": MODEL_REVISION,
@@ -259,6 +306,8 @@ def run(args):
         "peak_native_gauges": peaks,
         "engine_metrics_delta": engines,
         "lmcache_delta_by_worker": cache_deltas,
+        "l2_delta_by_worker": l2_deltas,
+        "l2_disk_usage": disk_usage,
         "lmcache_transfers_drained": drained,
         "decoder_completed_requests": decoder_completed,
         "decoder_nixl_delta": decoder_nixl,
@@ -273,6 +322,10 @@ def run(args):
         print(f"{role} LMCache: {cache['lookup_hit_tokens']:,} lookup-hit tokens, "
               f"{cache['chunks_written_to_cpu']:,} chunks written to CPU, "
               f"{cache['chunks_loaded_to_gpu']:,} chunks restored to GPU")
+    if disk_enabled:
+        for role, cache in l2_deltas.items():
+            print(f"{role} LMCache L2: {cache['store_io_samples']:,} write samples, "
+                  f"{cache['prefetch_chunks_loaded']:,} chunks loaded from filesystem")
 
 
 def main():

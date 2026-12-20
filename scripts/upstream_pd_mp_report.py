@@ -13,6 +13,18 @@ from urllib.parse import quote
 COHORTS = (5, 10, 20)
 CONTEXT = ("model", "model_revision", "layout", "max_model_len", "cohort_sha256")
 NIXL_COUNTERS = ("transfers", "bytes", "failures")
+STORAGE_MODES = ("memory", "independent-l2", "shared-l2")
+STORAGE_DESCRIPTIONS = {
+    "memory": "Each server uses its own DRAM cache.",
+    "independent-l2": "Each server uses its own DRAM cache and filesystem L2 directory.",
+    "shared-l2": "Each server uses its own DRAM cache and all four use one filesystem L2 directory.",
+}
+L2_COUNTER_COLUMNS = (
+    ("L2 chunks resolved by store", "store_chunks_completed"),
+    ("L2 write samples", "store_io_samples"),
+    ("L2 chunks read into DRAM", "prefetch_chunks_loaded"),
+    ("L2 lookup hit tokens", "lookup_hit_tokens"),
+)
 MP_COUNTER_COLUMNS = (
     ("Store samples", "store_requests_completed"),
     ("Chunks loaded to GPU", "chunks_loaded_to_gpu"),
@@ -97,6 +109,13 @@ def ordered_receipts(summary):
     ]
 
 
+def storage_mode(summary):
+    mode = summary.get("storage_mode", "memory")
+    if mode not in STORAGE_MODES:
+        raise ValueError(f"unknown per-engine MP storage mode {mode!r}")
+    return mode
+
+
 def validate_run(path, summary, cohort, *, per_engine_mp):
     try:
         deployment = "mp_per_engine" if per_engine_mp else "nixl"
@@ -173,6 +192,25 @@ def validate_run(path, summary, cohort, *, per_engine_mp):
                     require_number(cache_gauges[MP_GAUGES[1]], f"LMCache {role} peak {MP_GAUGES[1]}")
             if type(summary["lmcache_transfers_drained"]) is not bool:
                 raise ValueError("lmcache_transfers_drained must be a Boolean")
+            mode = storage_mode(summary)
+            if "storage_mode" in summary or "l2_delta_by_worker" in summary:
+                l2_caches = summary["l2_delta_by_worker"]
+                if l2_caches.keys() != caches.keys():
+                    raise ValueError("L2 receipt keys differ from the configured workers")
+                for role, deltas in l2_caches.items():
+                    for _, name in L2_COUNTER_COLUMNS:
+                        value = require_count(deltas[name], f"LMCache {role} delta {name}")
+                        if mode == "memory" and value:
+                            raise ValueError(f"memory mode recorded L2 activity from LMCache {role}")
+                usage = summary["l2_disk_usage"]
+                expected_dirs = {"memory": 0, "independent-l2": len(worker_roles), "shared-l2": 1}
+                if len(usage) != expected_dirs[mode]:
+                    raise ValueError(f"disk usage directory count differs from storage mode {mode}")
+                for directory, observed in usage.items():
+                    if not Path(directory).is_absolute():
+                        raise ValueError(f"expected absolute L2 usage path, got {directory!r}")
+                    for field in ("files", "bytes"):
+                        require_count(observed[field], f"L2 usage {field} in {directory}")
         for worker, _ in worker_roles:
             gauges = summary["peak_native_gauges"][worker]
             for _, key in GAUGES:
@@ -241,6 +279,45 @@ def collect_nixl(root, mp):
     return selected
 
 
+def collect_mp(root, counts):
+    campaign = collect_campaign(root, counts, "MP")
+    largest = max(counts)
+    reference_path, reference = campaign[largest]
+    all_receipts = validate_run(reference_path, reference, largest, per_engine_mp=True)
+    for cohort, (path, summary) in campaign.items():
+        if cohort == largest:
+            continue
+        receipts = validate_run(path, summary, cohort, per_engine_mp=True)
+        validate_context(reference, summary, path)
+        if summary.get("router") != reference.get("router"):
+            raise ValueError(f"{path}: router differs from {reference_path}")
+        if storage_mode(summary) != storage_mode(reference):
+            raise ValueError(f"{path}: storage mode differs from {reference_path}")
+        if receipts != all_receipts[:cohort]:
+            raise ValueError(f"{path}: ordered prompt receipts are not a prefix of {reference_path}")
+    return campaign
+
+
+def collect_storage_comparisons(roots, mp):
+    modes = {storage_mode(next(iter(mp.values()))[1]): mp}
+    for root in roots:
+        campaign = collect_mp(root, mp)
+        mode = storage_mode(next(iter(campaign.values()))[1])
+        if mode in modes:
+            raise ValueError(f"{root}: duplicate storage mode {mode}")
+        for cohort, (path, summary) in campaign.items():
+            _, reference = mp[cohort]
+            validate_context(reference, summary, path)
+            if summary.get("router") != reference.get("router"):
+                raise ValueError(f"{path}: router differs from the reference campaign")
+            if summary.get("gpu_memory_utilization") != reference.get("gpu_memory_utilization"):
+                raise ValueError(f"{path}: GPU memory setting differs from the reference campaign")
+            if ordered_receipts(summary) != ordered_receipts(reference):
+                raise ValueError(f"{path}: ordered conversation and prompt receipts differ from the reference campaign")
+        modes[mode] = campaign
+    return modes
+
+
 def link(label, path, output):
     target = quote(os.path.relpath(path, output.parent), safe="/")
     return f"[{label}]({target})"
@@ -282,9 +359,15 @@ def mean_ms(metrics, metric):
     return f"{total * 1_000 / samples:,.1f} ({int(samples):,})"
 
 
-def render(output, mp, nixl):
+def disk_usage(summary):
+    directories = summary.get("l2_disk_usage", {}).values()
+    return tuple(sum(directory[field] for directory in directories) for field in ("files", "bytes"))
+
+
+def render(output, mp, nixl, *, storage_comparisons=None):
     reference = next(iter(mp.values()))[1]
     _, decoders, routing = topology(reference)
+    mode = storage_mode(reference)
     router = reference.get("router")
     router_label = f"`{router['implementation']}=={router['version']}`" if router else "the upstream example proxy"
     lines = [
@@ -295,6 +378,7 @@ def render(output, mp, nixl):
         f"Each worker has its own {reference['lmcache_cpu_capacity_gib_per_cache']} GiB LMCache CPU cache "
         f"with {reference['lmcache_chunk_tokens']}-token chunks. Total cache capacity is "
         f"{reference['lmcache_cpu_capacity_gib']} GiB. Each server serves only its own engine.",
+        f"Storage mode `{mode}`. {STORAGE_DESCRIPTIONS[mode]}",
         f"Model `{reference['model']}` at revision `{reference['model_revision']}`. "
         f"Layout `{reference['layout']}` and context limit {reference['max_model_len']:,} tokens.",
         f"Frozen cohort SHA-256 `{reference['cohort_sha256']}`.",
@@ -318,7 +402,7 @@ def render(output, mp, nixl):
         ])
     lines.extend(table(headers, rows))
     decoder_rows = []
-    for mode, campaign in (("Per-engine MP", mp), ("NIXL only", nixl)):
+    for deployment, campaign in (("Per-engine MP", mp), ("NIXL only", nixl)):
         for cohort, (_, summary) in campaign.items():
             if "decoder_nixl_delta" not in summary:
                 continue
@@ -326,7 +410,7 @@ def render(output, mp, nixl):
             for role, label in workers(summary)[1:]:
                 counters = summary["decoder_nixl_delta"][role]
                 decoder_rows.append([
-                    cohort, mode, label, count(completions.get(role)), counters["transfers"],
+                    cohort, deployment, label, count(completions.get(role)), counters["transfers"],
                     f"{counters['bytes']:,}", counters["failures"],
                 ])
     if decoder_rows:
@@ -360,6 +444,58 @@ def render(output, mp, nixl):
     lines.extend(table([
         "Conversations", "Worker", *(label for label, _ in MP_COUNTER_COLUMNS), "Peak CPU GiB", "Peak CPU use",
     ], rows))
+    if mode != "memory":
+        lines.extend([
+            "## Filesystem L2 activity by engine",
+            "",
+            "Completed stores can include chunks already present on disk. A write sample records an L2 "
+            "store task that wrote bytes. L2 reads fill the server's DRAM cache. GPU restores are reported above.",
+            "",
+        ])
+        lines.extend(table(["Conversations", "Worker", *(label for label, _ in L2_COUNTER_COLUMNS)], [
+            (cohort, label, *(count(summary["l2_delta_by_worker"][role][key]) for _, key in L2_COUNTER_COLUMNS))
+            for cohort, (_, summary) in mp.items() for role, label in workers(summary)
+        ]))
+        lines.extend([
+            "## Filesystem L2 footprint",
+            "",
+            "File counts and logical sizes include each L2 directory once after the replay. "
+            "The observation is taken before any separate smoke probe.",
+            "",
+        ])
+        lines.extend(table(["Conversations", "L2 data files", "Logical L2 GiB"], [
+            (cohort, count(files), f"{bytes_on_disk / 2**30:.3f}")
+            for cohort, (_, summary) in mp.items() for files, bytes_on_disk in [disk_usage(summary)]
+        ]))
+
+    if storage_comparisons:
+        lines.extend([
+            "## Matched storage-mode comparison",
+            "",
+            "The router, GPU memory setting, topology, model revision, context limit, and ordered prompts match. "
+            "Each row sums the worker counters for one run.",
+            "",
+        ])
+        rows = []
+        for cohort in mp:
+            for compared in STORAGE_MODES:
+                if compared not in storage_comparisons:
+                    continue
+                path, summary = storage_comparisons[compared][cohort]
+                l2_caches = summary.get("l2_delta_by_worker", {})
+                files, bytes_on_disk = disk_usage(summary)
+                rows.append([
+                    link(cohort, path, output), compared, summary["turns_verified"],
+                    *(count(sum(deltas[key] for deltas in l2_caches.values())) for _, key in L2_COUNTER_COLUMNS),
+                    count(sum(deltas["chunks_loaded_to_gpu"] for deltas in summary["lmcache_delta_by_worker"].values())),
+                    count(files), f"{bytes_on_disk / 2**30:.3f}",
+                    f"{summary['run_nixl_delta']['bytes'] / 2**30:.2f}",
+                    "Yes" if summary["lmcache_transfers_drained"] else "Pending at final scrape",
+                ])
+        lines.extend(table([
+            "Conversations", "Storage mode", "Verified turns", *(label for label, _ in L2_COUNTER_COLUMNS),
+            "LMCache chunks loaded to GPU", "L2 data files", "Logical L2 GiB", "NIXL GiB", "Cache transfers drained",
+        ], rows))
 
     if nixl:
         lines.extend([
@@ -428,22 +564,15 @@ def main():
     parser.add_argument("--cohorts", type=int, nargs="+", choices=COHORTS, default=COHORTS,
                         help="conversation counts to report (default: 5 10 20)")
     parser.add_argument("--nixl", type=Path, help="NIXL-only campaign or published archive directory")
+    parser.add_argument("--compare-storage", action="append", type=Path, default=[],
+                        help="another per-engine MP campaign with a different storage mode (repeatable)")
     args = parser.parse_args()
     cohorts = sorted(set(args.cohorts))
     try:
-        mp = collect_campaign(args.mp_results, cohorts, "MP")
-        reference_path, reference = mp[cohorts[-1]]
-        all_receipts = validate_run(reference_path, reference, cohorts[-1], per_engine_mp=True)
-        for cohort in cohorts[:-1]:
-            path, summary = mp[cohort]
-            receipts = validate_run(path, summary, cohort, per_engine_mp=True)
-            validate_context(reference, summary, path)
-            if summary.get("router") != reference.get("router"):
-                raise ValueError(f"{path}: router differs from {reference_path}")
-            if receipts != all_receipts[:cohort]:
-                raise ValueError(f"{path}: ordered prompt receipts are not a prefix of {reference_path}")
+        mp = collect_mp(args.mp_results, cohorts)
         nixl = collect_nixl(args.nixl, mp) if args.nixl else {}
-        markdown = render(args.output, mp, nixl)
+        comparisons = collect_storage_comparisons(args.compare_storage, mp) if args.compare_storage else None
+        markdown = render(args.output, mp, nixl, storage_comparisons=comparisons)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(markdown, encoding="utf-8")
     except (OSError, ValueError) as error:
