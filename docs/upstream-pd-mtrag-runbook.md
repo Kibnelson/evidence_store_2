@@ -1,12 +1,16 @@
 # Test upstream PD with shared LMCache MP on Slurm
 
+> **GPU validation pending for Shared MP.** The `vllm-router==0.1.17` round-robin launcher passed checks with mock workers. This branch still needs its first end-to-end GPU test with the standalone router. Run the [GPU smoke test in Step 5](#5-run-the-five-turn-smoke-test) after building the runtime.
+>
+> **Working reference.** Per-engine MP job 33018 passed the 1P+3D GPU smoke test and the 5-, 10-, and 20-conversation runs on `gpu-grad-01` with the same router version and policy. That validation covers Per-engine MP. [Job 33018 results and router receipt](https://github.com/Kibnelson/evidence_store_2/blob/b32517d5359882812960f8b5cdb89df920591eb4/reports/upstream-pd/mp-per-engine-1p3d-33018/README.md)
+
 Run one prefill worker and one or three decode workers. Every worker uses `LMCacheMPConnector` with the same node-local 8 GiB LMCache server for CPU offload and prefix reuse. Standalone `vllm-router` runs in PD mode with explicit `--policy round_robin`, and `MultiConnector` uses NIXL for the current request’s handoff. [Pinned LMCache MP deployment](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/deployment.rst#L121-L127) · [vLLM Router PD guide](https://github.com/vllm-project/router#prefill-decode-disaggregation)
 
 All three smoke tests replay the same five frozen Chat turns from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
 ## Published reports
 
-Open a Slurm job report to find its measurements, evidence links, and archive. Jobs 32114, 32128, 32143, 31883, 31926, and 32099 used vLLM's example proxy. Per-engine MP job 33018 validated standalone vLLM Router on 1P+3D.
+Open a Slurm job report to find its measurements, evidence links, and archive. Jobs 32114, 32128, 32143, 31883, 31926, and 32099 used vLLM's example proxy.
 
 | Deployment | 1P+3D | 1P+1D |
 | --- | --- | --- |
