@@ -1,0 +1,41 @@
+{
+  "implementation": "vllm-router",
+  "version": "0.1.17",
+  "args": [
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "18780",
+    "--prometheus-host",
+    "127.0.0.1",
+    "--prometheus-port",
+    "18781",
+    "--vllm-pd-disaggregation",
+    "--kv-connector",
+    "nixl",
+    "--policy",
+    "round_robin",
+    "--intra-node-data-parallel-size",
+    "1",
+    "--disable-retries",
+    "--prefill",
+    "http://127.0.0.1:18782",
+    "--decode",
+    "http://127.0.0.1:18789",
+    "--decode",
+    "http://127.0.0.1:18796",
+    "--decode",
+    "http://127.0.0.1:18803"
+  ],
+  "readiness": {
+    "status": "ready",
+    "prefill": {
+      "healthy": 1,
+      "total": 1
+    },
+    "decode": {
+      "healthy": 3,
+      "total": 3
+    }
+  }
+}
