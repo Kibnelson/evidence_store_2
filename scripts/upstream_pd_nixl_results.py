@@ -67,6 +67,38 @@ def read_metrics(path):
     return totals
 
 
+def verify_router(attempt, summary, receipt):
+    pd = attempt / "pd"
+    path = pd / "router.json"
+    version = receipt["versions"].get("vllm-router")
+    packages = (attempt / "packages.txt").read_text().splitlines()
+    if version is None:
+        require("router" not in summary and not path.exists()
+                and not any(line.startswith("vllm-router==") for line in packages),
+                f"Inconsistent historical router evidence in {attempt}")
+        return
+
+    router = read_json(path)
+    identity = {"implementation": "vllm-router", "version": version}
+    args = router["args"]
+    options = list(zip(args, args[1:]))
+    prefill = [value for flag, value in options if flag == "--prefill"]
+    decoders = [value for flag, value in options if flag == "--decode"]
+    ports = [int(value) for flag, value in options if flag == "--port"]
+    base = ports[0] - len(WORKERS) if len(ports) == 1 else 0
+    require(summary["router"] == identity and all(router[key] == value for key, value in identity.items())
+            and f"vllm-router=={version}" in packages
+            and router["readiness"]["prefill"] == {"healthy": 1, "total": 1}
+            and router["readiness"]["decode"] == {"healthy": 3, "total": 3}
+            and "--vllm-pd-disaggregation" in args and "--disable-retries" in args
+            and [value for flag, value in options if flag == "--kv-connector"] == ["nixl"]
+            and [value for flag, value in options if flag == "--policy"] == ["round_robin"]
+            and base >= 1024 and prefill == [f"http://127.0.0.1:{base}"]
+            and decoders == [f"http://127.0.0.1:{base + offset}" for offset in range(1, len(WORKERS))]
+            and (pd / "router.log").stat().st_size > 0,
+            f"Expected a pinned round-robin vLLM Router for all workers in {attempt}")
+
+
 def verify_attempt(attempt, summary, count, job, cohort, expected_pins):
     turns, context = RUNS[count]
     pd = attempt / "pd"
@@ -100,6 +132,7 @@ def verify_attempt(attempt, summary, count, job, cohort, expected_pins):
         "concurrent_conversations": count, "conversations_verified": count, "turns_verified": turns,
     }
     require(all(summary.get(key) == value for key, value in settings.items()), f"Replay settings differ in {attempt}")
+    verify_router(attempt, summary, receipt)
 
     expected = []
     for conversation in cohort["conversations"][:count]:
@@ -127,6 +160,9 @@ def verify_attempt(attempt, summary, count, job, cohort, expected_pins):
     summed = {key: sum(nixl[role][key] for role in DECODERS) for key in ("bytes", "transfers", "failures")}
     require(summary["run_nixl_delta"] == summed and sum(completed.values()) == turns,
             f"Decoder totals differ from verified turns or aggregate NIXL counters in {attempt}")
+    if "router" in summary:
+        require(max(completed.values()) - min(completed.values()) <= 1,
+                f"Decoder completions are not balanced by round-robin in {attempt}")
     with gzip.open(pd / "native-metrics.jsonl.gz", "rt", encoding="utf-8") as stream:
         snapshots = {}
         for line in stream:
@@ -145,14 +181,17 @@ def write_readme(package, job, attempts, receipt, gpus, archive_name, failed_log
     commit = receipt["project_commit"]
     pins = receipt["upstream_base"]
     first = attempts[1][1]
+    router = attempts[1][2].get("router")
+    routing = f"vLLM Router `{router['version']}` with `--policy round_robin`" if router else "vLLM's example proxy"
     rows = [
         f"# Branch-native NIXL-only 1P+3D on Slurm job {job}", "",
         f"One prefill and three round-robin decoders ran on {receipt['host']} with four {gpus[0]['name']} GPUs, "
         f"driver `{gpus[0]['driver_version']}`, and CUDA `{receipt['torch_cuda']}`. "
-        "The runtime receipt lists only vLLM's native extension.", "",
+        f"{routing} directed requests to the workers.", "",
         f"[Build and launcher commit](https://github.com/Kibnelson/evidence_store_2/commit/{commit}) · "
         f"[Build receipt](evidence/{first}/build-receipt.json) · [Source pins](evidence/{first}/upstream-pins.tsv) · "
-        f"[GPU inventory](evidence/{first}/gpus.csv)", "",
+        f"[GPU inventory](evidence/{first}/gpus.csv)"
+        + (f" · [Router receipt](evidence/{first}/pd/router.json)" if router else ""), "",
         f"Pinned vLLM commit `{pins['vllm']['commit']}`. Model `{attempts[1][2]['model']}` at "
         f"`{attempts[1][2]['model_revision']}`. Frozen cohort SHA-256 `{COHORT_SHA}`.", "",
         "| Run | Context | Verified turns | D0 replies | D1 replies | D2 replies | NIXL transfers | NIXL bytes | Failures |",
@@ -275,12 +314,14 @@ def package_results(smoke, campaign, output, job):
         package.mkdir()
         archive = Path(temp) / archive_name
         with tarfile.open(archive, "w:gz", compresslevel=6) as stream:
-            for attempt, path, _ in attempts.values():
+            for attempt, path, summary in attempts.values():
                 stream.add(attempt, arcname=path.as_posix())
                 evidence = package / "evidence" / path
                 (evidence / "pd").mkdir(parents=True)
                 for name in (*PROVENANCE, "pd/summary.json"):
                     shutil.copyfile(attempt / name, evidence / name)
+                if "router" in summary:
+                    shutil.copyfile(attempt / "pd/router.json", evidence / "pd/router.json")
             for path in failed_logs:
                 stream.add(path, arcname=path.name)
         with archive.open("rb") as stream:

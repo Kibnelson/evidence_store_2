@@ -1,18 +1,20 @@
 # Test upstream PD with NIXL on Slurm
 
-Follow Steps 1–9 in order to run one prefill worker (P) and three decoders (D0–D2), review the run, and publish its evidence. The upstream vLLM proxy routes decode requests round-robin, and vLLM's `NixlConnector` moves prompt KV over NIXL with the UCX backend. [Pinned NIXL deployment guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/nixl_connector_usage.md#basic-usage-on-the-same-host)
+Follow Steps 1–9 in order to run one prefill worker (P) and three decoders (D0–D2), review the run, and publish its evidence. Standalone `vllm-router==0.1.17` routes decode requests with `--policy round_robin`, and vLLM's `NixlConnector` moves prompt KV over NIXL with the UCX backend. [Pinned NIXL deployment guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/nixl_connector_usage.md#basic-usage-on-the-same-host)
 
 The smoke test replays five frozen Chat turns from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
 ## Published reports
 
-Open the report for a Slurm job to find its measurements, evidence links, and archive. The 1P+3D column lists the runs built and launched from each deployment's own branch.
+Open the report for a Slurm job to find its measurements, evidence links, and archive. The 1P+3D column lists the runs built and launched from each deployment's own branch. The jobs in the table used vLLM's example proxy.
 
 | Deployment | 1P+3D | 1P+1D |
 | --- | --- | --- |
 | NIXL-only | [Job 32114](https://github.com/Kibnelson/evidence_store_2/blob/75c8a95345d659f7fee75048e6d2b56349363373/reports/upstream-pd/nixl-1p3d-32114/README.md) | [Job 31883](https://github.com/Kibnelson/evidence_store_2/blob/0355f354d062f702b2718f9fcb36f7079f77966d/reports/upstream-pd/nixl-concurrent-31883/README.md) |
 | Shared LMCache MP | [Job 32128](https://github.com/Kibnelson/evidence_store_2/blob/80c69542c18032375545e0466a02b1b15c38dd5f/reports/upstream-pd/mp-1p3d-32128/README.md) | [Job 31926](https://github.com/Kibnelson/evidence_store_2/blob/5836c73174870238dd57b2b0073d49b278862e9f/reports/upstream-pd/mp-concurrent-31926/README.md) |
 | LMCache P2P | [Job 32143](https://github.com/Kibnelson/evidence_store_2/blob/df60891fb4b90b76859f0560e2d37d8a31c16c3d/reports/upstream-pd/p2p-1p3d-32143/README.md) | [Job 32099](https://github.com/Kibnelson/evidence_store_2/blob/4d28a419b8223ca0f47c2fa7519b1a7ab65fc63c/reports/upstream-pd/p2p-concurrent-32099/README.md) |
+
+The Per-engine MP deployment validated the standalone router in its five-turn smoke and 5-, 10-, and 20-conversation runs. [Per-engine MP job 33018](https://github.com/Kibnelson/evidence_store_2/blob/b32517d5359882812960f8b5cdb89df920591eb4/reports/upstream-pd/mp-per-engine-1p3d-33018/README.md)
 
 ### Comparisons
 
@@ -164,7 +166,7 @@ Continue after `common/manifest.json: OK`. For an optional source audit before t
 
 ## 4. Build the runtime from source
 
-The build compiles vLLM from the job checkout. Compilation intermediates and editable-wheel staging use a job-specific directory on `/home/slurm/llminference`. The checkout, virtual environment, and installed native extensions still require space in node-local `/tmp`. The build needs `uv`, GCC and G++ 13 or newer, and network access for packages and pinned native dependencies. It installs CUDA 13.2 into the job environment and supplies the linker names for the CUDA runtime and NVRTC libraries. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
+The build compiles vLLM from the job checkout and installs the pinned vLLM Router wheel. Compilation intermediates and editable-wheel staging use a job-specific directory on `/home/slurm/llminference`. The checkout, virtual environment, and installed native extensions still require space in node-local `/tmp`. The build needs `uv`, GCC and G++ 13 or newer, and network access for packages and pinned native dependencies. It installs CUDA 13.2 into the job environment and supplies the linker names for the CUDA runtime and NVRTC libraries. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
 
 ```bash
 (
@@ -239,7 +241,7 @@ Use the runtime built in Step 4. The first run may download the pinned model int
 )
 ```
 
-Wait for `Upstream PD smoke passed`. The printed attempt contains `pd/summary.json` with five verified turns and native NIXL counters for D0–D2. Continue to Step 6 after that result appears.
+Wait for `Upstream PD smoke passed`. The printed attempt contains `pd/summary.json` with five verified turns, a 2/2/1 split across D0–D2 in any order, and native NIXL counters for each decoder. The launcher waits for all four workers before sending the first request. Continue to Step 6 after the smoke passes.
 
 ## 6. Run 5, 10, and 20 concurrent conversations
 
@@ -277,14 +279,18 @@ Paste an attempt directory printed by the launcher. It ends in `results.*` under
 read -r -p 'Results directory: ' results
 if [[ -f "$results/pd/summary.json" ]]; then
   cat "$results/pd/summary.json"
+  router="$results/pd/router.json"
 else
   cat "$results/summary.json"
+  router="$results/router.json"
 fi
+if [[ -f "$router" ]]; then cat "$router"; fi
 cat "$results/source-commit.txt" "$results/launcher-commit.txt" "$results/upstream-pins.tsv" "$results/gpus.csv"
 cat "$results/build-receipt.json"
 ```
 
-- Review the smoke's five verified turns and the sweep's 34, 69, and 147 turns. Each decoder must record positive NIXL bytes and transfers with zero failures. The native completion counts across D0–D2 must sum to the verified turns.
+- Review the smoke's five verified turns and the sweep's 34, 69, and 147 turns. Each decoder must record positive NIXL bytes and transfers with zero failures. The native completion counts across D0–D2 must sum to the verified turns and differ by at most one.
+- Check `pd/router.json` for the release, explicit round-robin policy, and healthy worker counts. The router writes its log to `pd/router.log`. Two-GPU attempts keep these files directly in the attempt directory.
 - Check `source-commit.txt` and `launcher-commit.txt` for the same EvidenceStore commit. The build receipt records the upstream pins, package versions, and runtime used.
 - Read `pd/native-metrics.jsonl.gz` for the sampled vLLM metrics and `pd/` for per-worker logs, final metric snapshots, and per-turn responses.
 
@@ -300,7 +306,7 @@ If a check fails, inspect the logs, responses, and metrics. The launcher creates
 
 ## 8. Publish the report to GitHub and verify a fresh pull
 
-Run this block in the GPU shell after the sweep completes. It uses `$SLURM_JOB_ID` to find the completed smoke attempt and 5-, 10-, and 20-conversation campaign on `/home/slurm/llminference`. From a different shell with the shared mount, set `ES2_PD_RESULTS_JOB` to the completed job ID first. The packager checks the build and launcher receipts, prompt receipts, per-decoder completions, and transfer counters. It produces a readable report, summary JSONs, and a checksummed archive of the raw evidence. The push uses your GitHub SSH credentials.
+Run this block in the GPU shell after the sweep completes. It uses `$SLURM_JOB_ID` to find the completed smoke attempt and 5-, 10-, and 20-conversation campaign on `/home/slurm/llminference`. From a different shell with the shared mount, set `ES2_PD_RESULTS_JOB` to the completed job ID first. The packager checks the build and launcher receipts, router evidence, prompt receipts, per-decoder completions, and transfer counters. It produces a readable report, summary JSONs, and a checksummed archive of the raw evidence. The push uses your GitHub SSH credentials.
 
 ```bash
 (

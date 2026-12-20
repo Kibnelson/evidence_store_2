@@ -70,7 +70,7 @@ venv="$root/venv"
 python="$venv/bin/python"
 if [[ ! -r "$root/runtime-ready" || "$(<"$root/runtime-ready")" != "$project_commit" ||
       ! -s "$root/build-receipt.json" || ! -s "$root/build.log" || ! -s "$root/packages.txt" ||
-      ! -x "$python" || ! -x "$venv/bin/vllm" ]]; then
+      ! -x "$python" || ! -x "$venv/bin/vllm" || ! -x "$venv/bin/vllm-router" ]]; then
   printf 'Build the runtime for source commit %s in %s before running the smoke test.\n' \
     "$project_commit" "$root" >&2
   exit 1
@@ -134,18 +134,24 @@ CUDA_HOME="$("$python" -c 'import sysconfig; print(sysconfig.get_path("purelib")
 export CUDA_HOME CUDA_INC_PATH="$CUDA_HOME/include/cccl" PATH="$venv/bin:$CUDA_HOME/bin:$PATH"
 # FlashInfer searches lib64 by default, while the CUDA wheels install in lib.
 export FLASHINFER_EXTRA_LDFLAGS="${FLASHINFER_EXTRA_LDFLAGS:+$FLASHINFER_EXTRA_LDFLAGS }-L$CUDA_HOME/lib"
-if [[ "$num_decoders" == 3 ]]; then
-  "$python" - "$worker_count" "$root/build-receipt.json" <<'PY'
+"$python" - "$worker_count" "$root/build-receipt.json" <<'PY'
 import json
 import sys
+from importlib.metadata import version
 from pathlib import Path
+
+receipt = json.loads(Path(sys.argv[2]).read_text())
+if receipt["versions"].get("vllm-router") != version("vllm-router"):
+    raise SystemExit("Installed vllm-router differs from the build receipt")
+
+count = int(sys.argv[1])
+if count == 2:
+    sys.exit(0)
 
 import torch
 
-count = int(sys.argv[1])
 if torch.version.cuda != "13.2" or torch.cuda.device_count() != count:
     raise SystemExit(f"Expected PyTorch CUDA 13.2 and {count} visible GPUs")
-receipt = json.loads(Path(sys.argv[2]).read_text())
 if receipt["deployment"] != "nixl":
     raise SystemExit("Use a runtime built by the NIXL branch")
 built = set(receipt["cuda_architectures"].split(";"))
@@ -153,10 +159,9 @@ visible = {".".join(map(str, torch.cuda.get_device_capability(i))) for i in rang
 if not visible <= built:
     raise SystemExit(f"Runtime build targets {sorted(built)}, but allocation needs {sorted(visible)}")
 PY
-fi
 
 base="${ES2_PD_PORT_BASE:-18780}"
-port_count=$((1 + 3 * worker_count))
+port_count=$((2 + 3 * worker_count))
 if ! [[ "$base" =~ ^[1-9][0-9]{0,4}$ ]] || (( base < 1024 || base + port_count > 65536 )); then
   printf 'ES2_PD_PORT_BASE must be an integer from 1024 through %s\n' "$((65536 - port_count))" >&2
   exit 1
@@ -219,10 +224,9 @@ wait_http() {
   done
 }
 api_ports=()
-decoder_hosts=()
 for i in "${!worker_roles[@]}"; do
   role=kv_consumer
-  if (( i == 0 )); then role=kv_producer; else decoder_hosts+=(127.0.0.1); fi
+  if (( i == 0 )); then role=kv_producer; fi
   api_ports[i]=$((base + i))
   launch_engine "${worker_roles[i]}" "${gpus[i]}" "${api_ports[i]}" "$role" \
     "$((proxy_port + 1 + i))" "$((proxy_port + 1 + worker_count + i))"
@@ -230,13 +234,52 @@ done
 for i in "${!worker_roles[@]}"; do
   wait_http "${pids[i]}" "${api_ports[i]}" health "${worker_roles[i]}"
 done
-proxy="$source_dir/third_party/checkouts/vllm/tests/v1/kv_connector/nixl_integration/toy_proxy_server.py"
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
-setsid "$venv/bin/python" -B "$proxy" --host 127.0.0.1 --port "$proxy_port" \
-  --prefiller-hosts 127.0.0.1 --prefiller-ports "${api_ports[0]}" \
-  --decoder-hosts "${decoder_hosts[@]}" --decoder-ports "${api_ports[@]:1}" > "$results/proxy.log" 2>&1 9>&- &
+router_args=(--host 127.0.0.1 --port "$proxy_port"
+  --prometheus-host 127.0.0.1 --prometheus-port "$((base + port_count - 1))"
+  --vllm-pd-disaggregation --kv-connector nixl --policy round_robin
+  --intra-node-data-parallel-size 1 --disable-retries
+  --prefill "http://127.0.0.1:${api_ports[0]}")
+for port in "${api_ports[@]:1}"; do
+  router_args+=(--decode "http://127.0.0.1:$port")
+done
+setsid "$venv/bin/vllm-router" "${router_args[@]}" > "$results/router.log" 2>&1 9>&- &
 pids+=("$!")
-wait_http "${pids[worker_count]}" "$proxy_port" healthcheck proxy
+"$python" -B - "${pids[worker_count]}" "$proxy_port" "$results" "$num_decoders" "${router_args[@]}" <<'PY'
+import json
+import os
+import sys
+import time
+from importlib.metadata import version
+from pathlib import Path
+from urllib.request import ProxyHandler, build_opener
+
+pid, port, results, decoders, *args = sys.argv[1:]
+endpoint = f"http://127.0.0.1:{port}/readiness"
+expected = {"prefill": {"healthy": 1, "total": 1},
+            "decode": {"healthy": int(decoders), "total": int(decoders)}}
+http = build_opener(ProxyHandler({}))
+deadline = time.monotonic() + 900
+# The router can return HTTP 200 before every decoder is available.
+while time.monotonic() < deadline:
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        raise SystemExit(f"vllm-router exited before all workers were ready. See {results}/router.log")
+    try:
+        with http.open(endpoint, timeout=2) as response:
+            readiness = json.load(response)
+        if all(readiness.get(role) == counts for role, counts in expected.items()):
+            receipt = {"implementation": "vllm-router", "version": version("vllm-router"),
+                       "args": args, "readiness": readiness}
+            (Path(results) / "router.json").write_text(json.dumps(receipt, indent=2) + "\n")
+            break
+    except (OSError, ValueError):
+        pass
+    time.sleep(2)
+else:
+    raise SystemExit(f"vllm-router timed out waiting for all workers. See {results}/router.log")
+PY
 
 "$python" -B "$launcher_dir/scripts/$client" \
   "$report/manifest.json" "$results" "$proxy_port" "${api_ports[@]:1}" "${replay_args[@]}"

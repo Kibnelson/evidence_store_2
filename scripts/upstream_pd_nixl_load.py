@@ -19,6 +19,7 @@ from upstream_pd_nixl_replay import (
     load_conversations,
     metrics_delta,
     nixl_counters,
+    read_router_identity,
     replay_turn,
     write_report,
 )
@@ -135,6 +136,7 @@ def run(args):
     if num_decoders == 3 and cohort_digest != MATCHED_COHORT_SHA256:
         raise ValueError("Unexpected frozen CLAPNQ cohort SHA-256 for the three-decoder replay")
     results = args.results
+    router = read_router_identity(results)
     peaks = {role: {} for role in ports}
     outputs = [results / "conversations" / row["conversation_id"] for row in conversations]
     for output in outputs:
@@ -205,6 +207,8 @@ def run(args):
         "run_nixl_delta": nixl,
         "conversations": verified,
     }
+    if router is not None:
+        report["router"] = router
     if num_decoders == 3:
         decoder_completed = {
             role: completed_requests(after[role], role) - completed_requests(before[role], role)
@@ -213,6 +217,8 @@ def run(args):
         if min(decoder_completed.values()) <= 0 or sum(decoder_completed.values()) != turns_verified:
             raise ValueError(f"Decoder completion deltas {decoder_completed} do not account for "
                              f"all {turns_verified} verified turns across the three decoders")
+        if router is not None and max(decoder_completed.values()) - min(decoder_completed.values()) > 1:
+            raise ValueError(f"Decoder completion deltas {decoder_completed} are not balanced by round-robin")
         report["decoder_completed_requests"] = decoder_completed
         report["engine_metrics_delta"] = {
             role: engine_counter_deltas(before[role], after[role]) for role in ports

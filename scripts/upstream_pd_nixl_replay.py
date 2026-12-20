@@ -154,6 +154,14 @@ def write_report(path, report):
     temporary.replace(path)
 
 
+def read_router_identity(results):
+    path = results / "router.json"
+    if not path.is_file():
+        return None
+    receipt = json.loads(path.read_text())
+    return {key: receipt[key] for key in ("implementation", "version")}
+
+
 def replay(args):
     conversations, input_digest = load_conversations(
         args.manifest, args.cohort, args.conversations, args.max_context
@@ -163,6 +171,9 @@ def replay(args):
     before = decode_metrics(http, args.decode_port, results / "decode-before.prom")
     verified = []
     report = {"layout": "chat", "model": MODEL, "model_revision": MODEL_REVISION}
+    router = read_router_identity(results)
+    if router is not None:
+        report["router"] = router
     count = len(conversations)
     for index, conversation in enumerate(conversations, 1):
         identifier = conversation["conversation_id"]

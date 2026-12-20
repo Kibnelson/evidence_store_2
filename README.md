@@ -21,8 +21,8 @@ The build uses the tracked source directories inside one disposable EvidenceStor
 
 ## Repository additions
 
-- The build script compiles vLLM from its tracked source in a job-local Python 3.12 and CUDA 13.2 environment and checks the installed dependencies. [Build script](scripts/upstream_pd_build.sh)
-- The smoke launcher starts one prefill process, the requested decode processes, and the upstream vLLM proxy on loopback. It configures NIXL 1.5.2 over UCX and sets the handoff to fail if a decoder cannot load the KV.
+- The build script compiles vLLM from its tracked source in a job-local Python 3.12 and CUDA 13.2 environment, installs the `vllm-router==0.1.17` wheel, and checks the installed dependencies. [Build script](scripts/upstream_pd_build.sh)
+- The smoke launcher starts one prefill process, the requested decode processes, and the standalone vLLM Router on loopback. It waits for every worker to be healthy and uses `--policy round_robin` for decode. It configures NIXL 1.5.2 over UCX and sets the handoff to fail if a decoder cannot load the KV.
 - The vLLM and LMCache source trees match the commits above byte-for-byte. The optional source audit checks their Git tree IDs and clean working files. [Source integrity rules](AGENTS.md)
 
 ## Slurm smoke test
@@ -31,6 +31,6 @@ The four-GPU baseline uses one prefill worker and three round-robin decoders on 
 
 The checkout and runtime live under `/tmp/$(id -un)/es2-upstream-pd/<job>/nixl`. The shared mount keeps model and package downloads in `common/` and attempts in `nixl/results/<job>/` under `/home/slurm/llminference/$(id -un)/es2-upstream-pd/`.
 
-Each four-GPU attempt writes `pd/summary.json` with verified turns, NIXL transfers, and completions for each decoder. `build-receipt.json`, `source-commit.txt`, `launcher-commit.txt`, and `upstream-pins.tsv` record the runtime and source revisions.
+Each four-GPU attempt writes `pd/summary.json` with verified turns, NIXL transfers, and completions for each decoder. `pd/router.json` records the router release, launch arguments, and worker readiness. `build-receipt.json`, `source-commit.txt`, `launcher-commit.txt`, and `upstream-pins.tsv` record the runtime and source revisions.
 
-The two-GPU workflow also supports serial checkpoints and concurrent cohorts. Slurm job `31883` passed its five-turn smoke with the source build and the NVRTC and FlashInfer linker settings supplied by the current launchers. [Two-GPU instructions](docs/upstream-pd-mtrag-runbook.md#1-prefill-and-1-decoder)
+The two-GPU workflow also supports serial checkpoints and concurrent cohorts. Slurm job `31883` passed its five-turn smoke with the source build, the NVRTC and FlashInfer linker settings, and vLLM's example proxy. [Two-GPU instructions](docs/upstream-pd-mtrag-runbook.md#1-prefill-and-1-decoder)

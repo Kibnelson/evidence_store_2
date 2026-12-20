@@ -40,6 +40,7 @@ flock -n 9
 commit="$(git -C "$source_dir" rev-parse HEAD)"
 if [[ -f "$root/runtime-ready" ]]; then
   if [[ "$(cat "$root/runtime-ready")" == "$commit" && -x "$root/venv/bin/python" &&
+        -x "$root/venv/bin/vllm-router" &&
         -s "$root/build-receipt.json" && -s "$root/build.log" && -s "$root/packages.txt" ]]; then
     printf 'Runtime ready at %s\n' "$root"
     exit 0
@@ -92,6 +93,8 @@ python="$venv/bin/python"
   export CUDAHOSTCXX="$CXX" MAX_JOBS="${MAX_JOBS:-4}" NVCC_THREADS="${NVCC_THREADS:-1}"
   uv --no-config venv --clear --python 3.12.14 "$venv"
   export PATH="$venv/bin:$PATH"
+  uv --no-config pip install --python "$python" --only-binary vllm-router 'vllm-router==0.1.17'
+  "$venv/bin/vllm-router" --help >/dev/null
   uv --no-config pip install --python "$python" --torch-backend=cu132 \
     -r "$vllm_source/requirements/build/cuda.txt" 'cuda-toolkit[nvcc,cccl,crt,nvvm]==13.2.1'
   CUDA_HOME="$("$python" -c 'import sysconfig; print(sysconfig.get_path("purelib") + "/nvidia/cu13")')"
@@ -157,7 +160,7 @@ if not Path(vllm.__file__).resolve().is_relative_to(source / "third_party/checko
 native = {"vllm": str(Path(_C_stable_libtorch.__file__).resolve())}
 if not hasattr(torch.ops._C_cache_ops, "reshape_and_cache_flash"):
     raise SystemExit("vLLM CUDA KV-cache operator is unavailable")
-packages = ["vllm", "torch", "nixl", "nixl-cu13"]
+packages = ["vllm", "torch", "nixl", "nixl-cu13", "vllm-router"]
 if any(not Path(path).is_relative_to(root) for path in native.values()):
     raise SystemExit("CUDA extensions must load from the job directory")
 
