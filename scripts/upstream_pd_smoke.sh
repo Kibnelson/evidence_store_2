@@ -27,6 +27,11 @@ case "$blend" in
   0|1) ;;
   *) printf 'ES2_PD_BLEND must be 0 or 1.\n' >&2; exit 2 ;;
 esac
+blend_probe="${ES2_PD_BLEND_PROBE:-0}"
+case "$blend_probe:$conversations" in
+  0:*|1:1) ;;
+  *) printf 'ES2_PD_BLEND_PROBE=1 is available for the smoke test.\n' >&2; exit 2 ;;
+esac
 : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
 if [[ "${ES2_PD_DECODERS:-3}" != 3 ]]; then
   printf 'Per-engine LMCache MP requires one prefill worker and three decode workers.\n' >&2
@@ -239,13 +244,19 @@ launch_engine() {
   local -a engine_args=("${scheduler_args[@]}")
   local -a engine_env=("CUDA_VISIBLE_DEVICES=$gpu" "VLLM_PORT=$internal_port"
     "VLLM_NIXL_SIDE_CHANNEL_PORT=$side_port")
+  if [[ "$actor" == prefill && ( "$blend" == 1 || "$blend_probe" == 1 ) ]]; then
+    engine_args=(--max-model-len "$max_context" --max-num-seqs 1
+      --max-num-batched-tokens "$max_context" --no-enable-chunked-prefill --no-async-scheduling
+      --attention-backend FLASH_ATTN)
+    if [[ "$blend_probe" == 1 ]]; then
+      engine_env+=(VLLM_SERVER_DEV_MODE=1)
+    fi
+  fi
   if [[ "$blend" == 1 && "$actor" == prefill ]]; then
     cache_connector=EvidenceStoreMPBlendConnector
     cache_module=es2_mp_blend.connector
     cache_extra=",\"es2.blend.recompute_ratio\":$blend_ratio"
-    engine_args=(--max-model-len "$max_context" --max-num-seqs 1
-      --max-num-batched-tokens "$max_context" --no-enable-chunked-prefill --no-async-scheduling
-      --attention-backend FLASH_ATTN
+    engine_args+=(
       --model-class-overrides '{"Qwen3ForCausalLM":"es2_mp_blend.model:EvidenceStoreQwen3ForCausalLM"}')
     engine_env+=("PYTHONPATH=$launcher_dir" "ES2_PD_BLEND_TRACE_FILE=$results/blend-events.jsonl")
   fi
@@ -260,6 +271,9 @@ launch_engine() {
 
 results="$report/pd"
 mkdir "$results"
+if [[ "$blend_probe" == 1 ]]; then
+  printf '{"blend": %s, "reset_gpu_prefix": true}\n' "$blend" > "$results/paired-probe.json"
+fi
 blend_ratio=
 if [[ "$blend" == 1 ]]; then
   blend_ratio="$("$python" -B - "$results/blend.json" "${ES2_PD_BLEND_RECOMPUTE_RATIO:-0.15}" \
@@ -421,11 +435,14 @@ if [[ -n "$l2_root" && "$conversations" == 1 ]]; then
     --storage-mode "$storage_mode" --prefill-port "${api_ports[0]}" --decoder-port "${api_ports[1]}" \
     --prefill-cache-port "${cache_metrics_ports[0]}" --decoder-cache-port "${cache_metrics_ports[1]}"
 fi
-if [[ "$blend" == 1 && "$conversations" == 1 ]]; then
+if [[ "$conversations" == 1 && ( "$blend" == 1 || "$blend_probe" == 1 ) ]]; then
+  probe_args=(--mode prefix)
+  if [[ "$blend" == 1 ]]; then probe_args=(--mode blend); fi
+  if [[ "$blend_probe" == 1 ]]; then probe_args+=(--reset-gpu-prefix); fi
   "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_probe.py" "$report/manifest.json" "$results" \
     --router-port "$proxy_port" --prefill-port "${api_ports[0]}" \
     --prefill-cache-port "${cache_metrics_ports[0]}" \
-    --decoder-ports "${api_ports[@]:1}"
+    --decoder-ports "${api_ports[@]:1}" "${probe_args[@]}"
 fi
 stop_processes
 

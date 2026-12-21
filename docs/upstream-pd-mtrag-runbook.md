@@ -4,6 +4,8 @@ Run one prefill worker and three decode workers. Each worker connects to its own
 
 The smoke replays the same five frozen Chat turns as the other deployments, from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
+On the Blend branch, use Steps 1–4 as usual, then run the [matched prefix and Blend smoke](#5-run-the-matched-prefix-and-blend-smoke). It runs both modes on the same runtime with fresh workers and the same shifted prompt.
+
 ## Storage modes
 
 Select the mode in Step 5. Use the same build for all three modes, and run the smoke and sweep once per mode.
@@ -66,7 +68,7 @@ Each deployment uses its own checkout and runtime. Run the build and smoke test 
 On `teach-node-09`, start or attach to a tmux session.
 
 ```bash
-tmux new-session -A -s es2-upstream-pd-mp-per-engine /bin/bash -il
+tmux new-session -A -s es2-upstream-pd-mp-blend /bin/bash -il
 ```
 
 Inside tmux, load Slurm and check the node. Request four GPUs and 192 GiB of host memory for P, D0, D1, and D2.
@@ -93,7 +95,7 @@ df -h /tmp /home/slurm/llminference
 
 **Driver preflight.** The pinned runtime uses CUDA 13.2. CUDA 13.x requires NVIDIA driver branch 580 or newer, and CUDA 13.2 ships with an R595 driver. The prior CUDA 13.2 runs on `gpu-grad-01` used driver `595.71.05`. The build script checks the driver before compiling. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html) · [CUDA 13.2 release notes](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-toolkit-release-notes/index.html)
 
-Detach with `Ctrl+b`, then `d`. Reattach from `teach-node-09` with `tmux attach-session -t es2-upstream-pd-mp-per-engine`.
+Detach with `Ctrl+b`, then `d`. Reattach from `teach-node-09` with `tmux attach-session -t es2-upstream-pd-mp-blend`.
 
 ## 2. Clone EvidenceStore in the GPU allocation
 
@@ -106,7 +108,7 @@ Run Steps 2 through 7 on `gpu-grad-01`. Clone the published EvidenceStore branch
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   test "$(hostname -s)" = gpu-grad-01
 
-  branch=evidence_store_2_upstream_pd_mp_per_engine
+  branch=evidence_store_2_upstream_pd_mp_per_engine_blend
   root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
   source_dir="$root/source"
   mkdir -p "$root"
@@ -199,7 +201,49 @@ If the build reports `No space left on device`, check available bytes and inodes
 
 Once the build succeeds, keep the allocation open. All three storage modes can reuse this build.
 
-## 5. Run the five-turn smoke test
+## 5. Run the matched prefix and Blend smoke
+
+Run after Step 4 in the same allocation. This runs the five-turn smoke in each arm, seeds P, clears only P's GPU prefix, then replays the same shifted prompt through the router. Both arms keep MP warm and use the same prefill scheduler and attention backend. It writes a comparison `README.md` beside the raw receipts under `blend/paired.*`.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
+  bash "$root/source/scripts/upstream_pd_mp_blend_pair.sh" \
+    "$workspace/common/manifest.json" "$root" \
+    "$workspace/mp-per-engine/results/$SLURM_JOB_ID/blend"
+)
+```
+
+The comparison shows native GPU and external prefix hits, ordinary MP GPU restores, shifted MP chunks, model-measured Blend recompute rows, and decoder NIXL transfers and failures. Both arms should restore the contiguous prefix from MP. Only the Blend arm should restore the shifted chunk and emit a selective recompute event. The two TTFT samples are diagnostics for the smoke. [Metrics and expected counts](mp-bulk-blend-review.md#paired-prefix-and-blend-validation)
+
+If the same allocation already has a ready per-engine prefix build, clone the Blend branch into a sibling checkout and use that launcher with the existing runtime. The launcher checks that both checkouts use the same vendored source trees.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
+  launcher="$root/blend-source"
+  branch=evidence_store_2_upstream_pd_mp_per_engine_blend
+  remote=https://github.com/Kibnelson/evidence_store_2.git
+  if [[ -d "$launcher/.git" ]]; then
+    test "$(git -C "$launcher" remote get-url origin)" = "$remote"
+    test "$(git -C "$launcher" branch --show-current)" = "$branch"
+    git -C "$launcher" pull --ff-only
+  else
+    git clone --depth=1 --single-branch --no-tags --branch "$branch" "$remote" "$launcher"
+  fi
+  bash "$launcher/scripts/upstream_pd_mp_blend_pair.sh" \
+    "$workspace/common/manifest.json" "$root" \
+    "$workspace/mp-per-engine/results/$SLURM_JOB_ID/blend"
+)
+```
+
+### Storage-only smoke
 
 Start with `memory`. To test the L2 modes, set the variable to `independent-l2` or `shared-l2` and repeat Steps 5 and 6. For an L2 mode, check free space and inodes with `df -h /home/slurm/llminference` and `df -i /home/slurm/llminference`.
 
@@ -285,7 +329,7 @@ Run in the same allocation once Step 5 passes for the selected mode. Keep `ES2_P
 
 ## 7. Review the results
 
-Read `README.md` from the campaign directory printed in Step 6. To review a smoke, paste the attempt directory printed in Step 5.
+For the matched prefix and Blend smoke, read the `README.md` printed at the end of Step 5. It links each arm's `pd/blend-probe/summary.json`, which identifies the raw measurements in that directory. For a storage-only sweep, read `README.md` from the campaign directory printed in Step 6. To review a storage-only smoke, paste the attempt directory printed by the launcher.
 
 ```bash
 read -r -p 'Smoke results directory: ' results
@@ -323,6 +367,8 @@ After all three sweeps complete, compare them with the mode-specific campaign di
 ```
 
 ## 8. Publish the report to GitHub and verify a fresh pull
+
+The publisher below is for the prefix storage smoke and sweep. The matched Blend experiment keeps its raw evidence in the separate `blend/paired.*` directory.
 
 Run this block after a mode's sweep completes. Select that mode with `ES2_PD_STORAGE_MODE` and repeat the block for each completed mode. It finds the smoke and 5-, 10-, and 20-conversation campaign for that job and mode on the shared filesystem. From a different shell with the shared mount, set `ES2_PD_RESULTS_JOB` to the completed job ID. The archive includes raw replies, metrics, storage receipts, and the L2 probe evidence for the L2 modes. The L2 KV files remain in the separate job L2 directory. The push uses your GitHub SSH credentials.
 

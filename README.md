@@ -8,7 +8,7 @@ This branch adds an opt-in experiment that loads matching non-prefix KV in bulk 
 
 ## Storage modes
 
-Set `ES2_PD_STORAGE_MODE` before running the smoke and sweep. All modes use the same four server processes and 8 GiB total DRAM. [Run commands](docs/upstream-pd-mtrag-runbook.md#5-run-the-five-turn-smoke-test)
+Set `ES2_PD_STORAGE_MODE` before running the storage smoke and sweep. All modes use the same four server processes and 8 GiB total DRAM. [Run commands](docs/upstream-pd-mtrag-runbook.md#storage-only-smoke)
 
 | Mode | Filesystem L2 |
 | --- | --- |

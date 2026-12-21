@@ -45,3 +45,19 @@ The default fraction of matched rows recomputed is `0.15`. Use `ES2_PD_BLEND_REC
 - `pd/blend-probe/summary.json` requires a shifted restore, a model Blend event, and a decoder-side NIXL transfer. It records token agreement with an independently salted full-prefill reference. Agreement is an observation in this smoke, since partial recomputation is approximate.
 
 The local checks cover the model's sparse row selection and causal masking, the connector's event and fallback behavior, and the P-only launcher configuration. Run the CPU model tests in an environment with PyTorch using `python -m unittest discover -s tests -p 'test_mp_blend_model.py'`. CUDA IPC, the actual shifted match, and NIXL consumption still need the four-GPU smoke receipt. Keep the experimental smoke and sweeps under `blend/`. The prefix publisher rejects attempts with a Blend configuration receipt.
+
+## Paired prefix and Blend validation
+
+Use the same Slurm allocation, branch checkout, prompt staging, and build steps as the per-engine runbook. Step 5 runs one smoke for `ES2_PD_BLEND=0` and another for `ES2_PD_BLEND=1`. Both arms use fresh workers, the same singleton P scheduler, and FlashAttention. Each arm seeds the same frozen 702-token prompt and clears only P's local GPU prefix before sending the shifted replay. MP stays warm in both arms. [Run the paired smoke](upstream-pd-mtrag-runbook.md#5-run-the-matched-prefix-and-blend-smoke)
+
+| Evidence | Expected prefix control | Expected Blend at ratio `0.15` |
+| --- | ---: | ---: |
+| P GPU prefix tokens (`vllm:prefix_cache_hits_total`) | 0 | 0 |
+| P external prefix tokens (`vllm:external_prefix_cache_hits_total`) | 256 | 256 |
+| Completed ordinary MP GPU restores (`lmcache_mp_num_chunks_loaded_total`) | 1 or more | 1 or more |
+| Shifted MP chunks (`lmcache_blend_scatter_shifted_chunks_total`) | 0 | 1 or more |
+| Matched rows selected by the model trace | 0 | 38 |
+| Rows computed per layer after the scoring layer | 446, derived from prefix coverage | 228, from the Blend model event |
+| Decoder NIXL transfers and failures | 1 transfer, 0 failures | 1 transfer, 0 failures |
+
+The shifted chunk moves from token range `[256, 512)` to `[336, 592)`. The vLLM counters count contiguous prefix hits. The Blend event is separate and follows the CUDA completion wait, so a started scatter alone cannot pass the probe. At ratio `0.15`, the expected 228 later-layer rows are `702 − 256 − 256 + 38`. Earlier layers still project the suffix for scoring. The report links the metrics snapshots and exact prompt hash for both arms, plus the measured P TTFT from one request per arm.

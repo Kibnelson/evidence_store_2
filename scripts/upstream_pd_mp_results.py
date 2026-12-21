@@ -232,7 +232,7 @@ def verify_l2_probe(smoke, turn, mode):
 def verify_attempt(attempt, summary, count, job, cohort, expected_pins, mode):
     turns, context = RUNS[count]
     pd = attempt / "pd"
-    require(not (pd / "blend.json").exists(),
+    require(not ((pd / "blend.json").exists() or (pd / "paired-probe.json").exists()),
             f"Prefix report cannot package experimental Blend evidence in {attempt}")
     receipt = read_json(attempt / "build-receipt.json")
     source = (attempt / "source-commit.txt").read_text().strip()
