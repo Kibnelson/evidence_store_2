@@ -1,0 +1,24 @@
+{
+  "storage_mode": "independent-l2",
+  "prompt_tokens": 702,
+  "prompt_sha256": "949c7e62c753a4e1c381e4059d44adc04350ec8f848dd4aaf63e18215efe562c",
+  "cache_salt": "l2-probe-027f7521594caae6d8d1e254eb8611b6",
+  "seed_role": "prefill",
+  "seed_path": "/home/slurm/llminference/nbore/es2-upstream-pd/mp-per-engine/l2/33018/independent-l2/results.0ZuhWm.RjwnXQ/prefill",
+  "reuse_role": "prefill",
+  "reuse_path": "/home/slurm/llminference/nbore/es2-upstream-pd/mp-per-engine/l2/33018/independent-l2/results.0ZuhWm.RjwnXQ/prefill",
+  "seed_cached_token_stats": {
+    "num_vllm_cached_tokens": 0,
+    "num_lmcache_cached_tokens": 0,
+    "num_lmcache_extra_cached_tokens": 0
+  },
+  "reuse_cached_token_stats": {
+    "num_vllm_cached_tokens": 0,
+    "num_lmcache_cached_tokens": 512,
+    "num_lmcache_extra_cached_tokens": 512
+  },
+  "l2_chunks_stored": 2,
+  "l2_chunks_loaded": 2,
+  "gpu_chunks_restored": 2,
+  "output_token_ids_match": true
+}

@@ -1,0 +1,30 @@
+{
+  "mode": "independent-l2",
+  "l2_root": "/home/slurm/llminference/nbore/es2-upstream-pd/mp-per-engine/l2/33018/independent-l2/results.v6uBZ3.tLaByV",
+  "adapters": {
+    "prefill": {
+      "type": "fs",
+      "base_path": "/home/slurm/llminference/nbore/es2-upstream-pd/mp-per-engine/l2/33018/independent-l2/results.v6uBZ3.tLaByV/prefill",
+      "relative_tmp_dir": ".tmp-prefill",
+      "shared": false
+    },
+    "decode0": {
+      "type": "fs",
+      "base_path": "/home/slurm/llminference/nbore/es2-upstream-pd/mp-per-engine/l2/33018/independent-l2/results.v6uBZ3.tLaByV/decode0",
+      "relative_tmp_dir": ".tmp-decode0",
+      "shared": false
+    },
+    "decode1": {
+      "type": "fs",
+      "base_path": "/home/slurm/llminference/nbore/es2-upstream-pd/mp-per-engine/l2/33018/independent-l2/results.v6uBZ3.tLaByV/decode1",
+      "relative_tmp_dir": ".tmp-decode1",
+      "shared": false
+    },
+    "decode2": {
+      "type": "fs",
+      "base_path": "/home/slurm/llminference/nbore/es2-upstream-pd/mp-per-engine/l2/33018/independent-l2/results.v6uBZ3.tLaByV/decode2",
+      "relative_tmp_dir": ".tmp-decode2",
+      "shared": false
+    }
+  }
+}
