@@ -22,6 +22,11 @@ case "$storage_mode" in
   memory|independent-l2|shared-l2) ;;
   *) printf 'ES2_PD_STORAGE_MODE must be memory, independent-l2, or shared-l2.\n' >&2; exit 2 ;;
 esac
+blend="${ES2_PD_BLEND:-0}"
+case "$blend" in
+  0|1) ;;
+  *) printf 'ES2_PD_BLEND must be 0 or 1.\n' >&2; exit 2 ;;
+esac
 : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
 if [[ "${ES2_PD_DECODERS:-3}" != 3 ]]; then
   printf 'Per-engine LMCache MP requires one prefill worker and three decode workers.\n' >&2
@@ -229,19 +234,71 @@ wait_http() {
 
 launch_engine() {
   local actor="$1" gpu="$2" port="$3" cache_port="$4" role="$5" side_port="$6" internal_port="$7"
-  local cache_config connector
-  cache_config="{\"kv_connector\":\"LMCacheMPConnector\",\"kv_connector_module_path\":\"lmcache.integration.vllm.lmcache_mp_connector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.host\":\"grpc://127.0.0.1\",\"lmcache.mp.port\":$cache_port,\"lmcache.mp.use_vmm_api\":false,\"lmcache.mp.save_decode_cache\":false}}"
+  local cache_config connector cache_connector=LMCacheMPConnector
+  local cache_module=lmcache.integration.vllm.lmcache_mp_connector cache_extra=
+  local -a engine_args=("${scheduler_args[@]}")
+  local -a engine_env=("CUDA_VISIBLE_DEVICES=$gpu" "VLLM_PORT=$internal_port"
+    "VLLM_NIXL_SIDE_CHANNEL_PORT=$side_port")
+  if [[ "$blend" == 1 && "$actor" == prefill ]]; then
+    cache_connector=EvidenceStoreMPBlendConnector
+    cache_module=es2_mp_blend.connector
+    cache_extra=",\"es2.blend.recompute_ratio\":$blend_ratio"
+    engine_args=(--max-model-len "$max_context" --max-num-seqs 1
+      --max-num-batched-tokens "$max_context" --no-enable-chunked-prefill --no-async-scheduling
+      --attention-backend FLASH_ATTN
+      --model-class-overrides '{"Qwen3ForCausalLM":"es2_mp_blend.model:EvidenceStoreQwen3ForCausalLM"}')
+    engine_env+=("PYTHONPATH=$launcher_dir" "ES2_PD_BLEND_TRACE_FILE=$results/blend-events.jsonl")
+  fi
+  cache_config="{\"kv_connector\":\"$cache_connector\",\"kv_connector_module_path\":\"$cache_module\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.host\":\"grpc://127.0.0.1\",\"lmcache.mp.port\":$cache_port,\"lmcache.mp.use_vmm_api\":false,\"lmcache.mp.save_decode_cache\":false$cache_extra}}"
   connector="{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\"},$cache_config]}}"
-  launch_process "$actor" env CUDA_VISIBLE_DEVICES="$gpu" VLLM_PORT="$internal_port" \
-    VLLM_NIXL_SIDE_CHANNEL_PORT="$side_port" \
+  launch_process "$actor" env "${engine_env[@]}" \
     "$venv/bin/vllm" serve "$model" --host 127.0.0.1 --port "$port" \
     --revision "$revision" --tokenizer-revision "$revision" \
-    --tensor-parallel-size 1 "${scheduler_args[@]}" --gpu-memory-utilization "$gpu_memory" \
+    --tensor-parallel-size 1 "${engine_args[@]}" --gpu-memory-utilization "$gpu_memory" \
     --enforce-eager --enable-prefix-caching --kv-transfer-config "$connector"
 }
 
 results="$report/pd"
 mkdir "$results"
+blend_ratio=
+if [[ "$blend" == 1 ]]; then
+  blend_ratio="$("$python" -B - "$results/blend.json" "${ES2_PD_BLEND_RECOMPUTE_RATIO:-0.15}" \
+    "$launcher_dir/es2_mp_blend" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+receipt, ratio_text, source = sys.argv[1:]
+try:
+    ratio = float(ratio_text)
+except ValueError:
+    ratio = 0.0
+if not 0 < ratio <= 1:
+    raise SystemExit("ES2_PD_BLEND_RECOMPUTE_RATIO must be a number in (0, 1].")
+source = Path(source)
+files = sorted(source.glob("*.py"))
+config = {
+    "role": "prefill",
+    "retrieval": "bulk",
+    "model_architecture": "Qwen3ForCausalLM",
+    "model_class": "es2_mp_blend.model:EvidenceStoreQwen3ForCausalLM",
+    "connector": "EvidenceStoreMPBlendConnector",
+    "recompute_ratio": ratio,
+    "prefix_caching": True,
+    "chunked_prefill": False,
+    "async_scheduling": False,
+    "max_num_seqs": 1,
+    "attention_backend": "FLASH_ATTN",
+    "kv_layout": "HND",
+    "trace": "blend-events.jsonl",
+    "source_sha256": {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in files},
+}
+Path(receipt).write_text(json.dumps(config, indent=2) + "\n")
+print(ratio)
+PY
+)"
+fi
 "$python" -B - "$results/storage.json" "$storage_mode" "$l2_root" "${worker_roles[@]}" <<'PY'
 import json
 import sys
@@ -270,6 +327,9 @@ for i in "${!worker_roles[@]}"; do
   cache_ports[i]=$((api_ports[i] + 3))
   cache_metrics_ports[i]=$((cache_ports[i] + 1))
   cache_args=(--coordinator-url "")
+  if [[ "$blend" == 1 && "$actor" == prefill ]]; then
+    cache_args+=(--engine-type blend)
+  fi
   if [[ -n "$l2_root" ]]; then
     adapter="$("$python" -B -c '
 import json
@@ -361,11 +421,21 @@ if [[ -n "$l2_root" && "$conversations" == 1 ]]; then
     --storage-mode "$storage_mode" --prefill-port "${api_ports[0]}" --decoder-port "${api_ports[1]}" \
     --prefill-cache-port "${cache_metrics_ports[0]}" --decoder-cache-port "${cache_metrics_ports[1]}"
 fi
+if [[ "$blend" == 1 && "$conversations" == 1 ]]; then
+  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_probe.py" "$report/manifest.json" "$results" \
+    --router-port "$proxy_port" --prefill-port "${api_ports[0]}" \
+    --prefill-cache-port "${cache_metrics_ports[0]}" \
+    --decoder-ports "${api_ports[@]:1}"
+fi
 stop_processes
 
+deployment_label="Upstream per-engine LMCache MP 1P+3D"
+if [[ "$blend" == 1 ]]; then
+  deployment_label="EvidenceStore per-engine MP Blend 1P+3D"
+fi
 if [[ "$conversations" == 1 ]]; then
-  printf 'Upstream per-engine LMCache MP 1P+3D smoke passed (five turns, %s). Results %s\n' "$storage_mode" "$report"
+  printf '%s smoke passed (five turns, %s). Results %s\n' "$deployment_label" "$storage_mode" "$report"
 else
-  printf 'Upstream per-engine LMCache MP 1P+3D replay passed for %s concurrent conversations (%s). Results %s\n' \
-    "$conversations" "$storage_mode" "$report"
+  printf '%s replay passed for %s concurrent conversations (%s). Results %s\n' \
+    "$deployment_label" "$conversations" "$storage_mode" "$report"
 fi

@@ -4,6 +4,8 @@ This branch runs one prefill worker (P) and three decode workers (D0–D2). Each
 
 Standalone `vllm-router` routes requests to P and rotates among D0–D2 with `--policy round_robin`. The published NIXL-only, shared MP, and P2P benchmark runs used vLLM's earlier example proxy. [vLLM Router PD guide](https://github.com/vllm-project/router#prefill-decode-disaggregation) · [Published benchmark reports](docs/upstream-pd-mtrag-runbook.md#published-reports)
 
+This branch adds an opt-in experiment that loads matching non-prefix KV in bulk from MP and selectively recomputes tokens on P. The default launcher uses the prefix path. The Blend review describes the code ported from the earlier Full Blend run, the new MP integration, and the GPU smoke evidence. [Bulk MP and in-process Blend](docs/mp-bulk-blend-review.md)
+
 ## Storage modes
 
 Set `ES2_PD_STORAGE_MODE` before running the smoke and sweep. All modes use the same four server processes and 8 GiB total DRAM. [Run commands](docs/upstream-pd-mtrag-runbook.md#5-run-the-five-turn-smoke-test)
