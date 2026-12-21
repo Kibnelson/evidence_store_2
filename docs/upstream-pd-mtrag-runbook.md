@@ -33,6 +33,7 @@ Open the report for a Slurm job to find its measurements, evidence links, and ar
 
 ### Comparisons
 
+- Job `33054` compared Prefix and Blend on 2WikiMQA and MuSiQue with warm passage KV. [Seeded QA results and reproduction steps](#2wikimqa-and-musique-with-warm-passage-kv)
 - Jobs `32114`, `32128`, and `32143` used their individual deployment branches. [Three-way 1P+3D comparison](https://github.com/Kibnelson/evidence_store_2/blob/075f8aafca8bf25a38fe55f47973de5881c35d8c/reports/upstream-pd/pd-1p3d-compare-32114-32128-32143.md)
 - Job `32101` used one shared source build for its three deployment modes. [Earlier 1P+3D comparison](https://github.com/Kibnelson/evidence_store_2/blob/075f8aafca8bf25a38fe55f47973de5881c35d8c/reports/upstream-pd/pd-1p3d-32101/README.md) · [Earlier P2P report](https://github.com/Kibnelson/evidence_store_2/blob/075f8aafca8bf25a38fe55f47973de5881c35d8c/reports/upstream-pd/pd-1p3d-32101/p2p.md)
 - Jobs `32101` and `32143` ran P2P on the same four GPUs with the same upstream source pins. [P2P repeat comparison](https://github.com/Kibnelson/evidence_store_2/blob/075f8aafca8bf25a38fe55f47973de5881c35d8c/reports/upstream-pd/p2p-repeat-32101-32143.md)
@@ -410,30 +411,34 @@ Each arm runs 10 scored questions and one warmup question per dataset. The fixtu
 
 - The fixture requires at least two disjoint 256-token shifted matches per question and a reference answer string in the retained evidence. The prepared inputs supply answer strings and passage text. Gold supporting-passage labels would be needed to verify every reasoning hop.
 - Each question starts with an empty P GPU prefix cache and P LMCache L1. This gives each seed the full 2 GiB L1 budget. The runner verifies the seed's MP writes, resets P's GPU prefix cache while keeping the seed's MP KV, then sends the identical ranked target in both arms. Both arms use 1P+3D with round robin, private DRAM caches, and one active sequence on P.
-- The report scores only target responses for the 20 measured questions per arm. It preserves the cold seed and warmup responses alongside the measured targets.
+- Both arms generate up to 64 answer tokens at temperature 0. The report scores the 20 measured targets per arm. It preserves the cold seeds and warmup responses alongside them.
 
-Run after the paired smoke. Use the current allocation's completed runtime, or set `ES2_PD_BUILD_JOB=33054` in a new four-GPU allocation on `gpu-grad-01` to reuse that completed shared build while it is available. This uses the same launcher checkout as the concurrent and repeated-passage runs.
+#### Run the paired QA benchmark
+
+Start with Steps 1–5 for a fresh four-GPU build and smoke. Run this block in the same allocation. To reuse one of your completed shared builds in a new four-GPU allocation on `gpu-grad-01`, set `ES2_PD_BUILD_JOB` to its job ID. The block fetches the exact launcher commit used in job `33054` from GitHub.
 
 ```bash
 (
   set -euo pipefail
+  umask 077
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   build_job="${ES2_PD_BUILD_JOB:-$SLURM_JOB_ID}"
   [[ "$build_job" =~ ^[0-9]+$ ]]
   root="$workspace/mp-per-engine/blend-runtime/$build_job"
-  launcher="$root/sweep-source"
-  branch=evidence_store_2_upstream_pd_mp_per_engine_blend
+  launcher_commit=584704b839dae63c1700da83a96e8945525b9b10
+  launcher="$root/qa-source-$launcher_commit"
   remote=https://github.com/Kibnelson/evidence_store_2.git
   test -s "$root/runtime-ready"
 
-  if [[ -e "$launcher/.git" ]]; then
-    test "$(git -C "$launcher" remote get-url origin)" = "$remote"
-    test "$(git -C "$launcher" branch --show-current)" = "$branch"
-    git -C "$launcher" pull --ff-only
-  else
-    git clone --depth=1 --single-branch --no-tags --branch "$branch" "$remote" "$launcher"
+  if [[ ! -d "$launcher/.git" ]]; then
+    git init -q "$launcher"
   fi
+  if ! git -C "$launcher" cat-file -e "$launcher_commit^{commit}" 2>/dev/null; then
+    git -C "$launcher" fetch --depth=1 --no-tags "$remote" "$launcher_commit"
+  fi
+  git -C "$launcher" checkout --detach "$launcher_commit"
+  git -C "$launcher" diff --exit-code "$launcher_commit" --
 
   bash "$launcher/scripts/upstream_pd_mp_blend_cases.sh" \
     "$workspace/common/manifest.json" "$root" \
@@ -441,7 +446,20 @@ Run after the paired smoke. Use the current allocation's completed runtime, or s
 )
 ```
 
-Open `blend/paired-qa.*/README.md` for per-dataset and per-question prefill TTFT, shifted restores, selective recomputation, exact match, token F1, and links to raw answers. P TTFT includes the target's cache lookup, restore, and computation. The data file records both prompt token sequences and the author inputs used to prepare them. [Fixture preparation](../scripts/upstream_pd_mp_blend_qa_prepare.py)
+Open `README.md` and `comparison.json` under the printed `blend/paired-qa.*` campaign directory. Check that both arms passed and that each dataset has 10 scored targets per arm. The report shows prefill TTFT, shifted restores, selective recomputation, exact match, and token F1, with links to the raw answers. P TTFT includes the target's cache lookup, restore, and computation. [Fixture preparation](../scripts/upstream_pd_mp_blend_qa_prepare.py)
+
+#### Verified run for job 33054
+
+Both arms passed on December 21, 2026 on `gpu-grad-01` with four RTX A5000 GPUs and driver `595.71.05`. The source build was `fe0e6bf90684933f3d4822de775f15ff54721025`. Both arms verified fixture SHA-256 `4f8512c2ea8ff0d0060d62d476cf123e1fb407230f91f9b70041f0c05be8e795`.
+
+The console logs show one selective-recompute event on every scored Blend target. Each restored 11–13 shifted chunks. Prefix recorded zero shifted chunks. The means below exclude the warmup and seed requests.
+
+| Dataset | Scored targets per arm | Mean Prefix P TTFT (ms) | Mean Blend P TTFT (ms) | Reduction | Blend shifted chunks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2WikiMQA | 10 | 417.9 | 263.6 | 36.9% | 118 |
+| MuSiQue | 10 | 405.3 | 250.9 | 38.1% | 113 |
+
+The recorded campaign is on the Slurm shared filesystem at `/home/slurm/llminference/nbore/es2-upstream-pd/mp-per-engine/results/33054/blend/paired-qa.70rUSZ`. Its generated `README.md` links the answer scores and raw responses. The completed arms are `prefix/results.90QSG0` and `blend/results.ZVaoSJ`. The timings describe one paired run on the selected workloads.
 
 ### Prefix storage sweep
 
