@@ -10,7 +10,7 @@ from pathlib import Path
 from upstream_pd_cohort import MODEL, MODEL_REVISION, write_report
 from upstream_pd_mp_blend_cases import MAX_CONTEXT, replay
 from upstream_pd_mp_blend_probe import reset_gpu_prefix, token_sha256
-from upstream_pd_mp_l2_probe import CHUNK_TOKENS
+from upstream_pd_mp_l2_probe import CHUNK_TOKENS, clear_local_prefixes
 
 DATASETS = {"2wikimqa", "musique"}
 OUTPUT_TOKENS = 64
@@ -106,6 +106,9 @@ def run(args, fixture, digest):
         target = directory / "target"
         seed.mkdir(parents=True)
         target.mkdir()
+        # Isolate each question from earlier L1 occupancy. Keep the new
+        # seed in L1 across its target's separate GPU-only reset below.
+        clear_local_prefixes(args.prefill_port, args.prefill_cache_port, seed)
         seed_chunks = max(start // CHUNK_TOKENS + 1 for start, _ in case["candidate_shifts"])
         salt = f"es2-qa-{identity}"
         seed_result = replay(

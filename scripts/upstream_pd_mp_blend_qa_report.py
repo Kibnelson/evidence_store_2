@@ -212,7 +212,8 @@ def render_campaign(campaign, prefix_path, blend_path, comparison, case_turns):
         ),
         "",
         (
-            "Each mode seeded the same passages and then answered the same question with those passages reordered. "
+            "Each question starts with an empty prefill GPU prefix cache and LMCache L1. "
+            "Each mode seeds the same passages, then answers the same question with those passages reordered. "
             "Only scored target requests enter the averages. Prefill TTFT includes the time to look up and load KV. "
             "P95 uses the nearest observed rank. Blend engagement requires both a shifted restore and a model event."
         ),
