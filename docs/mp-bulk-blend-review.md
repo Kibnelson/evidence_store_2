@@ -27,11 +27,12 @@ This first integration covers single-request eager text prefill on Qwen3 with on
 
 ## GPU smoke
 
-Run from the Blend checkout on `gpu-grad-01` inside a four-GPU allocation. Use a runtime built from this checkout or the per-engine prefix checkout at `80f77d1` with the same pinned source trees. Start with the memory mode and write to a dedicated Blend result directory.
+Run from the Blend checkout on `gpu-grad-01` inside a four-GPU allocation. Use the runtime built from this checkout in Steps 1–4 of the runbook. Start with the memory mode and write to a dedicated Blend result directory. [MT-RAG runbook](upstream-pd-mtrag-runbook.md)
 
 ```bash
 workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-root="/tmp/$(id -un)/es2-upstream-pd/${SLURM_JOB_ID:?}/mp-per-engine"
+root="$workspace/mp-per-engine/blend-runtime/${SLURM_JOB_ID:?}"
+cd "$root/source"
 
 ES2_PD_BLEND=1 ES2_PD_STORAGE_MODE=memory \
   bash scripts/upstream_pd_smoke.sh "$workspace/common/manifest.json" "$root" \
@@ -44,7 +45,7 @@ The default fraction of matched rows recomputed is `0.15`. Use `ES2_PD_BLEND_REC
 - `pd/blend-events.jsonl` records the matched spans, prefix length, and rows recomputed by the model.
 - `pd/blend-probe/summary.json` requires a shifted restore, a model Blend event, and a decoder-side NIXL transfer. It records token agreement with an independently salted full-prefill reference. Agreement is an observation in this smoke, since partial recomputation is approximate.
 
-The local checks cover the model's sparse row selection and causal masking, the connector's event and fallback behavior, and the P-only launcher configuration. Run the CPU model tests in an environment with PyTorch using `python -m unittest discover -s tests -p 'test_mp_blend_model.py'`. CUDA IPC, the actual shifted match, and NIXL consumption still need the four-GPU smoke receipt. Keep the experimental smoke and sweeps under `blend/`. The prefix publisher rejects attempts with a Blend configuration receipt.
+The local checks cover the model's sparse row selection and causal masking, the connector's event and fallback behavior, and the P-only launcher configuration. Run the CPU model tests in an environment with PyTorch using `python -m unittest discover -s tests -p 'test_mp_blend_model.py'`. Job `33023` verified the shifted restore and NIXL handoff on four GPUs using the build from job `33018`. The fresh-build run verifies that the Blend branch can build and serve from its own checkout. Keep the experimental smoke and sweeps under `blend/`. The prefix publisher rejects attempts with a Blend configuration receipt.
 
 ## Paired prefix and Blend validation
 

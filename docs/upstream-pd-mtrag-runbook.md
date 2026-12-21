@@ -1,10 +1,10 @@
 # Test upstream PD with one LMCache MP server per worker
 
-Run one prefill worker and three decode workers. Each worker connects to its own node-local LMCache MP server with a private 2 GiB DRAM L1, for 8 GiB total across the four servers. Every worker uses `MultiConnector` with `NixlConnector` for the current request's handoff and `LMCacheMPConnector` for cross-request reuse. Standalone `vllm-router` fronts the workers with `--vllm-pd-disaggregation` and `--policy round_robin`. It routes requests to P and rotates among D0–D2. [Pinned LMCache PD guide](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst#L20-L48) · [vLLM Router PD guide](https://github.com/vllm-project/router#prefill-decode-disaggregation)
+Run one prefill worker and three decode workers. Each worker connects to its own node-local LMCache MP server with a private 2 GiB DRAM L1, for 8 GiB total across the four servers. `MultiConnector` uses `NixlConnector` for the current request's handoff and `LMCacheMPConnector` for cross-request prefix reuse. The Blend arm uses a subclass of `LMCacheMPConnector` on P for shifted chunks. Standalone `vllm-router` fronts the workers with `--vllm-pd-disaggregation` and `--policy round_robin`. It routes requests to P and rotates among D0–D2. [Pinned LMCache PD guide](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst#L20-L48) · [vLLM Router PD guide](https://github.com/vllm-project/router#prefill-decode-disaggregation)
 
 The smoke replays the same five frozen Chat turns as the other deployments, from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
-On the Blend branch, use Steps 1–4 as usual, then run the [matched prefix and Blend smoke](#5-run-the-matched-prefix-and-blend-smoke). It runs both modes on the same runtime with fresh workers and the same shifted prompt.
+For a fresh build and test, follow Steps 1–5 in a new allocation. Step 5 runs prefix and Blend on the newly built runtime with fresh workers and the same shifted prompt. The prefix storage sweeps and publication steps are separate from the paired Blend smoke.
 
 ## Storage modes
 
@@ -40,32 +40,25 @@ Open the report for a Slurm job to find its measurements, evidence links, and ar
 
 ## Workspace layout
 
-The checkout, installed extensions, build receipts, and Python environment live on the GPU node for this Slurm allocation.
-
-```text
-/tmp/<user>/es2-upstream-pd/<job>/mp-per-engine/
-  source/             EvidenceStore checkout with both upstream source trees
-  build.log           build output
-  build-receipt.json  runtime and source provenance
-  packages.txt       installed package versions
-  runtime-ready       project commit for this runtime
-```
-
-The shared filesystem holds package and model downloads, build intermediates, results, and the optional filesystem L2 data.
+Each allocation creates a separate checkout, environment, and build directory on the shared filesystem. The model and package downloads are reused. The GPU workers use short local `/tmp/es2pd.*` paths for sockets and serving temporary files.
 
 ```text
 /home/slurm/llminference/<user>/es2-upstream-pd/
   common/                        frozen manifest, model and package downloads
-  mp-per-engine/build-tmp/<job>/       build intermediates and wheel staging
-  mp-per-engine/results/<job>/<mode>/ smoke and campaign outputs
-  mp-per-engine/l2/<job>/<mode>/      L2 attempt directories for the two filesystem modes
+  mp-per-engine/blend-runtime/<job>/
+    source/                      EvidenceStore checkout with both upstream source trees
+    venv/                        Python environment and CUDA dependencies
+    tmp/                         build intermediates and wheel staging
+    build.log, build-receipt.json, packages.txt, runtime-ready
+  mp-per-engine/results/<job>/    paired Blend reports and storage test outputs
+  mp-per-engine/l2/<job>/<mode>/  L2 attempt directories for the filesystem modes
 ```
 
 Each deployment uses its own checkout and runtime. Run the build and smoke test in the same allocation.
 
 ## 1. Start tmux and allocate the GPUs
 
-On `teach-node-09`, start or attach to a tmux session.
+For a clean restart, exit the completed allocation and start a new one. Slurm assigns a new job ID, so the fresh run has its own build directory and results. On `teach-node-09`, start or attach to a tmux session.
 
 ```bash
 tmux new-session -A -s es2-upstream-pd-mp-blend /bin/bash -il
@@ -91,6 +84,7 @@ nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --forma
 findmnt --mountpoint /home/slurm/llminference -no TARGET,FSTYPE,OPTIONS
 findmnt -T /tmp -no TARGET,FSTYPE,OPTIONS
 df -h /tmp /home/slurm/llminference
+df -i /tmp /home/slurm/llminference
 ```
 
 **Driver preflight.** The pinned runtime uses CUDA 13.2. CUDA 13.x requires NVIDIA driver branch 580 or newer, and CUDA 13.2 ships with an R595 driver. The prior CUDA 13.2 runs on `gpu-grad-01` used driver `595.71.05`. The build script checks the driver before compiling. [NVIDIA CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html) · [CUDA 13.2 release notes](https://docs.nvidia.com/cuda/archive/13.2.0/cuda-toolkit-release-notes/index.html)
@@ -99,7 +93,7 @@ Detach with `Ctrl+b`, then `d`. Reattach from `teach-node-09` with `tmux attach-
 
 ## 2. Clone EvidenceStore in the GPU allocation
 
-Run Steps 2 through 7 on `gpu-grad-01`. Clone the published EvidenceStore branch directly into node-local scratch. The checkout includes the full vLLM and LMCache source trees and the frozen MT-RAG workloads.
+Run Steps 2–5 on `gpu-grad-01`. Clone the published EvidenceStore branch into the job directory on the shared mount. The checkout includes the full vLLM and LMCache source trees and the frozen MT-RAG workloads.
 
 ```bash
 (
@@ -107,17 +101,19 @@ Run Steps 2 through 7 on `gpu-grad-01`. Clone the published EvidenceStore branch
   umask 077
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   test "$(hostname -s)" = gpu-grad-01
+  mountpoint -q /home/slurm/llminference
 
   branch=evidence_store_2_upstream_pd_mp_per_engine_blend
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="$workspace/mp-per-engine/blend-runtime/$SLURM_JOB_ID"
   source_dir="$root/source"
   mkdir -p "$root"
-  exec 9>"$root/.smoke.lock"
-  flock -n 9
   options="$(findmnt -T "$root" -no OPTIONS)"
   case ",$options," in
-    *,noexec,*) printf 'The job filesystem must allow execution.\n' >&2; exit 1 ;;
+    *,ro,*|*,noexec,*) printf 'The job filesystem must be writable and executable.\n' >&2; exit 1 ;;
   esac
+  exec 9>"$root/.smoke.lock"
+  flock -n 9
 
   remote=https://github.com/Kibnelson/evidence_store_2.git
   refs="$(git ls-remote --exit-code "$remote" "refs/heads/$branch")"
@@ -147,7 +143,7 @@ Copy the checked-in smoke manifest to the shared workspace and verify its SHA-25
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   common="$workspace/common"
-  source_dir="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine/source"
+  source_dir="$workspace/mp-per-engine/blend-runtime/$SLURM_JOB_ID/source"
   findmnt --mountpoint /home/slurm/llminference -no TARGET,FSTYPE,OPTIONS
   mkdir -p "$common"
   exec 8>"$common/.manifest.lock"
@@ -172,28 +168,30 @@ For an optional source audit before the build, run the verifier from the job che
 (
   set -euo pipefail
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
-  cd "/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine/source"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  cd "$workspace/mp-per-engine/blend-runtime/$SLURM_JOB_ID/source"
   bash scripts/upstream_pd_sources.sh verify
 )
 ```
 
 ## 4. Build the runtime from source
 
-The build compiles vLLM and LMCache from the tracked job checkout and installs `vllm-router==0.1.17` into the job virtual environment. It uses `uv`, GCC and G++ 13 or newer, CUDA 13.2 build dependencies, and network access for packages and pinned native dependencies. Step 4 puts temporary build intermediates and wheel staging under `/home/slurm/llminference`. The checkout, installed native extensions, and virtual environment still need node-local `/tmp` space. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
+The build compiles vLLM and LMCache from the tracked job checkout and installs `vllm-router==0.1.17` into the job virtual environment. It uses `uv`, GCC and G++ 13 or newer, CUDA 13.2 build dependencies, and network access for packages and pinned native dependencies. The checkout, installed native extensions, environment, and build intermediates all use the job directory on `/home/slurm/llminference`. A successful build writes `runtime-ready` and `build-receipt.json`. [Build script](../scripts/upstream_pd_build.sh)
 
 ```bash
 (
   set -euo pipefail
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
+  root="$workspace/mp-per-engine/blend-runtime/$SLURM_JOB_ID"
   options="$(findmnt --mountpoint /home/slurm/llminference -no OPTIONS)"
   case ",$options," in
     *,ro,*|*,noexec,*) printf 'Shared build scratch must be writable and allow execution.\n' >&2; exit 1 ;;
   esac
   cd "$root/source"
-  ES2_PD_DECODERS=3 ES2_PD_BUILD_TMPDIR="$workspace/mp-per-engine/build-tmp/$SLURM_JOB_ID" \
+  ES2_PD_DECODERS=3 ES2_PD_BUILD_TMPDIR="$root/tmp" \
     bash scripts/upstream_pd_build.sh "$root" "$workspace/common"
+  cat "$root/build-receipt.json"
 )
 ```
 
@@ -210,10 +208,11 @@ Run after Step 4 in the same allocation. This runs the five-turn smoke in each a
   set -euo pipefail
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
-  bash "$root/source/scripts/upstream_pd_mp_blend_pair.sh" \
-    "$workspace/common/manifest.json" "$root" \
-    "$workspace/mp-per-engine/results/$SLURM_JOB_ID/blend"
+  root="$workspace/mp-per-engine/blend-runtime/$SLURM_JOB_ID"
+  ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90 ES2_PD_BLEND_RECOMPUTE_RATIO=0.15 \
+    bash "$root/source/scripts/upstream_pd_mp_blend_pair.sh" \
+      "$workspace/common/manifest.json" "$root" \
+      "$workspace/mp-per-engine/results/$SLURM_JOB_ID/blend"
 )
 ```
 
@@ -221,7 +220,9 @@ The comparison shows native GPU and external prefix hits, ordinary MP GPU restor
 
 To resume an interrupted pair, pass its exact `paired.*` directory as the third argument and add `--resume`. Use the same manifest and runtime. The runner reuses completed probe receipts and retries the missing arm in a fresh attempt directory.
 
-If the same allocation already has a ready per-engine prefix build, clone the Blend branch into a sibling checkout and use that launcher with the existing runtime. The launcher checks that both checkouts use the same vendored source trees.
+### Optional smoke with a previously built prefix runtime
+
+To test the launchers with an existing node-local prefix build, clone the Blend branch into a sibling checkout. Use Steps 1–5 above for fresh-build validation. The launcher checks that both checkouts use the same vendored source trees.
 
 ```bash
 (
@@ -247,7 +248,7 @@ If the same allocation already has a ready per-engine prefix build, clone the Bl
 
 ### Storage-only smoke
 
-Start with `memory`. To test the L2 modes, set the variable to `independent-l2` or `shared-l2` and repeat Steps 5 and 6. For an L2 mode, check free space and inodes with `df -h /home/slurm/llminference` and `df -i /home/slurm/llminference`.
+For a prefix storage sweep, start with `memory`. To test the L2 modes, set the variable to `independent-l2` or `shared-l2` and repeat the storage-only smoke and Step 6. For an L2 mode, check free space and inodes with `df -h /home/slurm/llminference` and `df -i /home/slurm/llminference`.
 
 ```bash
 export ES2_PD_STORAGE_MODE=memory
@@ -261,14 +262,15 @@ The smoke starts fresh workers, cache servers, and a router and runs the five fr
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   deployment="$workspace/mp-per-engine"
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
+  root="$deployment/blend-runtime/$SLURM_JOB_ID"
   mode="${ES2_PD_STORAGE_MODE:-memory}"
   case "$mode" in
     memory|independent-l2|shared-l2) ;;
     *) printf 'Choose memory, independent-l2, or shared-l2.\n' >&2; exit 1 ;;
   esac
   cd "$root/source"
-  ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90 ES2_PD_STORAGE_MODE="$mode" \
+  ES2_PD_BLEND=0 ES2_PD_BLEND_PROBE=0 \
+    ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90 ES2_PD_STORAGE_MODE="$mode" \
     ES2_PD_L2_ROOT="$deployment/l2/$SLURM_JOB_ID/$mode" \
     bash scripts/upstream_pd_smoke.sh "$workspace/common/manifest.json" "$root" \
     "$deployment/results/$SLURM_JOB_ID/$mode"
@@ -279,16 +281,16 @@ The smoke starts fresh workers, cache servers, and a router and runs the five fr
 
 Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers, private LMCache servers, and a router. The workers use a 4,096-token context and vLLM's default scheduler limits. The router runs with `--policy round_robin`. LMCache uses 256-token chunks and four 2 GiB RAM caches, the same 8 GiB total budget as shared MP and P2P. The launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [Four-GPU NIXL baseline](https://github.com/Kibnelson/evidence_store_2/blob/75c8a95345d659f7fee75048e6d2b56349363373/reports/upstream-pd/nixl-1p3d-32114/README.md)
 
-Run in the same allocation once Step 5 passes for the selected mode. Keep `ES2_PD_STORAGE_MODE` set to that mode. Save the printed campaign directory to compare the three completed sweeps in Step 7.
+Run in the same allocation once the storage-only smoke passes for the selected mode. Keep `ES2_PD_STORAGE_MODE` set to that mode. Save the printed campaign directory to compare the three completed sweeps in Step 7.
 
 ```bash
 (
   set -euo pipefail
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
-  launcher="$root/source"
   deployment="$workspace/mp-per-engine"
+  root="$deployment/blend-runtime/$SLURM_JOB_ID"
+  launcher="$root/source"
   mode="${ES2_PD_STORAGE_MODE:-memory}"
   case "$mode" in
     memory|independent-l2|shared-l2) ;;
@@ -303,7 +305,7 @@ Run in the same allocation once Step 5 passes for the selected mode. Keep `ES2_P
     fi
   done
   if (( ! smoke_passed )); then
-    printf 'Complete Step 5 for %s first.\n' "$mode" >&2
+    printf 'Complete the storage-only smoke for %s first.\n' "$mode" >&2
     exit 1
   fi
   campaign="$(mktemp -d "$results_dir/concurrent.XXXXXX")"
@@ -311,7 +313,8 @@ Run in the same allocation once Step 5 passes for the selected mode. Keep `ES2_P
 
   for count in 5 10 20; do
     printf '\nRunning %s concurrent conversations in %s mode\n' "$count" "$mode"
-    ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90 ES2_PD_STORAGE_MODE="$mode" \
+    ES2_PD_BLEND=0 ES2_PD_BLEND_PROBE=0 \
+      ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90 ES2_PD_STORAGE_MODE="$mode" \
       ES2_PD_L2_ROOT="$deployment/l2/$SLURM_JOB_ID/$mode" \
       bash "$launcher/scripts/upstream_pd_smoke.sh" "$workspace/common/manifest.json" \
         "$root" "$campaign" --concurrent "$count"
@@ -331,7 +334,9 @@ Run in the same allocation once Step 5 passes for the selected mode. Keep `ES2_P
 
 ## 7. Review the results
 
-For the matched prefix and Blend smoke, read the `README.md` printed at the end of Step 5. It links each arm's `pd/blend-probe/summary.json`, which identifies the raw measurements in that directory. For a storage-only sweep, read `README.md` from the campaign directory printed in Step 6. To review a storage-only smoke, paste the attempt directory printed by the launcher.
+For the matched prefix and Blend smoke, read the `README.md` printed at the end of Step 5. It links each arm's `pd/blend-probe/summary.json`. For the fresh-build test, both arms' `build-receipt.json` should show `build_mode: source` and the new Slurm job ID. Both arms' `source-commit.txt` and `launcher-commit.txt` should match the clone from Step 2. Once this comparison passes, you can exit the GPU allocation. Its evidence remains on the shared filesystem.
+
+For a storage-only sweep, read `README.md` from the campaign directory printed in Step 6. To review a storage-only smoke, paste the attempt directory printed by the launcher.
 
 ```bash
 read -r -p 'Smoke results directory: ' results
@@ -358,7 +363,8 @@ After all three sweeps complete, compare them with the mode-specific campaign di
 (
   set -euo pipefail
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
-  root="/tmp/$(id -un)/es2-upstream-pd/$SLURM_JOB_ID/mp-per-engine"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="$workspace/mp-per-engine/blend-runtime/$SLURM_JOB_ID"
   read -r -p 'Memory campaign directory: ' memory_campaign
   read -r -p 'Independent L2 campaign directory: ' independent_campaign
   read -r -p 'Shared L2 campaign directory: ' shared_campaign
@@ -480,7 +486,7 @@ On a workstation, run this block in Bash from the directory where you want the r
 
 ## 9. Reclaim the job files and release the allocation
 
-After completing the selected modes and verifying their Step 8 readbacks, run this block in the four-GPU allocation. It checks the published mode refs and lists the job runtime, build scratch, and publication checkouts matching a published commit. Type `yes` once to remove the listed paths. Slurm result and L2 directories remain available for analysis, including any failed attempts.
+For a prefix storage sweep, verify the selected modes' Step 8 readbacks before reclaiming the build. The block checks the published mode refs and lists the job runtime and publication checkouts matching a published commit. Type `yes` once to remove the listed paths. Slurm result and L2 directories remain available for analysis, including any failed attempts.
 
 ```bash
 (
@@ -501,14 +507,14 @@ After completing the selected modes and verifying their Step 8 readbacks, run th
 
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   deployment="$workspace/mp-per-engine"
-  root="/tmp/$(id -un)/es2-upstream-pd/$job/mp-per-engine"
+  root="$deployment/blend-runtime/$job"
   if [[ -d "$root" ]]; then
     exec 9>"$root/.smoke.lock"
     flock -n 9
   fi
 
   shopt -s nullglob
-  candidates=("$root" "$deployment/build-tmp/$job")
+  candidates=("$root")
   for stage in "$deployment"/publish-"$job".*; do
     if [[ -d "$stage/source/.git" ]]; then
       commit="$(git -C "$stage/source" rev-parse HEAD)"

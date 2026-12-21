@@ -45,9 +45,9 @@ The build uses the tracked source directories inside one disposable EvidenceStor
 
 ## Slurm smoke test
 
-Run on `gpu-grad-01` with four allocated GPUs and `ES2_PD_DECODERS=3`. The EvidenceStore checkout and its runtime live under `/tmp/$(id -un)/es2-upstream-pd/<job>/mp-per-engine`. Model and package downloads are shared in `/home/slurm/llminference/$(id -un)/es2-upstream-pd/common/`. On that mount, build files go under `mp-per-engine/build-tmp/<job>/`, reports under `mp-per-engine/results/<job>/<mode>/`, and L2 KV files under `mp-per-engine/l2/<job>/<mode>/`.
+Run on `gpu-grad-01` with four allocated GPUs and `ES2_PD_DECODERS=3`. The Blend checkout, source build, and virtual environment live under `/home/slurm/llminference/$(id -un)/es2-upstream-pd/mp-per-engine/blend-runtime/<job>/`. Model and package downloads are shared in `common/`. The launcher writes reports under `mp-per-engine/results/<job>/` and uses local `/tmp` for short serving IPC paths.
 
-Build the runtime once, then select each storage mode in the same allocation. Each smoke and sweep attempt starts fresh workers, cache servers, and a router. The L2 smoke also tests a disk store and GPU restore with a separate salted prompt after the measured replay. [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md)
+Follow Steps 1–5 for a fresh build and the matched prefix and Blend test in memory mode. If you want to run the prefix storage sweep afterward, use the same runtime. Each attempt starts fresh workers, cache servers, and a router. The L2 smoke also tests a disk store and GPU restore with a separate salted prompt after the measured replay. [MT-RAG runbook](docs/upstream-pd-mtrag-runbook.md)
 
 - `pd/topology.tsv` and the four `pd/cache-*-status.json` files verify that each worker has a distinct, healthy 2 GiB L1 endpoint. `pd/storage.json` records the mode and L2 adapter and path for each server.
 - `pd/summary.json` verifies the prompts and records completed requests, NIXL transfers, bytes, and failures for D0–D2. For L2 modes, `pd/l2-probe/summary.json` contains the separate store and restore check.
