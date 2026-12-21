@@ -32,6 +32,17 @@ case "$blend_probe:$conversations" in
   0:*|1:1) ;;
   *) printf 'ES2_PD_BLEND_PROBE=1 is available for the smoke test.\n' >&2; exit 2 ;;
 esac
+match_blend_prefill="${ES2_PD_MATCH_BLEND_PREFILL:-0}"
+case "$match_blend_prefill" in
+  0|1) ;;
+  *) printf 'ES2_PD_MATCH_BLEND_PREFILL must be 0 or 1.\n' >&2; exit 2 ;;
+esac
+prefill_args=("${scheduler_args[@]}")
+if [[ "$blend" == 1 || "$blend_probe" == 1 || "$match_blend_prefill" == 1 ]]; then
+  prefill_args=(--max-model-len "$max_context" --max-num-seqs 1
+    --max-num-batched-tokens "$max_context" --no-enable-chunked-prefill --no-async-scheduling
+    --attention-backend FLASH_ATTN)
+fi
 : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
 if [[ "${ES2_PD_DECODERS:-3}" != 3 ]]; then
   printf 'Per-engine LMCache MP requires one prefill worker and three decode workers.\n' >&2
@@ -251,10 +262,8 @@ launch_engine() {
   local -a engine_args=("${scheduler_args[@]}")
   local -a engine_env=("CUDA_VISIBLE_DEVICES=$gpu" "VLLM_PORT=$internal_port"
     "VLLM_NIXL_SIDE_CHANNEL_PORT=$side_port")
-  if [[ "$actor" == prefill && ( "$blend" == 1 || "$blend_probe" == 1 ) ]]; then
-    engine_args=(--max-model-len "$max_context" --max-num-seqs 1
-      --max-num-batched-tokens "$max_context" --no-enable-chunked-prefill --no-async-scheduling
-      --attention-backend FLASH_ATTN)
+  if [[ "$actor" == prefill ]]; then
+    engine_args=("${prefill_args[@]}")
     if [[ "$blend_probe" == 1 ]]; then
       engine_env+=(VLLM_SERVER_DEV_MODE=1)
     fi
@@ -281,6 +290,7 @@ launch_engine() {
 
 results="$report/pd"
 mkdir "$results"
+printf '%s\n' "${prefill_args[@]}" > "$results/prefill-scheduler.txt"
 if [[ "$blend_probe" == 1 ]]; then
   printf '{"blend": %s, "reset_gpu_prefix": true}\n' "$blend" > "$results/paired-probe.json"
 fi

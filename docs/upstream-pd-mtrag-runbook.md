@@ -4,7 +4,7 @@ Run one prefill worker and three decode workers. Each worker connects to its own
 
 The smoke replays the same five frozen Chat turns as the other deployments, from MT-RAG CLAPNQ conversation `1534a095279f2cb888fb0bea17bd70da`. The prompt lengths are **702, 669, 723, 765, and 851 tokens**. The prompts include the prior reference answers and use the archived Qwen3-4B model revision. [Published MT-RAG manifest](https://raw.githubusercontent.com/Kibnelson/evidence_store_2/cdc7799812611f408781ec4c8570619dab301b9d/reports/lifecycle/mtrag-30750-nixl/manifest.json)
 
-For a fresh build and test, follow Steps 1–5 in a new allocation. Step 5 runs prefix and Blend on the newly built runtime with fresh workers and the same shifted prompt. The prefix storage sweeps and publication steps are separate from the paired Blend smoke.
+For a fresh build and test, follow Steps 1–5 in a new allocation. Step 5 runs prefix and Blend on the newly built runtime with fresh workers and the same shifted prompt. Then use the [matched prefix and Blend sweep](#matched-prefix-and-blend-sweep) to test concurrent conversations.
 
 ## Storage modes
 
@@ -269,7 +269,7 @@ The smoke starts fresh workers, cache servers, and a router and runs the five fr
     *) printf 'Choose memory, independent-l2, or shared-l2.\n' >&2; exit 1 ;;
   esac
   cd "$root/source"
-  ES2_PD_BLEND=0 ES2_PD_BLEND_PROBE=0 \
+  ES2_PD_BLEND=0 ES2_PD_BLEND_PROBE=0 ES2_PD_MATCH_BLEND_PREFILL=0 \
     ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90 ES2_PD_STORAGE_MODE="$mode" \
     ES2_PD_L2_ROOT="$deployment/l2/$SLURM_JOB_ID/$mode" \
     bash scripts/upstream_pd_smoke.sh "$workspace/common/manifest.json" "$root" \
@@ -278,6 +278,43 @@ The smoke starts fresh workers, cache servers, and a router and runs the five fr
 ```
 
 ## 6. Run 5, 10, and 20 concurrent conversations
+
+### Matched prefix and Blend sweep
+
+After the paired smoke passes, use the same four-GPU allocation and runtime. This runs prefix followed by Blend at each cohort size. The three sizes replay 34, 69, and 147 turns per mode from the frozen MT-RAG cohort. Both modes use memory storage, FlashAttention, and one active sequence at P, which the current Blend implementation requires. The three decoders use the same settings in both modes. Each run starts fresh workers, cache servers, and a router.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="$workspace/mp-per-engine/blend-runtime/$SLURM_JOB_ID"
+  launcher="$root/source"
+  test -s "$root/runtime-ready"
+
+  if [[ ! -f "$launcher/scripts/upstream_pd_mp_blend_sweep.sh" ]]; then
+    # Use the latest launcher beside an older completed build.
+    launcher="$root/sweep-source"
+    branch=evidence_store_2_upstream_pd_mp_per_engine_blend
+    remote=https://github.com/Kibnelson/evidence_store_2.git
+    if [[ -d "$launcher/.git" ]]; then
+      test "$(git -C "$launcher" remote get-url origin)" = "$remote"
+      test "$(git -C "$launcher" branch --show-current)" = "$branch"
+      git -C "$launcher" pull --ff-only
+    else
+      git clone --depth=1 --single-branch --no-tags --branch "$branch" "$remote" "$launcher"
+    fi
+  fi
+
+  bash "$launcher/scripts/upstream_pd_mp_blend_sweep.sh" \
+    "$workspace/common/manifest.json" "$root" \
+    "$workspace/mp-per-engine/results/$SLURM_JOB_ID/blend"
+)
+```
+
+The comparison is written to `blend/concurrent-paired.*/README.md`. It links the raw summaries and native metrics reports for both modes. P's LMCache counters and the Blend model trace show actual shifted reuse and selective recomputation. These are the original MT-RAG prompts, so a cohort can complete with zero shifted restores. The Step 5 fixture deliberately shifts a known cached chunk. Each size runs once per mode, so the measured latency differences are descriptive.
+
+### Prefix storage sweep
 
 Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers, private LMCache servers, and a router. The workers use a 4,096-token context and vLLM's default scheduler limits. The router runs with `--policy round_robin`. LMCache uses 256-token chunks and four 2 GiB RAM caches, the same 8 GiB total budget as shared MP and P2P. The launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [Four-GPU NIXL baseline](https://github.com/Kibnelson/evidence_store_2/blob/75c8a95345d659f7fee75048e6d2b56349363373/reports/upstream-pd/nixl-1p3d-32114/README.md)
 
@@ -313,7 +350,7 @@ Run in the same allocation once the storage-only smoke passes for the selected m
 
   for count in 5 10 20; do
     printf '\nRunning %s concurrent conversations in %s mode\n' "$count" "$mode"
-    ES2_PD_BLEND=0 ES2_PD_BLEND_PROBE=0 \
+    ES2_PD_BLEND=0 ES2_PD_BLEND_PROBE=0 ES2_PD_MATCH_BLEND_PREFILL=0 \
       ES2_PD_DECODERS=3 ES2_PD_GPU_MEMORY_UTILIZATION=0.90 ES2_PD_STORAGE_MODE="$mode" \
       ES2_PD_L2_ROOT="$deployment/l2/$SLURM_JOB_ID/$mode" \
       bash "$launcher/scripts/upstream_pd_smoke.sh" "$workspace/common/manifest.json" \
