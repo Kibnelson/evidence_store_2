@@ -86,10 +86,15 @@ def clear_local_prefixes(gpu_port, cache_port, output, *, timeout=60):
         status = request_json(cache_port, "/status", output / "cleared-l1-status.json")
         reset = request_json(gpu_port, "/reset_prefix_cache?reset_external=false",
                              output / "reset-prefix-cache.json", payload={})
-        if status["storage_manager"]["l1_usage"][0] == 0 and reset.get("success") is True:
+        used_bytes = status["storage_manager"]["l1_usage"][0]
+        gpu_reset = reset.get("success")
+        if used_bytes == 0 and gpu_reset is True:
             return
         if time.monotonic() >= deadline:
-            raise ValueError("Could not clear the prefill worker's local GPU prefix and LMCache L1")
+            raise ValueError(
+                f"Prefill cache clear timed out in {output} with {used_bytes} L1 bytes remaining "
+                f"and GPU prefix reset success={gpu_reset}"
+            )
         time.sleep(1)
 
 

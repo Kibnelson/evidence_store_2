@@ -212,6 +212,13 @@ class EvidenceStoreMPBlendConnector(LMCacheMPConnector):
                     break
                 time.sleep(min(0.005, remaining))
 
+            # The native session owns prefix loading. Release the extra
+            # contiguous-prefix locks from this private lookup before ending
+            # its session. Sparse matches retain their own locks for scatter.
+            if result.prefix_coverage_tokens:
+                prefix_key = replace(key, end=result.prefix_coverage_tokens)
+                client.free_lookup_locks(prefix_key, 1).result(timeout=timeout)
+
             # Prefix blocks are scheduler-owned and may be shared by other
             # requests. This scatter only writes the scheduled suffix.
             matches = []
