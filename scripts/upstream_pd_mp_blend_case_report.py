@@ -424,9 +424,17 @@ def render_case(case_id, prefix, blend, candidates, campaign):
         )
         responses.extend([f"### Conversation {index} · turn {number}", ""])
         for mode, turn in zip(MODES, (a, b), strict=True):
+            timing = (
+                f"{format_ttft(turn)} ms"
+                if turn.receipt["prefill_ttft_ms"] is not None
+                else "unavailable"
+            )
             responses.extend(
                 [
-                    f"**{mode.title()}** · {link('Raw response', turn.response_path, campaign)}",
+                    (
+                        f"**{mode.title()}** · Prefill TTFT {timing} · "
+                        f"{link('Raw response', turn.response_path, campaign)}"
+                    ),
                     "",
                     *fenced_text(turn.text),
                 ]

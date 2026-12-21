@@ -402,7 +402,7 @@ Run in the same GPU allocation after Step 5. For a new four-GPU allocation on th
 )
 ```
 
-The `blend/paired-repeat.*/README.md` report links the 56 raw replies and compares responses, prefix reuse, shifted restores, selective recomputation, and NIXL handoff by turn. The native counters show which turns loaded shifted KV, and the model trace shows which turns ran selective recomputation.
+The `blend/paired-repeat.*/README.md` report links the 56 raw replies and shows prefill TTFT beside each answer. It compares prefix reuse, shifted restores, selective recomputation, and NIXL handoff by turn. To refresh a completed report, run `python3 -B scripts/upstream_pd_mp_blend_case_report.py "$campaign"` from the updated launcher checkout, with `campaign` set to the printed paired results directory. The reporter reads the saved receipts.
 
 ### Prefix storage sweep
 
