@@ -8,7 +8,7 @@ provenance="$project/third_party/upstream"
 read_source() {
   local component="$1"
   case "$component" in
-    vllm|lmcache) ;;
+    vllm|lmcache|lmcache_inprocess) ;;
     *) printf 'Unknown upstream source %s\n' "$component" >&2; return 2 ;;
   esac
   source_path="third_party/checkouts/$component"
@@ -36,7 +36,7 @@ if [[ $# != 1 || "$1" != verify ]]; then
   exit 2
 fi
 
-for component in vllm lmcache; do
+for component in vllm lmcache lmcache_inprocess; do
   read_source "$component"
   verify_snapshot
 done

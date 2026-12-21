@@ -3,53 +3,36 @@ set -euo pipefail
 set +m
 umask 077
 
-if [[ $# != 3 && ( $# != 5 || "$4" != --concurrent ) ]]; then
-  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20]\n' "$0" >&2
+if [[ $# != 3 ]]; then
+  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR\n' "$0" >&2
   exit 2
 fi
-conversations="${5:-1}"
-case "${4:-smoke}:$conversations" in
-  smoke:1)
-    max_context=2048
-    scheduler_args=(--max-model-len "$max_context" --max-num-seqs 1 --max-num-batched-tokens 2048) ;;
-  --concurrent:5|--concurrent:10|--concurrent:20)
-    max_context=4096
-    scheduler_args=(--max-model-len "$max_context") ;;
-  *) printf 'Unsupported concurrent conversation count: %s\n' "$conversations" >&2; exit 2 ;;
-esac
-storage_mode="${ES2_PD_STORAGE_MODE:-memory}"
-case "$storage_mode" in
-  memory|independent-l2|shared-l2) ;;
-  *) printf 'ES2_PD_STORAGE_MODE must be memory, independent-l2, or shared-l2.\n' >&2; exit 2 ;;
-esac
+
 : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
-if [[ "${ES2_PD_DECODERS:-3}" != 3 ]]; then
-  printf 'Per-engine LMCache MP requires one prefill worker and three decode workers.\n' >&2
-  exit 2
-fi
-worker_roles=(prefill decode0 decode1 decode2)
-worker_count="${#worker_roles[@]}"
 host="$(hostname -s)"
 case "$host" in
   gpu-grad-01|gpu-teach-01) ;;
   *) printf 'Run on gpu-grad-01 or gpu-teach-01. Found %s.\n' "$host" >&2; exit 1 ;;
 esac
+
+IFS=, read -r -a gpus <<< "${CUDA_VISIBLE_DEVICES:?Missing Slurm GPU assignment}"
+worker_count="${#gpus[@]}"
+if [[ "$worker_count" != 1 && "$worker_count" != 4 ]] ||
+   [[ "$(printf '%s\n' "${gpus[@]}" | sed '/^$/d' | sort -u | wc -l)" -ne "$worker_count" ]]; then
+  printf 'Expected one or four distinct Slurm GPU devices.\n' >&2
+  exit 1
+fi
 driver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | sort -u)"
 driver_major="${driver%%.*}"
 if ! [[ "$driver_major" =~ ^[0-9]+$ ]] || (( driver_major < 580 )); then
   printf 'CUDA 13.2 requires NVIDIA driver branch 580 or newer. Found %s on %s.\n' "$driver" "$host" >&2
   exit 1
 fi
-IFS=, read -r -a gpus <<< "${CUDA_VISIBLE_DEVICES:?Missing Slurm GPU assignment}"
-if (( ${#gpus[@]} != worker_count )) ||
-  [[ "$(printf '%s\n' "${gpus[@]}" | sed '/^$/d' | sort -u | wc -l)" -ne "$worker_count" ]]; then
-  printf 'Expected %s distinct Slurm GPU devices\n' "$worker_count" >&2
-  exit 1
-fi
+
 launcher_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 mode="$(cat "$launcher_dir/deployment")"
-if [[ "$mode" != mp_per_engine ]]; then
-  printf 'Run from the per-engine LMCache MP branch checkout.\n' >&2
+if [[ "$mode" != colocated_blend ]]; then
+  printf 'Run from the colocated Blend branch checkout.\n' >&2
   exit 2
 fi
 manifest="$(realpath "$1")"
@@ -60,22 +43,8 @@ root="$(cd "$2" && pwd -P)"
 source_dir="$root/source"
 mkdir -p "$3"
 results_dir="$(cd "$3" && pwd -P)"
-l2_parent=
-if [[ "$storage_mode" != memory ]]; then
-  : "${ES2_PD_L2_ROOT:?Set ES2_PD_L2_ROOT to the job directory on the shared filesystem}"
-  mkdir -p -- "$ES2_PD_L2_ROOT"
-  l2_parent="$(cd "$ES2_PD_L2_ROOT" && pwd -P)"
-  case "$l2_parent/" in
-    "$results_dir/"*)
-      printf 'ES2_PD_L2_ROOT must be outside the results directory.\n' >&2
-      exit 2 ;;
-  esac
-fi
 exec 9>"$root/.smoke.lock"
 flock -n 9
-export PATH="$HOME/.local/bin:$PATH"
-command -v curl setsid nvidia-smi
-df -h "$root"
 
 project_commit="$(git -C "$source_dir" rev-parse HEAD)"
 launcher_commit="$(git -C "$launcher_dir" rev-parse HEAD)"
@@ -83,8 +52,7 @@ venv="$root/venv"
 python="$venv/bin/python"
 if [[ ! -r "$root/runtime-ready" || "$(<"$root/runtime-ready")" != "$project_commit" ||
       ! -s "$root/build-receipt.json" || ! -s "$root/build.log" || ! -s "$root/packages.txt" ||
-      ! -x "$python" || ! -x "$venv/bin/vllm" || ! -x "$venv/bin/lmcache" ||
-      ! -x "$venv/bin/vllm-router" ]]; then
+      ! -x "$python" || ! -x "$venv/bin/vllm" || ! -x "$venv/bin/vllm-router" ]]; then
   printf 'Build the runtime for source commit %s in %s before running the smoke test.\n' \
     "$project_commit" "$root" >&2
   exit 1
@@ -99,50 +67,49 @@ if [[ "$launcher_dir" != "$source_dir" ]]; then
 fi
 
 report="$(mktemp -d "$results_dir/results.XXXXXX")"
+results="$report/colocated"
+mkdir -p "$results"
 printf 'Results directory %s\n' "$report"
-l2_root=
-if [[ -n "$l2_parent" ]]; then
-  l2_root="$(mktemp -d "$l2_parent/${report##*/}.XXXXXX")"
-  printf 'L2 directory %s\n' "$l2_root"
-fi
-pids=()
-ipc_dir=
-stop_processes() {
-  local i pid
-  if [[ -z "${pids[0]:-}" ]]; then return 0; fi
-  for ((i=${#pids[@]}-1; i>=0; i--)); do kill -TERM -- "-${pids[i]}" 2>/dev/null || true; done
-  for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
-  pids=()
-}
-cleanup() {
-  local status=$?
-  trap - EXIT
-  stop_processes
-  if [[ -n "$ipc_dir" ]]; then rm -rf -- "$ipc_dir"; fi
-  exit "$status"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 printf '%s\n' "$project_commit" > "$report/source-commit.txt"
 printf '%s\n' "$launcher_commit" > "$report/launcher-commit.txt"
 printf '%s\n' "$mode" > "$report/deployment.txt"
 cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$report/"
 cp -- "$source_dir/third_party/upstream/sources.tsv" "$report/upstream-pins.tsv"
 cp -- "$manifest" "$report/manifest.json"
-cp -- "$launcher_dir/workloads/upstream_pd_clapnq_25.json.gz" "$report/cohort.json.gz"
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$report/gpus.csv"
 
+pids=()
+ipc_dir=""
+cleanup() {
+  local status=$? i pid
+  trap - EXIT
+  for ((i=${#pids[@]}-1; i>=0; i--)); do kill -TERM -- "-${pids[i]}" 2>/dev/null || true; done
+  for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+  if [[ -n "$ipc_dir" ]]; then rm -rf -- "$ipc_dir"; fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT
-export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 TMPDIR="$root/tmp"
+ipc_dir="$(mktemp -d /tmp/es2-colocated.XXXXXX)"
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 TMPDIR="$ipc_dir"
 export HF_HOME="$common/huggingface" HF_HUB_CACHE="$common/huggingface/hub"
 export XDG_CACHE_HOME="$root/cache"
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
-mkdir -p "$TMPDIR"
 CUDA_HOME="$("$python" -c 'import sysconfig; print(sysconfig.get_path("purelib") + "/nvidia/cu13")')"
 export CUDA_HOME CUDA_INC_PATH="$CUDA_HOME/include/cccl" PATH="$venv/bin:$CUDA_HOME/bin:$PATH"
-# FlashInfer searches lib64 by default, while the CUDA wheels install in lib.
 export FLASHINFER_EXTRA_LDFLAGS="${FLASHINFER_EXTRA_LDFLAGS:+$FLASHINFER_EXTRA_LDFLAGS }-L$CUDA_HOME/lib"
+export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
+export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-1}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
+export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
+export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
+export VLLM_NO_USAGE_STATS="${VLLM_NO_USAGE_STATS:-1}"
+export VLLM_LOG_STATS_INTERVAL=1 VLLM_KV_CACHE_LAYOUT=NHD
+command -v curl setsid nvidia-smi
+
 "$python" - "$worker_count" "$root/build-receipt.json" "$mode" <<'PY'
 import json
 import sys
@@ -150,28 +117,34 @@ from importlib.metadata import version
 from pathlib import Path
 
 import torch
-
-import lmcache.cuda_ops
-from lmcache.integration.vllm.lmcache_mp_connector import LMCacheMPConnector
+from lmcache.inprocess.integration.vllm.vllm_v1_adapter import (
+    LMCacheConnectorV1Impl as InProcessConnector,
+)
+from lmcache.integration.vllm.vllm_v1_adapter import LMCacheConnectorV1Impl
 
 count = int(sys.argv[1])
 if torch.version.cuda != "13.2" or torch.cuda.device_count() != count:
     raise SystemExit(f"Expected CUDA 13.2 and {count} visible GPUs")
 receipt = json.loads(Path(sys.argv[2]).read_text())
 if receipt.get("deployment") != sys.argv[3]:
-    raise SystemExit("Build receipt must match the per-engine LMCache MP deployment")
-if receipt["versions"].get("vllm-router") != version("vllm-router"):
-    raise SystemExit("Installed vllm-router differs from the build receipt")
+    raise SystemExit("Build receipt must match the colocated Blend deployment")
+if LMCacheConnectorV1Impl is not InProcessConnector:
+    raise SystemExit("The vLLM connector does not resolve to LMCache InProcess")
+packages = ("torch", "vllm", "lmcache", "lmcache_inprocess", "vllm-router")
+for package in packages:
+    installed = version(package)
+    if receipt["versions"].get(package) != installed:
+        raise SystemExit(f"Installed {package} {installed} differs from the build receipt")
 built = set(receipt["cuda_architectures"].split(";"))
 visible = {".".join(map(str, torch.cuda.get_device_capability(i))) for i in range(count)}
 if not visible <= built:
     raise SystemExit(f"Runtime build targets {sorted(built)}, but allocation needs {sorted(visible)}")
 PY
 
-base="${ES2_PD_PORT_BASE:-18780}"
-port_count=$((2 + 7 * worker_count))
+base="${ES2_COLOCATED_PORT_BASE:-18780}"
+port_count=$((2 + 4 * worker_count))
 if ! [[ "$base" =~ ^[1-9][0-9]{0,4}$ ]] || (( base < 1024 || base + port_count > 65536 )); then
-  printf 'ES2_PD_PORT_BASE must be an integer from 1024 through %s\n' "$((65536 - port_count))" >&2
+  printf 'ES2_COLOCATED_PORT_BASE must be an integer from 1024 through %s.\n' "$((65536 - port_count))" >&2
   exit 1
 fi
 "$python" - "$base" "$port_count" <<'PY'
@@ -185,28 +158,8 @@ for port in range(base, base + count):
         try:
             sock.bind(("127.0.0.1", port))
         except OSError as error:
-            sys.exit(f"Port {port}: {error}. Set ES2_PD_PORT_BASE to a free range.")
+            sys.exit(f"Port {port}: {error}. Set ES2_COLOCATED_PORT_BASE to a free range.")
 PY
-
-# Unix sockets need short node-local paths. Bulk build and runtime data stay in the job directory.
-ipc_dir="$(mktemp -d /tmp/es2pd.XXXXXX)"
-export VLLM_RPC_BASE_PATH="$ipc_dir" TMPDIR="$ipc_dir"
-gpu_memory="${ES2_PD_GPU_MEMORY_UTILIZATION:-0.90}"
-
-model=Qwen/Qwen3-4B-Instruct-2507
-revision=cdbee75f17c01a7cc42f958dc650907174af0554
-export VLLM_KV_CACHE_LAYOUT=HND VLLM_NIXL_SIDE_CHANNEL_HOST=127.0.0.1
-export UCX_NET_DEVICES=all VLLM_LOG_STATS_INTERVAL=1
-export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
-export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-1}"
-export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
-export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
-export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
-export VLLM_NO_USAGE_STATS="${VLLM_NO_USAGE_STATS:-1}"
-if [[ "$storage_mode" == independent-l2 && "$conversations" == 1 ]]; then
-  # The direct proof resets P's GPU prefix cache after the measured replay.
-  export VLLM_SERVER_DEV_MODE=1
-fi
 
 launch_process() {
   local actor="$1"
@@ -217,8 +170,8 @@ launch_process() {
 }
 
 wait_http() {
-  local pid="$1" port="$2" path="$3" actor="$4" deadline=$((SECONDS + 900))
-  until curl --noproxy '*' --max-time 2 -fs "http://127.0.0.1:$port/$path" >/dev/null; do
+  local pid="$1" port="$2" actor="$3" deadline=$((SECONDS + 900))
+  until curl --noproxy '*' --max-time 2 -fs "http://127.0.0.1:$port/health" >/dev/null; do
     if ! kill -0 "$pid" 2>/dev/null || (( SECONDS >= deadline )); then
       printf '%s failed to start. See %s/%s.log\n' "$actor" "$results" "$actor" >&2
       return 1
@@ -227,97 +180,75 @@ wait_http() {
   done
 }
 
-launch_engine() {
-  local actor="$1" gpu="$2" port="$3" cache_port="$4" role="$5" side_port="$6" internal_port="$7"
-  local cache_config connector
-  cache_config="{\"kv_connector\":\"LMCacheMPConnector\",\"kv_connector_module_path\":\"lmcache.integration.vllm.lmcache_mp_connector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.host\":\"grpc://127.0.0.1\",\"lmcache.mp.port\":$cache_port,\"lmcache.mp.use_vmm_api\":false,\"lmcache.mp.save_decode_cache\":false}}"
-  connector="{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\"},$cache_config]}}"
-  launch_process "$actor" env CUDA_VISIBLE_DEVICES="$gpu" VLLM_PORT="$internal_port" \
-    VLLM_NIXL_SIDE_CHANNEL_PORT="$side_port" \
-    "$venv/bin/vllm" serve "$model" --host 127.0.0.1 --port "$port" \
-    --revision "$revision" --tokenizer-revision "$revision" \
-    --tensor-parallel-size 1 "${scheduler_args[@]}" --gpu-memory-utilization "$gpu_memory" \
-    --enforce-eager --enable-prefix-caching --kv-transfer-config "$connector"
-}
+cache_config="$results/lmcache.yaml"
+cat > "$cache_config" <<'YAML'
+chunk_size: 256
+local_cpu: true
+max_local_cpu_size: 2
+use_layerwise: true
+enable_blending: true
+blend_special_str: ' # # '
+blend_check_layers: [1]
+blend_recompute_ratios: [0.15]
+save_unfull_chunk: true
+enable_async_loading: false
+internal_api_server_enabled: false
+enable_controller: false
+enable_p2p: false
+enable_pd: false
+YAML
 
-results="$report/pd"
-mkdir "$results"
-"$python" -B - "$results/storage.json" "$storage_mode" "$l2_root" "${worker_roles[@]}" <<'PY'
+model=Qwen/Qwen3-4B-Instruct-2507
+revision=cdbee75f17c01a7cc42f958dc650907174af0554
+# LMCache's segment tokenizer receives the model path and loads from there.
+model_path="$("$python" - "$model" "$revision" "$results/model.json" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-receipt, mode, root, *workers = sys.argv[1:]
-adapters = dict.fromkeys(workers)
-if root:
-    shared = mode == "shared-l2"
-    for worker in workers:
-        directory = Path(root) / ("shared" if shared else worker)
-        directory.mkdir(exist_ok=True)
-        # Writes become visible by atomic rename. Give concurrent writers
-        # separate temporary files even when their final keys match.
-        adapters[worker] = {"type": "fs", "base_path": str(directory),
-                            "relative_tmp_dir": f".tmp-{worker}", "shared": shared}
-storage = {"mode": mode, "l2_root": root or None, "adapters": adapters}
-Path(receipt).write_text(json.dumps(storage, indent=2) + "\n")
+from huggingface_hub import snapshot_download
+
+model, revision, receipt = sys.argv[1:]
+path = snapshot_download(repo_id=model, revision=revision)
+Path(receipt).write_text(json.dumps({"model": model, "revision": revision, "path": path}, indent=2) + "\n")
+print(path)
 PY
-proxy_port=$base
-api_ports=() cache_ports=() cache_metrics_ports=() cache_pids=() engine_pids=()
-printf 'worker\tgpu\tapi_port\tlmcache_port\tlmcache_http_port\n' > "$results/topology.tsv"
-for i in "${!worker_roles[@]}"; do
-  actor="${worker_roles[i]}"
-  api_ports[i]=$((base + 2 + 7 * i))
-  cache_ports[i]=$((api_ports[i] + 3))
-  cache_metrics_ports[i]=$((cache_ports[i] + 1))
-  cache_args=(--coordinator-url "")
-  if [[ -n "$l2_root" ]]; then
-    adapter="$("$python" -B -c '
-import json
-import sys
-from pathlib import Path
-
-storage = json.loads(Path(sys.argv[1]).read_text())
-print(json.dumps(storage["adapters"][sys.argv[2]]))
-' "$results/storage.json" "$actor")"
-    cache_args+=(--l2-adapter "$adapter")
-  fi
-  launch_process "lmcache-$actor" env CUDA_VISIBLE_DEVICES="${gpus[i]}" \
-    "$venv/bin/lmcache" server --instance-id "$actor" --host 127.0.0.1 --transport grpc \
-    --port "${cache_ports[i]}" --http-host 127.0.0.1 --http-port "${cache_metrics_ports[i]}" \
-    --l1-size-gb 2 --chunk-size 256 --eviction-policy LRU "${cache_args[@]}"
-  cache_pids[i]=$last_pid
-  printf '%s\t%s\t%s\t%s\t%s\n' "$actor" "${gpus[i]}" "${api_ports[i]}" \
-    "${cache_ports[i]}" "${cache_metrics_ports[i]}" >> "$results/topology.tsv"
+)"
+gpu_memory="${ES2_COLOCATED_GPU_MEMORY_UTILIZATION:-0.90}"
+connector='{"kv_connector":"LMCacheConnectorV1","kv_role":"kv_both"}'
+worker_args=(--tensor-parallel-size 1 --dtype bfloat16 --max-model-len 4096
+  --max-num-seqs 1 --max-num-batched-tokens 4096 --no-enable-prefix-caching
+  --no-enable-chunked-prefill --no-async-scheduling --enforce-eager --attention-backend FLASH_ATTN
+  --disable-hybrid-kv-cache-manager
+  --worker-cls es2_naive_blend.worker.BlendWorker --gpu-memory-utilization "$gpu_memory"
+  --kv-transfer-config "$connector")
+printf '%s\n' "${worker_args[@]}" > "$results/worker-args.txt"
+printf 'worker\tgpu\tapi_port\n' > "$results/topology.tsv"
+worker_ports=() worker_urls=() worker_pids=()
+for i in "${!gpus[@]}"; do
+  actor="replica-$i"
+  port=$((base + 2 + 4 * i))
+  worker_ports+=("$port")
+  worker_urls+=("http://127.0.0.1:$port")
+  worker_ipc="$ipc_dir/$i"
+  mkdir -p "$worker_ipc"
+  launch_process "$actor" env CUDA_VISIBLE_DEVICES="${gpus[i]}" VLLM_HOST_IP=127.0.0.1 \
+    VLLM_PORT="$((port + 1))" VLLM_RPC_BASE_PATH="$worker_ipc" \
+    LMCACHE_CONFIG_FILE="$cache_config" LMCACHE_LOG_LEVEL=DEBUG PYTHONPATH="$launcher_dir" \
+    "$venv/bin/vllm" serve "$model_path" --host 127.0.0.1 --port "$port" \
+    --served-model-name "$model" "${worker_args[@]}"
+  worker_pids+=("$last_pid")
+  printf '%s\t%s\t%s\n' "$actor" "${gpus[i]}" "$port" >> "$results/topology.tsv"
 done
-for i in "${!worker_roles[@]}"; do
-  actor="${worker_roles[i]}"
-  wait_http "${cache_pids[i]}" "${cache_metrics_ports[i]}" status "lmcache-$actor"
-  port="${api_ports[i]}"
-  kv_role=kv_producer
-  if (( i > 0 )); then
-    kv_role=kv_consumer
-  fi
-  launch_engine "$actor" "${gpus[i]}" "$port" "${cache_ports[i]}" \
-    "$kv_role" "$((port + 1))" "$((port + 2))"
-  engine_pids[i]=$last_pid
-done
-for i in "${!worker_roles[@]}"; do
-  actor="${worker_roles[i]}"
-  wait_http "${engine_pids[i]}" "${api_ports[i]}" health "$actor"
-  curl --noproxy '*' --max-time 10 -fs "http://127.0.0.1:${cache_metrics_ports[i]}/status" \
-    > "$results/cache-$actor-status.json"
+for i in "${!worker_ports[@]}"; do
+  wait_http "${worker_pids[i]}" "${worker_ports[i]}" "replica-$i"
 done
 
-router_args=(--host 127.0.0.1 --port "$proxy_port"
-  --prometheus-host 127.0.0.1 --prometheus-port "$((base + 1))"
-  --vllm-pd-disaggregation --kv-connector nixl --policy round_robin
-  --intra-node-data-parallel-size 1 --disable-retries
-  --prefill "http://127.0.0.1:${api_ports[0]}")
-for port in "${api_ports[@]:1}"; do
-  router_args+=(--decode "http://127.0.0.1:$port")
-done
+router_args=(--host 127.0.0.1 --port "$base" --prometheus-host 127.0.0.1
+  --prometheus-port "$((base + 1))" --policy round_robin --intra-node-data-parallel-size 1
+  --disable-retries --worker-urls "${worker_urls[@]}")
 launch_process router "$venv/bin/vllm-router" "${router_args[@]}"
-"$python" -B - "$last_pid" "$proxy_port" "$results" "${router_args[@]}" <<'PY'
+"$python" -B - "$last_pid" "$base" "$results" "$worker_count" "${router_args[@]}" <<'PY'
 import json
 import os
 import sys
@@ -326,46 +257,49 @@ from importlib.metadata import version
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
-pid, port, results, *args = sys.argv[1:]
-endpoint = f"http://127.0.0.1:{port}/readiness"
-expected = {"prefill": {"healthy": 1, "total": 1}, "decode": {"healthy": 3, "total": 3}}
+pid, port, out, count, *args = sys.argv[1:]
+count = int(count)
 http = build_opener(ProxyHandler({}))
-deadline = time.monotonic() + 900
-# The router can report HTTP 200 before all three decoders are available.
+root = f"http://127.0.0.1:{port}"
+expected_urls = set(args[args.index("--worker-urls") + 1 :])
+deadline = time.monotonic() + 120
+
 while time.monotonic() < deadline:
     try:
         os.kill(int(pid), 0)
     except ProcessLookupError:
-        raise SystemExit(f"vllm-router exited before all workers were ready. See {results}/router.log")
+        raise SystemExit(f"vllm-router exited before readiness. See {out}/router.log")
     try:
-        with http.open(endpoint, timeout=2) as response:
+        with http.open(f"{root}/readiness", timeout=2) as response:
             readiness = json.load(response)
-        if all(readiness.get(role) == counts for role, counts in expected.items()):
-            receipt = {"implementation": "vllm-router", "version": version("vllm-router"),
-                       "args": args, "readiness": readiness}
-            (Path(results) / "router.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        with http.open(f"{root}/workers", timeout=2) as response:
+            workers = json.load(response)["workers"]
+        healthy_urls = {
+            entry["url"]
+            for entry in workers
+            if entry["is_healthy"] is True and entry["worker_type"] == "regular"
+        }
+        if (
+            readiness["healthy_workers"] == readiness["total_workers"] == count
+            and len(workers) == count
+            and healthy_urls == expected_urls
+        ):
+            receipt = {
+                "implementation": "vllm-router",
+                "version": version("vllm-router"),
+                "args": args,
+                "readiness": readiness,
+                "workers": workers,
+            }
+            (Path(out) / "router.json").write_text(json.dumps(receipt, indent=2) + "\n")
             break
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError):
         pass
     time.sleep(2)
 else:
-    raise SystemExit(f"vllm-router timed out waiting for all workers. See {results}/router.log")
+    raise SystemExit(f"vllm-router did not register all {count} regular replicas. See {out}/router.log")
 PY
-"$python" -B "$launcher_dir/scripts/upstream_pd_mp_load.py" "$report/manifest.json" "$results" \
-  "$proxy_port" "${api_ports[@]:1}" --prefill-port "${api_ports[0]}" \
-  --worker-cache-ports "${cache_metrics_ports[@]}" \
-  --cohort "$report/cohort.json.gz" --conversations "$conversations" --max-context "$max_context" \
-  --gpu-memory-utilization "$gpu_memory"
-if [[ -n "$l2_root" && "$conversations" == 1 ]]; then
-  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_l2_probe.py" "$report/manifest.json" "$results" \
-    --storage-mode "$storage_mode" --prefill-port "${api_ports[0]}" --decoder-port "${api_ports[1]}" \
-    --prefill-cache-port "${cache_metrics_ports[0]}" --decoder-cache-port "${cache_metrics_ports[1]}"
-fi
-stop_processes
 
-if [[ "$conversations" == 1 ]]; then
-  printf 'Upstream per-engine LMCache MP 1P+3D smoke passed (five turns, %s). Results %s\n' "$storage_mode" "$report"
-else
-  printf 'Upstream per-engine LMCache MP 1P+3D replay passed for %s concurrent conversations (%s). Results %s\n' \
-    "$conversations" "$storage_mode" "$report"
-fi
+"$python" -B "$launcher_dir/scripts/colocated_blend_replay.py" "$report/manifest.json" "$results" \
+  --router-port "$base" --worker-ports "${worker_ports[@]}"
+printf 'Colocated Blend smoke passed. Results %s\n' "$report"

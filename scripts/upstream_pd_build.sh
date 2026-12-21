@@ -7,11 +7,12 @@ if [[ $# != 2 ]]; then
   exit 2
 fi
 : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
-if [[ "${ES2_PD_DECODERS:-3}" != 3 ]]; then
-  printf 'Per-engine LMCache MP requires one prefill worker and three decode workers.\n' >&2
+IFS=, read -r -a gpus <<< "${CUDA_VISIBLE_DEVICES:?Missing Slurm GPU assignment}"
+worker_count="${#gpus[@]}"
+if [[ "$worker_count" != 1 && "$worker_count" != 4 ]]; then
+  printf 'Allocate one GPU for the smoke or four GPUs for the replica run.\n' >&2
   exit 2
 fi
-worker_count=4
 host="$(hostname -s)"
 case "$host" in
   gpu-grad-01|gpu-teach-01) ;;
@@ -32,8 +33,8 @@ if [[ "$source_dir" != "$root/source" ]]; then
   exit 1
 fi
 deployment="$(cat "$source_dir/deployment")"
-if [[ "$deployment" != mp_per_engine ]]; then
-  printf 'Build from the per-engine LMCache MP branch checkout.\n' >&2
+if [[ "$deployment" != colocated_blend ]]; then
+  printf 'Build from the colocated CacheBlend branch checkout.\n' >&2
   exit 2
 fi
 exec 9>"$root/.smoke.lock"
@@ -43,7 +44,7 @@ if [[ -f "$root/runtime-ready" ]]; then
   if [[ "$(cat "$root/runtime-ready")" == "$commit" && -x "$root/venv/bin/python" &&
         -x "$root/venv/bin/vllm-router" &&
         -s "$root/build-receipt.json" && -s "$root/build.log" && -s "$root/packages.txt" ]]; then
-    printf 'Per-engine LMCache MP runtime ready at %s\n' "$root"
+    printf 'Colocated CacheBlend runtime ready at %s\n' "$root"
     exit 0
   fi
   printf 'Existing build receipt differs from this checkout. Use a fresh job directory.\n' >&2
@@ -69,6 +70,7 @@ export XDG_CACHE_HOME="$root/cache"
 
 vllm_source="$source_dir/third_party/checkouts/vllm"
 lmcache_source="$source_dir/third_party/checkouts/lmcache"
+inprocess_source="$source_dir/third_party/checkouts/lmcache_inprocess"
 venv="$root/venv"
 python="$venv/bin/python"
 
@@ -137,11 +139,13 @@ PY
     --no-build-isolation --editable "$vllm_source"
 
   uv --no-config pip install --python "$python" -r "$lmcache_source/requirements/build.txt"
-  SETUPTOOLS_SCM_PRETEND_VERSION_FOR_LMCACHE=0.1.dev1 \
+  # The recorded core revision describes as v0.5.9-74; setuptools-scm yields 0.5.10.dev74.
+  SETUPTOOLS_SCM_PRETEND_VERSION_FOR_LMCACHE=0.5.10.dev74 \
     BUILD_WITH_CUDA=1 NO_GPU_EXT=0 LMCACHE_CUDA_MAJOR=13 \
     uv --no-config pip install --python "$python" --torch-backend=cu132 \
     --no-build-isolation "$lmcache_source"
-  uv --no-config pip install --python "$python" 'nixl==1.5.2' 'nixl-cu13==1.5.2'
+  SETUPTOOLS_SCM_PRETEND_VERSION_FOR_LMCACHE_INPROCESS=0.1.0rc4 \
+    uv --no-config pip install --python "$python" --no-build-isolation --no-deps "$inprocess_source"
   uv --no-config pip check --python "$python"
   uv --no-config pip freeze --python "$python" > "$root/packages.txt"
 
@@ -156,7 +160,8 @@ from pathlib import Path
 import lmcache.cuda_ops
 import torch
 import vllm
-from lmcache.integration.vllm import lmcache_mp_connector
+from lmcache.integration.vllm.vllm_v1_adapter import LMCacheConnectorV1Impl
+from lmcache.inprocess.integration.vllm.vllm_v1_adapter import LMCacheConnectorV1Impl as InProcessAdapter
 from vllm import _C_stable_libtorch
 
 source, root, commit, deployment, job, host = sys.argv[1:]
@@ -170,9 +175,9 @@ native = {
 }
 if not hasattr(torch.ops._C_cache_ops, "reshape_and_cache_flash"):
     raise SystemExit("vLLM CUDA KV-cache operator is unavailable")
-packages = ["vllm", "torch", "nixl", "nixl-cu13", "lmcache", "vllm-router"]
-if not hasattr(lmcache_mp_connector, "LMCacheMPConnector"):
-    raise SystemExit("LMCache MP connector is unavailable")
+packages = ["vllm", "torch", "lmcache", "lmcache_inprocess", "vllm-router"]
+if LMCacheConnectorV1Impl is not InProcessAdapter:
+    raise SystemExit("vLLM's LMCache adapter must resolve to the in-process implementation")
 if any(not Path(path).is_relative_to(root) for path in native.values()):
     raise SystemExit("CUDA extensions must load from the job directory")
 
@@ -200,4 +205,4 @@ PY
 
 printf '%s\n' "$commit" > "$root/runtime-ready.tmp"
 mv -f -- "$root/runtime-ready.tmp" "$root/runtime-ready"
-printf 'Per-engine LMCache MP runtime ready at %s\n' "$root"
+printf 'Colocated CacheBlend runtime ready at %s\n' "$root"

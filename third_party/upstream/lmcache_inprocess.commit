@@ -1,0 +1,26 @@
+tree 92d05136fbf57e544a1263e78d99c1a697dd5346
+parent 23affc8bbc68d154c2263601ad6d52bcc8867288
+parent e1366666522cfee246c39dd515c5ad46f381dd6e
+author Jinhwan Suk (석진환) <jinhwan.suk@rebellions.ai> 1796802768 +0900
+committer GitHub <noreply@github.com> 1796802768 +0900
+gpgsig -----BEGIN PGP SIGNATURE-----
+ 
+ wsFcBAABCAAQBQJrGQjQCRC1aQ7uu5UhlAAAPAIQADEKwvMv8L6LZM5hkS6FuFvZ
+ LWWPOAk694az0f0U+QNUNFGqSsgmQ7W+UGrido9MDkmzVfjc+ZFMw4anT8Xio5mi
+ kKKlQrgHgyQLmHml3/GV4LokePMaaobmLCJLGffu/yKQR+2Sk61hT41ePy7uG4/O
+ qfKuif3V+FDrxZ3cigYf3nwPWjnPFDDxFRYjZ22L3zWbx43a0ky2ARFRczhfUSvj
+ HhAme/lD2mFFvQAxBM/TWFbtMGSuiJ8TytOBQbV51wKWcSGwsDgnYiX4esbuLSX0
+ fAqfd17IWPcED6eru1Dw026OT6mASeqfMRjEO2vNPEzPKH9B5yraxUbblYK63riD
+ hIBdJya1a3NtNFdEBq5s5BRc0MwqlrFjpt2U6ocQGfJqPPWYXsrXIxARWz2pObSt
+ e967jeHjetSxkaJYIFwJxD3OSsq5Zz19ojs/hPZITalYBr2kGUZkm+UxHcIVCZMt
+ f3jD8JG29hHVfmw+FcWrmO1iD8WTjXMpR+szOm2f7UWZlZFJgP7lfv4uWeFLrNmy
+ 38KT3371f8adHtTP9hNwORnQ1bpY64cIRJt/JMFXfJkKotBEliK5w7mQgasFYySp
+ cUWmaW0Ch/UhL781/hImTkMiOTr9A2wCJbv40jMSEGbXNzzunsWwpDjj2Et6m1Vv
+ q3ZDXBlBcgedI+L/cyQk
+ =gOLg
+ -----END PGP SIGNATURE-----
+ 
+
+Merge pull request #67 from LMCache/fix/inprocess-runtime-launcher-compat
+
+[Bugfix] Import the runtime plugin launcher directly from Core
