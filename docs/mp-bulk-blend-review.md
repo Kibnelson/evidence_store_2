@@ -61,3 +61,5 @@ Use the same Slurm allocation, branch checkout, prompt staging, and build steps 
 | Decoder NIXL transfers and failures | 1 transfer, 0 failures | 1 transfer, 0 failures |
 
 The shifted chunk moves from token range `[256, 512)` to `[336, 592)`. The vLLM counters count contiguous prefix hits. The Blend event is separate and follows the CUDA completion wait, so a started scatter alone cannot pass the probe. At ratio `0.15`, the expected 228 later-layer rows are `702 − 256 − 256 + 38`. Earlier layers still project the suffix for scoring. The report links the metrics snapshots and exact prompt hash for both arms, plus the measured P TTFT from one request per arm.
+
+The five-turn smoke can index the seed's tokens before the probe starts. The probe uses a fresh cache salt and verifies two committed KV chunks under that salt. It records new fingerprint registrations for diagnosis. The shifted scatter and model event verify Blend reuse.

@@ -128,17 +128,25 @@ def probe(args):
     _, seed_stats = complete(args.prefill_port, output / "seed.json", tokens, salt)
     if seed_stats["num_vllm_cached_tokens"] or seed_stats["num_lmcache_cached_tokens"]:
         raise ValueError(f"Expected a cold seed, got {seed_stats}")
+    # The earlier smoke uses the same tokens. A fresh salt requires new KV
+    # writes, while the Blend matcher can reuse its existing fingerprints.
+    # The shifted scatter and model event below verify that the index works.
     seed_after = wait_for_metrics(
         args.prefill_cache_port,
         output / "seed-after.prom",
         lambda payload: (
             counter(payload, WRITTEN_CHUNKS, salt=salt) - written_before >= 2
-            and (not blend or counter(payload, FINGERPRINTS) - fingerprints_before >= 2)
         ),
-        "The seed did not yield two committed MP chunks with the needed fingerprints",
+        f"The seed did not commit two MP chunks under {salt}. "
+        f"See {output / 'seed-after.prom'}",
     )
     seeded_chunks = counter(seed_after, WRITTEN_CHUNKS, salt=salt) - written_before
     seeded_fingerprints = counter(seed_after, FINGERPRINTS) - fingerprints_before
+    print(
+        f"MP seed committed {seeded_chunks} chunks under the probe salt "
+        f"with {seeded_fingerprints} new fingerprint registrations.",
+        flush=True,
+    )
 
     if args.reset_gpu_prefix:
         reset_gpu_prefix(args.prefill_port, output)
@@ -198,8 +206,12 @@ def probe(args):
 
     candidates = events_since(trace, trace_size)
     if len(candidates) != int(blend):
+        mp_after = scrape(args.prefill_cache_port, output / "reuse-after.prom")
+        shifted_count = counter(mp_after, SHIFTED_CHUNKS) - shifted_before
         raise ValueError(
-            f"Expected {int(blend)} blended prefill event, got {candidates}"
+            f"Expected {int(blend)} blended prefill event, got {candidates}. "
+            f"MP reported {shifted_count} shifted chunks, "
+            f"with {fingerprints_before} fingerprints registered before seeding."
         )
     event = candidates[0] if blend else None
     recompute_rows = len(target) - prefix_tokens
@@ -269,6 +281,7 @@ def probe(args):
             "destination_span": moved_span,
             "seeded_chunks": seeded_chunks,
             "seeded_fingerprints": seeded_fingerprints,
+            "fingerprints_registered_before_seed": fingerprints_before,
             "gpu_prefix_reset": args.reset_gpu_prefix,
             "prefill_prefix": {
                 "local_prefix_tokens": local,
