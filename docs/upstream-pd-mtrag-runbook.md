@@ -314,6 +314,52 @@ After the paired smoke passes, use the same four-GPU allocation and runtime. Thi
 
 The comparison is written to `blend/concurrent-paired.*/README.md`. It links the raw summaries and native metrics reports for both modes. P's LMCache counters and the Blend model trace show actual shifted reuse and selective recomputation. These are the original MT-RAG prompts, so a cohort can complete with zero shifted restores. The Step 5 fixture deliberately shifts a known cached chunk. Each size runs once per mode, so the measured latency differences are descriptive.
 
+### Targeted MT-RAG Blend cases
+
+Replay archived MT-RAG prompts selected for shared token spans at different positions. Both arms use the same prompts and request order, a fresh 1P+3D deployment, four private DRAM caches, and one active prefill sequence. A cache salt isolates each case. The replay waits for seed stores before sending dependent requests. [Case runner](../scripts/upstream_pd_mp_blend_cases.sh)
+
+| Case | Requests per arm |
+| --- | ---: |
+| Conversation #1, all five turns | 5 |
+| Conversation #6, all six turns | 6 |
+| Conversations #9 and #16, all turns interleaved | 17 |
+| Conversation #6 Turn 5 seeds the cache, then conversation #2 Turn 6 probes it | 2 |
+| **Total** | **30** |
+
+Each prompt retains its original token IDs and archived reference history. Generation uses temperature 0 with normal end-of-sequence termination and a maximum of 128 tokens. The case receipts record the finish reason so the report can identify responses that reached the cap.
+
+Run after Step 5 in the same GPU allocation. The command can reuse an older completed build by updating a sibling launcher checkout. Its source trees must match the build's vendored trees.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="$workspace/mp-per-engine/blend-runtime/$SLURM_JOB_ID"
+  launcher="$root/source"
+  test -s "$root/runtime-ready"
+
+  if [[ ! -f "$launcher/scripts/upstream_pd_mp_blend_cases.sh" ]]; then
+    launcher="$root/sweep-source"
+    branch=evidence_store_2_upstream_pd_mp_per_engine_blend
+    remote=https://github.com/Kibnelson/evidence_store_2.git
+    if [[ -e "$launcher/.git" ]]; then
+      test "$(git -C "$launcher" remote get-url origin)" = "$remote"
+      test "$(git -C "$launcher" branch --show-current)" = "$branch"
+      git -C "$launcher" pull --ff-only
+    else
+      git clone --depth=1 --single-branch --no-tags --branch "$branch" "$remote" "$launcher"
+    fi
+  fi
+
+  bash "$launcher/scripts/upstream_pd_mp_blend_cases.sh" \
+    "$workspace/common/manifest.json" "$root" \
+    "$workspace/mp-per-engine/results/$SLURM_JOB_ID/blend"
+)
+```
+
+Open `blend/paired-cases.*/README.md` to compare the returned responses turn by turn. Each arm's `results.*/pd/targeted/` directory holds the full response JSON and case metrics. A shared span identifies a candidate for reuse. The native shifted-restore counters show whether LMCache loaded shifted KV, and the model trace shows whether P ran selective recomputation.
+
 ### Prefix storage sweep
 
 Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers, private LMCache servers, and a router. The workers use a 4,096-token context and vLLM's default scheduler limits. The router runs with `--policy round_robin`. LMCache uses 256-token chunks and four 2 GiB RAM caches, the same 8 GiB total budget as shared MP and P2P. The launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [Four-GPU NIXL baseline](https://github.com/Kibnelson/evidence_store_2/blob/75c8a95345d659f7fee75048e6d2b56349363373/reports/upstream-pd/nixl-1p3d-32114/README.md)

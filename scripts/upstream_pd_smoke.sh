@@ -3,16 +3,19 @@ set -euo pipefail
 set +m
 umask 077
 
-if [[ $# != 3 && ( $# != 5 || "$4" != --concurrent ) ]]; then
-  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20]\n' "$0" >&2
-  exit 2
-fi
+case "$#:${4:-}" in
+  3:|5:--concurrent|4:--blend-cases) ;;
+  *)
+    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20 | --blend-cases]\n' "$0" >&2
+    exit 2 ;;
+esac
+run_kind="${4:-smoke}"
 conversations="${5:-1}"
-case "${4:-smoke}:$conversations" in
+case "$run_kind:$conversations" in
   smoke:1)
     max_context=2048
     scheduler_args=(--max-model-len "$max_context" --max-num-seqs 1 --max-num-batched-tokens 2048) ;;
-  --concurrent:5|--concurrent:10|--concurrent:20)
+  --concurrent:5|--concurrent:10|--concurrent:20|--blend-cases:1)
     max_context=4096
     scheduler_args=(--max-model-len "$max_context") ;;
   *) printf 'Unsupported concurrent conversation count: %s\n' "$conversations" >&2; exit 2 ;;
@@ -22,14 +25,18 @@ case "$storage_mode" in
   memory|independent-l2|shared-l2) ;;
   *) printf 'ES2_PD_STORAGE_MODE must be memory, independent-l2, or shared-l2.\n' >&2; exit 2 ;;
 esac
+if [[ "$run_kind" == --blend-cases && "$storage_mode" != memory ]]; then
+  printf 'The targeted Blend cases use memory storage.\n' >&2
+  exit 2
+fi
 blend="${ES2_PD_BLEND:-0}"
 case "$blend" in
   0|1) ;;
   *) printf 'ES2_PD_BLEND must be 0 or 1.\n' >&2; exit 2 ;;
 esac
 blend_probe="${ES2_PD_BLEND_PROBE:-0}"
-case "$blend_probe:$conversations" in
-  0:*|1:1) ;;
+case "$blend_probe:$run_kind" in
+  0:*|1:smoke) ;;
   *) printf 'ES2_PD_BLEND_PROBE=1 is available for the smoke test.\n' >&2; exit 2 ;;
 esac
 match_blend_prefill="${ES2_PD_MATCH_BLEND_PREFILL:-0}"
@@ -38,7 +45,7 @@ case "$match_blend_prefill" in
   *) printf 'ES2_PD_MATCH_BLEND_PREFILL must be 0 or 1.\n' >&2; exit 2 ;;
 esac
 prefill_args=("${scheduler_args[@]}")
-if [[ "$blend" == 1 || "$blend_probe" == 1 || "$match_blend_prefill" == 1 ]]; then
+if [[ "$blend" == 1 || "$blend_probe" == 1 || "$match_blend_prefill" == 1 || "$run_kind" == --blend-cases ]]; then
   prefill_args=(--max-model-len "$max_context" --max-num-seqs 1
     --max-num-batched-tokens "$max_context" --no-enable-chunked-prefill --no-async-scheduling
     --attention-backend FLASH_ATTN)
@@ -445,17 +452,27 @@ while time.monotonic() < deadline:
 else:
     raise SystemExit(f"vllm-router timed out waiting for all workers. See {results}/router.log")
 PY
-"$python" -B "$launcher_dir/scripts/upstream_pd_mp_load.py" "$report/manifest.json" "$results" \
-  "$proxy_port" "${api_ports[@]:1}" --prefill-port "${api_ports[0]}" \
-  --worker-cache-ports "${cache_metrics_ports[@]}" \
-  --cohort "$report/cohort.json.gz" --conversations "$conversations" --max-context "$max_context" \
-  --gpu-memory-utilization "$gpu_memory"
-if [[ -n "$l2_root" && "$conversations" == 1 ]]; then
+if [[ "$run_kind" == --blend-cases ]]; then
+  case_mode=prefix
+  if [[ "$blend" == 1 ]]; then case_mode=blend; fi
+  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_cases.py" \
+    "$report/manifest.json" "$report/cohort.json.gz" "$results" \
+    --router-port "$proxy_port" --prefill-port "${api_ports[0]}" \
+    --prefill-cache-port "${cache_metrics_ports[0]}" --decoder-ports "${api_ports[@]:1}" \
+    --mode "$case_mode"
+else
+  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_load.py" "$report/manifest.json" "$results" \
+    "$proxy_port" "${api_ports[@]:1}" --prefill-port "${api_ports[0]}" \
+    --worker-cache-ports "${cache_metrics_ports[@]}" \
+    --cohort "$report/cohort.json.gz" --conversations "$conversations" --max-context "$max_context" \
+    --gpu-memory-utilization "$gpu_memory"
+fi
+if [[ -n "$l2_root" && "$run_kind" == smoke ]]; then
   "$python" -B "$launcher_dir/scripts/upstream_pd_mp_l2_probe.py" "$report/manifest.json" "$results" \
     --storage-mode "$storage_mode" --prefill-port "${api_ports[0]}" --decoder-port "${api_ports[1]}" \
     --prefill-cache-port "${cache_metrics_ports[0]}" --decoder-cache-port "${cache_metrics_ports[1]}"
 fi
-if [[ "$conversations" == 1 && ( "$blend" == 1 || "$blend_probe" == 1 ) ]]; then
+if [[ "$run_kind" == smoke && ( "$blend" == 1 || "$blend_probe" == 1 ) ]]; then
   probe_args=(--mode prefix)
   if [[ "$blend" == 1 ]]; then probe_args=(--mode blend); fi
   if [[ "$blend_probe" == 1 ]]; then probe_args+=(--reset-gpu-prefix); fi
@@ -470,7 +487,9 @@ deployment_label="Upstream per-engine LMCache MP 1P+3D"
 if [[ "$blend" == 1 ]]; then
   deployment_label="EvidenceStore per-engine MP Blend 1P+3D"
 fi
-if [[ "$conversations" == 1 ]]; then
+if [[ "$run_kind" == --blend-cases ]]; then
+  printf '%s targeted replay passed. Results %s\n' "$deployment_label" "$report"
+elif [[ "$run_kind" == smoke ]]; then
   printf '%s smoke passed (five turns, %s). Results %s\n' "$deployment_label" "$storage_mode" "$report"
 else
   printf '%s replay passed for %s concurrent conversations (%s). Results %s\n' \
