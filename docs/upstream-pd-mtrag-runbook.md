@@ -404,6 +404,45 @@ Run in the same GPU allocation after Step 5. For a new four-GPU allocation on th
 
 The `blend/paired-repeat.*/README.md` report links the 56 raw replies and shows prefill TTFT beside each answer. It compares prefix reuse, shifted restores, selective recomputation, and NIXL handoff by turn. To refresh a completed report, run `python3 -B scripts/upstream_pd_mp_blend_case_report.py "$campaign"` from the updated launcher checkout, with `campaign` set to the printed paired results directory. The reporter reads the saved receipts.
 
+### 2WikiMQA and MuSiQue with warm passage KV
+
+Each arm runs 10 scored questions and one warmup question per dataset. The fixture selects questions from the CacheBlend authors' prepared inputs with six full, ranked passages that fit Qwen's 4,096-token context with a 64-token answer budget. Each seed rotates those six passages. The measured prompt restores the original passage order and keeps the question identical. The report measures this selected subset. [Frozen workload](../workloads/upstream_pd_blend_qa.json.gz) · [CacheBlend evaluation](https://arxiv.org/html/2405.16444v3#S7.SS1)
+
+- The fixture requires at least two disjoint 256-token shifted matches per question and a reference answer string in the retained evidence. The prepared inputs supply answer strings and passage text. Gold supporting-passage labels would be needed to verify every reasoning hop.
+- Each question uses its own cache salt. The runner waits for P's MP writes to commit, resets only P's GPU prefix cache, then sends the identical ranked target in both arms. Both arms use 1P+3D with round robin, private DRAM caches, and a single active sequence on P.
+- The report scores only target responses for the 20 measured questions per arm. It preserves the cold seed and warmup responses alongside the measured targets.
+
+Run after the paired smoke. Use the current allocation's completed runtime, or set `ES2_PD_BUILD_JOB=33054` in a new four-GPU allocation on `gpu-grad-01` to reuse that completed shared build while it is available. This uses the same launcher checkout as the concurrent and repeated-passage runs.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  build_job="${ES2_PD_BUILD_JOB:-$SLURM_JOB_ID}"
+  [[ "$build_job" =~ ^[0-9]+$ ]]
+  root="$workspace/mp-per-engine/blend-runtime/$build_job"
+  launcher="$root/sweep-source"
+  branch=evidence_store_2_upstream_pd_mp_per_engine_blend
+  remote=https://github.com/Kibnelson/evidence_store_2.git
+  test -s "$root/runtime-ready"
+
+  if [[ -e "$launcher/.git" ]]; then
+    test "$(git -C "$launcher" remote get-url origin)" = "$remote"
+    test "$(git -C "$launcher" branch --show-current)" = "$branch"
+    git -C "$launcher" pull --ff-only
+  else
+    git clone --depth=1 --single-branch --no-tags --branch "$branch" "$remote" "$launcher"
+  fi
+
+  bash "$launcher/scripts/upstream_pd_mp_blend_cases.sh" \
+    "$workspace/common/manifest.json" "$root" \
+    "$workspace/mp-per-engine/results/$SLURM_JOB_ID/blend" --qa-datasets
+)
+```
+
+Open `blend/paired-qa.*/README.md` for per-dataset and per-question prefill TTFT, shifted restores, selective recomputation, exact match, token F1, and links to raw answers. P TTFT includes the target's cache lookup, restore, and computation. The data file records both prompt token sequences and the author inputs used to prepare them. [Fixture preparation](../scripts/upstream_pd_mp_blend_qa_prepare.py)
+
 ### Prefix storage sweep
 
 Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers, private LMCache servers, and a router. The workers use a 4,096-token context and vLLM's default scheduler limits. The router runs with `--policy round_robin`. LMCache uses 256-token chunks and four 2 GiB RAM caches, the same 8 GiB total budget as shared MP and P2P. The launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [Four-GPU NIXL baseline](https://github.com/Kibnelson/evidence_store_2/blob/75c8a95345d659f7fee75048e6d2b56349363373/reports/upstream-pd/nixl-1p3d-32114/README.md)

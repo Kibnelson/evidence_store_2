@@ -104,9 +104,12 @@ def repeat_cases(conversations):
         )
 
 
-def replay(args, output, key, identity, turn, trace, salt, seed_chunks):
+def replay(
+    args, output, key, identity, turn, trace, salt, seed_chunks,
+    *, max_output_tokens=MAX_OUTPUT_TOKENS,
+):
     ids = turn["token_ids"]
-    if len(ids) + MAX_OUTPUT_TOKENS > MAX_CONTEXT:
+    if len(ids) + max_output_tokens > MAX_CONTEXT:
         raise ValueError(
             f"{output}: prompt plus generation exceeds {MAX_CONTEXT} tokens"
         )
@@ -118,7 +121,7 @@ def replay(args, output, key, identity, turn, trace, salt, seed_chunks):
         "return_token_ids": True,
         "stream": False,
         "temperature": 0,
-        "max_tokens": MAX_OUTPUT_TOKENS,
+        "max_tokens": max_output_tokens,
     }
     write_report(output / "request.json", payload)
     trace_offset = trace.stat().st_size if trace.is_file() else 0
@@ -139,7 +142,7 @@ def replay(args, output, key, identity, turn, trace, salt, seed_chunks):
         choice["prompt_token_ids"] != ids
         or usage["prompt_tokens"] != len(ids)
         or completion_tokens != usage["completion_tokens"]
-        or completion_tokens > MAX_OUTPUT_TOKENS
+        or completion_tokens > max_output_tokens
     ):
         raise ValueError(f"{output}: prompt or completion token counts differ")
 

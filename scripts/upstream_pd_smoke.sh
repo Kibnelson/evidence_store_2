@@ -4,9 +4,9 @@ set +m
 umask 077
 
 case "$#:${4:-}" in
-  3:|5:--concurrent|4:--blend-cases|4:--repeat-threads) ;;
+  3:|5:--concurrent|4:--blend-cases|4:--repeat-threads|4:--qa-datasets) ;;
   *)
-    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20 | --blend-cases | --repeat-threads]\n' "$0" >&2
+    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20 | --blend-cases | --repeat-threads | --qa-datasets]\n' "$0" >&2
     exit 2 ;;
 esac
 run_kind="${4:-smoke}"
@@ -20,12 +20,16 @@ case "$run_kind" in
     targeted=1
     cohort_file=upstream_pd_mtrag_three_repeat.json.gz
     targeted_workload=repeat-threads ;;
+  --qa-datasets)
+    targeted=1
+    cohort_file=upstream_pd_blend_qa.json.gz
+    targeted_workload=qa ;;
 esac
 case "$run_kind:$conversations" in
   smoke:1)
     max_context=2048
     scheduler_args=(--max-model-len "$max_context" --max-num-seqs 1 --max-num-batched-tokens 2048) ;;
-  --concurrent:5|--concurrent:10|--concurrent:20|--blend-cases:1|--repeat-threads:1)
+  --concurrent:5|--concurrent:10|--concurrent:20|--blend-cases:1|--repeat-threads:1|--qa-datasets:1)
     max_context=4096
     scheduler_args=(--max-model-len "$max_context") ;;
   *) printf 'Unsupported concurrent conversation count: %s\n' "$conversations" >&2; exit 2 ;;
@@ -169,6 +173,9 @@ cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$report
 cp -- "$source_dir/third_party/upstream/sources.tsv" "$report/upstream-pins.tsv"
 cp -- "$manifest" "$report/manifest.json"
 cp -- "$launcher_dir/workloads/$cohort_file" "$report/cohort.json.gz"
+if [[ "$targeted_workload" == qa ]]; then
+  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_qa.py" "$report/cohort.json.gz"
+fi
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$report/gpus.csv"
 
 unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT
@@ -281,7 +288,7 @@ launch_engine() {
     "VLLM_NIXL_SIDE_CHANNEL_PORT=$side_port")
   if [[ "$actor" == prefill ]]; then
     engine_args=("${prefill_args[@]}")
-    if [[ "$blend_probe" == 1 ]]; then
+    if [[ "$blend_probe" == 1 || "$targeted_workload" == qa ]]; then
       engine_env+=(VLLM_SERVER_DEV_MODE=1)
     fi
   fi
@@ -465,11 +472,15 @@ PY
 if [[ "$targeted" == 1 ]]; then
   case_mode=prefix
   if [[ "$blend" == 1 ]]; then case_mode=blend; fi
-  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_cases.py" \
-    "$report/manifest.json" "$report/cohort.json.gz" "$results" \
+  case_args=("$launcher_dir/scripts/upstream_pd_mp_blend_cases.py"
+    "$report/manifest.json" "$report/cohort.json.gz" "$results" --workload "$targeted_workload")
+  if [[ "$targeted_workload" == qa ]]; then
+    case_args=("$launcher_dir/scripts/upstream_pd_mp_blend_qa.py" "$report/cohort.json.gz" "$results")
+  fi
+  "$python" -B "${case_args[@]}" \
     --router-port "$proxy_port" --prefill-port "${api_ports[0]}" \
     --prefill-cache-port "${cache_metrics_ports[0]}" --decoder-ports "${api_ports[@]:1}" \
-    --workload "$targeted_workload" --mode "$case_mode"
+    --mode "$case_mode"
 else
   "$python" -B "$launcher_dir/scripts/upstream_pd_mp_load.py" "$report/manifest.json" "$results" \
     "$proxy_port" "${api_ports[@]:1}" --prefill-port "${api_ports[0]}" \
