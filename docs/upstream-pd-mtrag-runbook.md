@@ -360,6 +360,50 @@ Run after Step 5 in the same GPU allocation. The command can reuse an older comp
 
 Open `blend/paired-cases.*/README.md` to compare the returned responses turn by turn. Each arm's `results.*/pd/targeted/` directory holds the full response JSON and case metrics. A shared span identifies a candidate for reuse. The native shifted-restore counters show whether LMCache loaded shifted KV, and the model trace shows whether P ran selective recomputation.
 
+### Three MT-RAG conversations with repeated passages
+
+Replay three full IBM MT-RAG conversations selected for repeated evidence across turns. The frozen fixture records the prompts and archived reference histories, with the top-five RAG passages verified offline. Each conversation runs from its first turn to its last before the next starts. Earlier turns can warm the cache for later turns in that conversation. [Frozen workload](../workloads/upstream_pd_mtrag_three_repeat.json.gz)
+
+| Conversation | MT-RAG ID | Turns per arm |
+| --- | --- | ---: |
+| IBM Cloud dialog nodes | `f5a8ca2f2bc12180940167fb920bb018` | 9 |
+| West Nile reporting | `e52ab8d5f61ccdfc3712a2608d8c2aba` | 10 |
+| NASA Mars game | `72ba19c38518da1fc894fc638a2802f7` | 9 |
+| **Total** | | **28** |
+
+Prefix and Blend each start fresh workers and caches. Both use 1P+3D, memory storage, and one active sequence at P. The Blend arm enables selective recomputation on P at ratio `0.15`. Both arms use temperature 0 and generate up to 128 tokens per turn, with normal end-of-sequence termination.
+
+Run in the same GPU allocation after Step 5. For a new four-GPU allocation on the same node, set `ES2_PD_BUILD_JOB` to the job ID of the completed shared build. The command updates the separate `sweep-source/` checkout and writes the results under the active job ID.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  build_job="${ES2_PD_BUILD_JOB:-$SLURM_JOB_ID}"
+  [[ "$build_job" =~ ^[0-9]+$ ]]
+  root="$workspace/mp-per-engine/blend-runtime/$build_job"
+  launcher="$root/sweep-source"
+  branch=evidence_store_2_upstream_pd_mp_per_engine_blend
+  remote=https://github.com/Kibnelson/evidence_store_2.git
+  test -s "$root/runtime-ready"
+
+  if [[ -e "$launcher/.git" ]]; then
+    test "$(git -C "$launcher" remote get-url origin)" = "$remote"
+    test "$(git -C "$launcher" branch --show-current)" = "$branch"
+    git -C "$launcher" pull --ff-only
+  else
+    git clone --depth=1 --single-branch --no-tags --branch "$branch" "$remote" "$launcher"
+  fi
+
+  bash "$launcher/scripts/upstream_pd_mp_blend_cases.sh" \
+    "$workspace/common/manifest.json" "$root" \
+    "$workspace/mp-per-engine/results/$SLURM_JOB_ID/blend" --repeat-threads
+)
+```
+
+The `blend/paired-repeat.*/README.md` report links the 56 raw replies and compares responses, prefix reuse, shifted restores, selective recomputation, and NIXL handoff by turn. The native counters show which turns loaded shifted KV, and the model trace shows which turns ran selective recomputation.
+
 ### Prefix storage sweep
 
 Each load level submits the first turn of all its conversations together. Each conversation sends its next turn after its previous response. The three levels contain 34, 69, and 147 turns from the same frozen Chat cohort used for the NIXL-only baseline. Each level starts fresh vLLM workers, private LMCache servers, and a router. The workers use a 4,096-token context and vLLM's default scheduler limits. The router runs with `--policy round_robin`. LMCache uses 256-token chunks and four 2 GiB RAM caches, the same 8 GiB total budget as shared MP and P2P. The launcher defaults to serial tokenization and one thread each for Rayon, OpenMP, MKL, and OpenBLAS. It disables optional vLLM usage reporting. [Frozen cohort](../workloads/upstream_pd_clapnq_25.json.gz) · [Four-GPU NIXL baseline](https://github.com/Kibnelson/evidence_store_2/blob/75c8a95345d659f7fee75048e6d2b56349363373/reports/upstream-pd/nixl-1p3d-32114/README.md)

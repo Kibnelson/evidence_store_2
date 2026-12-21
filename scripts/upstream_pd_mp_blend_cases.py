@@ -1,10 +1,20 @@
 """Replay selected natural MT-RAG prompts and keep complete responses."""
 
 import argparse
+import gzip
+import json
+from hashlib import sha256
 from itertools import zip_longest
 from pathlib import Path
 
-from upstream_pd_cohort import MODEL, load_conversations, metrics_delta, write_report
+from upstream_pd_cohort import (
+    MODEL,
+    MODEL_REVISION,
+    check_conversation,
+    load_conversations,
+    metrics_delta,
+    write_report,
+)
 from upstream_pd_mp_blend_probe import (
     PREFILL_METRICS,
     SHIFTED_CHUNKS,
@@ -20,6 +30,14 @@ from upstream_pd_mp_load import cache_drained, counter_deltas
 
 MAX_CONTEXT = 4096
 MAX_OUTPUT_TOKENS = 128
+REPEAT_THREADS_SHA256 = (
+    "bdc01facc2aebdf026fff58dc483977e357178ff9b0a28c2a5b65e49de4e5e62"
+)
+REPEAT_THREADS = (
+    ("cloud-dialog-nodes", "f5a8ca2f2bc12180940167fb920bb018", 9),
+    ("west-nile-reporting", "e52ab8d5f61ccdfc3712a2608d8c2aba", 10),
+    ("mars-sample-collection", "72ba19c38518da1fc894fc638a2802f7", 9),
+)
 
 
 def cases(conversations):
@@ -32,10 +50,58 @@ def cases(conversations):
 
     return (
         ("aviation-photography", ordered(1), ()),
-        ("guinea-pig-turn-1", ordered(6), ((6, 2, 256, 128), (6, 4, 256, 995))),
+        (
+            "guinea-pig-turn-1",
+            ordered(6),
+            (((6, 1), (6, 2), 256, 128), ((6, 1), (6, 4), 256, 995)),
+        ),
         ("shared-football-docs", ordered(9, 16), ()),
-        ("cross-conversation-shift", [(6, 5), (2, 6)], ((2, 6, 1536, 1038),)),
+        ("cross-conversation-shift", [(6, 5), (2, 6)], (((6, 5), (2, 6), 1536, 1038),)),
     )
+
+
+def load_repeat_threads(path):
+    raw = path.read_bytes()
+    digest = sha256(raw).hexdigest()
+    if digest != REPEAT_THREADS_SHA256:
+        raise ValueError(
+            "Repeated-passage MT-RAG workload SHA-256 differs from the frozen fixture"
+        )
+    metadata = json.loads(gzip.decompress(raw))
+    if (
+        metadata["schema_version"],
+        metadata["dataset"],
+        metadata["layout"],
+        metadata["model"],
+        metadata["model_revision"],
+    ) != (1, "mtrag", "chat", MODEL, MODEL_REVISION):
+        raise ValueError("Unexpected repeated-passage MT-RAG workload")
+    conversations = metadata["conversations"]
+    if len(conversations) != len(REPEAT_THREADS):
+        raise ValueError("Expected the three complete repeated-passage conversations")
+    for (_, identity, turns), row in zip(REPEAT_THREADS, conversations, strict=True):
+        if row["conversation_id"] != identity or len(row["turns"]) != turns:
+            raise ValueError(f"Expected conversation {identity} with {turns} turns")
+        check_conversation(row, MAX_CONTEXT - MAX_OUTPUT_TOKENS)
+    return conversations, digest
+
+
+def repeat_cases(conversations):
+    for number, (case, _, turns) in enumerate(REPEAT_THREADS, 1):
+        candidates = conversations[number]["candidate_shifts"]
+        yield (
+            case,
+            [(number, turn) for turn in range(1, turns + 1)],
+            [
+                (
+                    (number, shift["seed"]["turn"]),
+                    (number, shift["target"]["turn"]),
+                    shift["seed"]["span"][0],
+                    shift["target"]["span"][0],
+                )
+                for shift in candidates
+            ],
+        )
 
 
 def replay(args, output, key, identity, turn, trace, salt, seed_chunks):
@@ -143,9 +209,14 @@ def replay(args, output, key, identity, turn, trace, salt, seed_chunks):
 
 
 def run(args):
-    selected, cohort_digest = load_conversations(
-        args.manifest, args.cohort, 20, MAX_CONTEXT
-    )
+    if args.workload == "repeat-threads":
+        selected, cohort_digest = load_repeat_threads(args.cohort)
+        select_cases = repeat_cases
+    else:
+        selected, cohort_digest = load_conversations(
+            args.manifest, args.cohort, 20, MAX_CONTEXT
+        )
+        select_cases = cases
     conversations = dict(enumerate(selected, 1))
     output = args.results / "targeted"
     output.mkdir()
@@ -164,32 +235,42 @@ def run(args):
         conversation, turn = key
         return conversations[conversation]["turns"][turn - 1]["token_ids"]
 
-    for case, keys, shifts in cases(conversations):
+    for case, keys, shifts in select_cases(conversations):
         seed = keys[0]
         seed_chunks = 0
         candidates = []
-        for conversation, turn, source_start, target_start in shifts:
+        case_order = {key: index for index, key in enumerate(keys)}
+        for source, target, source_start, target_start in shifts:
             source_span = [source_start, source_start + CHUNK_TOKENS]
             target_span = [target_start, target_start + CHUNK_TOKENS]
-            source_chunk = tokens(seed)[slice(*source_span)]
+            source_chunk = tokens(source)[slice(*source_span)]
             if (
-                len(source_chunk) != CHUNK_TOKENS
-                or source_chunk != tokens((conversation, turn))[slice(*target_span)]
+                case_order[source] >= case_order[target]
+                or source_start < 0
+                or source_start % CHUNK_TOKENS != 0
+                or target_start < 0
+                or source_start == target_start
+                or len(source_chunk) != CHUNK_TOKENS
+                or source_chunk != tokens(target)[slice(*target_span)]
             ):
                 raise ValueError(
                     f"{case}: frozen prompts differ from the expected shifted span"
                 )
-            seed_chunks = max(seed_chunks, source_span[1] // CHUNK_TOKENS)
+            # The cold first request must commit its seed. Subsequent turns can
+            # preserve previously committed chunks, so wait for their stores
+            # to drain without requiring new writes.
+            if source == seed:
+                seed_chunks = max(seed_chunks, source_span[1] // CHUNK_TOKENS)
             candidates.append(
                 {
                     "seed": {
-                        "conversation": seed[0],
-                        "turn": seed[1],
+                        "conversation": source[0],
+                        "turn": source[1],
                         "span": source_span,
                     },
                     "target": {
-                        "conversation": conversation,
-                        "turn": turn,
+                        "conversation": target[0],
+                        "turn": target[1],
                         "span": target_span,
                     },
                 }
@@ -236,6 +317,9 @@ def main():
     parser.add_argument("--prefill-cache-port", type=int, required=True)
     parser.add_argument("--decoder-ports", type=int, nargs=3, required=True)
     parser.add_argument("--mode", choices=("prefix", "blend"), required=True)
+    parser.add_argument(
+        "--workload", choices=("targeted", "repeat-threads"), default="targeted"
+    )
     args = parser.parse_args()
     try:
         run(args)

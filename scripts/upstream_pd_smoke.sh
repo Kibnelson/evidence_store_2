@@ -4,18 +4,28 @@ set +m
 umask 077
 
 case "$#:${4:-}" in
-  3:|5:--concurrent|4:--blend-cases) ;;
+  3:|5:--concurrent|4:--blend-cases|4:--repeat-threads) ;;
   *)
-    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20 | --blend-cases]\n' "$0" >&2
+    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20 | --blend-cases | --repeat-threads]\n' "$0" >&2
     exit 2 ;;
 esac
 run_kind="${4:-smoke}"
 conversations="${5:-1}"
+targeted=0
+cohort_file=upstream_pd_clapnq_25.json.gz
+targeted_workload=targeted
+case "$run_kind" in
+  --blend-cases) targeted=1 ;;
+  --repeat-threads)
+    targeted=1
+    cohort_file=upstream_pd_mtrag_three_repeat.json.gz
+    targeted_workload=repeat-threads ;;
+esac
 case "$run_kind:$conversations" in
   smoke:1)
     max_context=2048
     scheduler_args=(--max-model-len "$max_context" --max-num-seqs 1 --max-num-batched-tokens 2048) ;;
-  --concurrent:5|--concurrent:10|--concurrent:20|--blend-cases:1)
+  --concurrent:5|--concurrent:10|--concurrent:20|--blend-cases:1|--repeat-threads:1)
     max_context=4096
     scheduler_args=(--max-model-len "$max_context") ;;
   *) printf 'Unsupported concurrent conversation count: %s\n' "$conversations" >&2; exit 2 ;;
@@ -25,7 +35,7 @@ case "$storage_mode" in
   memory|independent-l2|shared-l2) ;;
   *) printf 'ES2_PD_STORAGE_MODE must be memory, independent-l2, or shared-l2.\n' >&2; exit 2 ;;
 esac
-if [[ "$run_kind" == --blend-cases && "$storage_mode" != memory ]]; then
+if [[ "$targeted" == 1 && "$storage_mode" != memory ]]; then
   printf 'The targeted Blend cases use memory storage.\n' >&2
   exit 2
 fi
@@ -45,7 +55,7 @@ case "$match_blend_prefill" in
   *) printf 'ES2_PD_MATCH_BLEND_PREFILL must be 0 or 1.\n' >&2; exit 2 ;;
 esac
 prefill_args=("${scheduler_args[@]}")
-if [[ "$blend" == 1 || "$blend_probe" == 1 || "$match_blend_prefill" == 1 || "$run_kind" == --blend-cases ]]; then
+if [[ "$blend" == 1 || "$blend_probe" == 1 || "$match_blend_prefill" == 1 || "$targeted" == 1 ]]; then
   prefill_args=(--max-model-len "$max_context" --max-num-seqs 1
     --max-num-batched-tokens "$max_context" --no-enable-chunked-prefill --no-async-scheduling
     --attention-backend FLASH_ATTN)
@@ -158,7 +168,7 @@ printf '%s\n' "$mode" > "$report/deployment.txt"
 cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$report/"
 cp -- "$source_dir/third_party/upstream/sources.tsv" "$report/upstream-pins.tsv"
 cp -- "$manifest" "$report/manifest.json"
-cp -- "$launcher_dir/workloads/upstream_pd_clapnq_25.json.gz" "$report/cohort.json.gz"
+cp -- "$launcher_dir/workloads/$cohort_file" "$report/cohort.json.gz"
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$report/gpus.csv"
 
 unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT
@@ -452,14 +462,14 @@ while time.monotonic() < deadline:
 else:
     raise SystemExit(f"vllm-router timed out waiting for all workers. See {results}/router.log")
 PY
-if [[ "$run_kind" == --blend-cases ]]; then
+if [[ "$targeted" == 1 ]]; then
   case_mode=prefix
   if [[ "$blend" == 1 ]]; then case_mode=blend; fi
   "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_cases.py" \
     "$report/manifest.json" "$report/cohort.json.gz" "$results" \
     --router-port "$proxy_port" --prefill-port "${api_ports[0]}" \
     --prefill-cache-port "${cache_metrics_ports[0]}" --decoder-ports "${api_ports[@]:1}" \
-    --mode "$case_mode"
+    --workload "$targeted_workload" --mode "$case_mode"
 else
   "$python" -B "$launcher_dir/scripts/upstream_pd_mp_load.py" "$report/manifest.json" "$results" \
     "$proxy_port" "${api_ports[@]:1}" --prefill-port "${api_ports[0]}" \
@@ -487,7 +497,7 @@ deployment_label="Upstream per-engine LMCache MP 1P+3D"
 if [[ "$blend" == 1 ]]; then
   deployment_label="EvidenceStore per-engine MP Blend 1P+3D"
 fi
-if [[ "$run_kind" == --blend-cases ]]; then
+if [[ "$targeted" == 1 ]]; then
   printf '%s targeted replay passed. Results %s\n' "$deployment_label" "$report"
 elif [[ "$run_kind" == smoke ]]; then
   printf '%s smoke passed (five turns, %s). Results %s\n' "$deployment_label" "$storage_mode" "$report"
