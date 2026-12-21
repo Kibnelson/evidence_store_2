@@ -4,9 +4,9 @@ set +m
 umask 077
 
 case "$#:${4:-}" in
-  3:|5:--concurrent|4:--blend-cases|4:--repeat-threads|4:--qa-datasets) ;;
+  3:|5:--concurrent|4:--blend-cases|4:--repeat-threads|4:--warm-repeat-threads|4:--qa-datasets) ;;
   *)
-    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20 | --blend-cases | --repeat-threads | --qa-datasets]\n' "$0" >&2
+    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20 | --blend-cases | --repeat-threads | --warm-repeat-threads | --qa-datasets]\n' "$0" >&2
     exit 2 ;;
 esac
 run_kind="${4:-smoke}"
@@ -16,10 +16,10 @@ cohort_file=upstream_pd_clapnq_25.json.gz
 targeted_workload=targeted
 case "$run_kind" in
   --blend-cases) targeted=1 ;;
-  --repeat-threads)
+  --repeat-threads|--warm-repeat-threads)
     targeted=1
     cohort_file=upstream_pd_mtrag_three_repeat.json.gz
-    targeted_workload=repeat-threads ;;
+    targeted_workload="${run_kind#--}" ;;
   --qa-datasets)
     targeted=1
     cohort_file=upstream_pd_blend_qa.json.gz
@@ -29,7 +29,7 @@ case "$run_kind:$conversations" in
   smoke:1)
     max_context=2048
     scheduler_args=(--max-model-len "$max_context" --max-num-seqs 1 --max-num-batched-tokens 2048) ;;
-  --concurrent:5|--concurrent:10|--concurrent:20|--blend-cases:1|--repeat-threads:1|--qa-datasets:1)
+  --concurrent:5|--concurrent:10|--concurrent:20|--blend-cases:1|--repeat-threads:1|--warm-repeat-threads:1|--qa-datasets:1)
     max_context=4096
     scheduler_args=(--max-model-len "$max_context") ;;
   *) printf 'Unsupported concurrent conversation count: %s\n' "$conversations" >&2; exit 2 ;;
@@ -288,7 +288,7 @@ launch_engine() {
     "VLLM_NIXL_SIDE_CHANNEL_PORT=$side_port")
   if [[ "$actor" == prefill ]]; then
     engine_args=("${prefill_args[@]}")
-    if [[ "$blend_probe" == 1 || "$targeted_workload" == qa ]]; then
+    if [[ "$blend_probe" == 1 || "$targeted_workload" == qa || "$targeted_workload" == warm-repeat-threads ]]; then
       engine_env+=(VLLM_SERVER_DEV_MODE=1)
     fi
   fi

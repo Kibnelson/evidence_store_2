@@ -22,10 +22,11 @@ from upstream_pd_mp_blend_probe import (
     counter,
     decoder_counters,
     events_since,
+    reset_gpu_prefix,
     scrape,
     wait_for_metrics,
 )
-from upstream_pd_mp_l2_probe import CHUNK_TOKENS, GPU_LOADED, request_json
+from upstream_pd_mp_l2_probe import CHUNK_TOKENS, GPU_LOADED, clear_local_prefixes, request_json
 from upstream_pd_mp_load import cache_drained, counter_deltas
 
 MAX_CONTEXT = 4096
@@ -212,7 +213,8 @@ def replay(
 
 
 def run(args):
-    if args.workload == "repeat-threads":
+    warm_threads = args.workload == "warm-repeat-threads"
+    if args.workload in ("repeat-threads", "warm-repeat-threads"):
         selected, cohort_digest = load_repeat_threads(args.cohort)
         select_cases = repeat_cases
     else:
@@ -233,6 +235,8 @@ def run(args):
         "temperature": 0,
         "cases": [],
     }
+    if warm_threads:
+        report["warmup_turns"] = 1
 
     def tokens(key):
         conversation, turn = key
@@ -278,6 +282,8 @@ def run(args):
                     },
                 }
             )
+        if warm_threads:
+            seed_chunks = len(tokens(seed)) // CHUNK_TOKENS
         print(f"{args.mode}: {case}, {len(keys)} requests", flush=True)
         receipts = []
         for key in keys:
@@ -285,6 +291,9 @@ def run(args):
             row = conversations[number]
             directory = output / case / f"c{number:02d}-t{turn:02d}"
             directory.mkdir(parents=True)
+            warming = warm_threads and key == seed
+            if warming:
+                clear_local_prefixes(args.prefill_port, args.prefill_cache_port, directory)
             receipt = replay(
                 args,
                 directory,
@@ -295,12 +304,17 @@ def run(args):
                 f"es2-targeted-{case}",
                 seed_chunks if key == seed else 0,
             )
+            if warming:
+                reset_gpu_prefix(args.prefill_port, directory.parent)
+            elif warm_threads and turn == 2 and receipt["local_prefix_tokens"]:
+                raise ValueError(f"{case}: unexpected P GPU prefix hits after the Turn 1 reset")
             receipt["response"] = (
                 (directory / "response.json").relative_to(output).as_posix()
             )
             receipts.append(receipt)
+            label = " (warmup)" if warming else ""
             print(
-                f"  Conversation #{number}, Turn {turn}: {receipt['shifted_chunks']} shifted, "
+                f"  Conversation #{number}, Turn {turn}{label}: {receipt['shifted_chunks']} shifted, "
                 f"{len(receipt['blend_events'])} Blend event(s)",
                 flush=True,
             )
@@ -321,7 +335,7 @@ def main():
     parser.add_argument("--decoder-ports", type=int, nargs=3, required=True)
     parser.add_argument("--mode", choices=("prefix", "blend"), required=True)
     parser.add_argument(
-        "--workload", choices=("targeted", "repeat-threads"), default="targeted"
+        "--workload", choices=("targeted", "repeat-threads", "warm-repeat-threads"), default="targeted"
     )
     args = parser.parse_args()
     try:

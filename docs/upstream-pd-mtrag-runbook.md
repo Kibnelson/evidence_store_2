@@ -405,6 +405,19 @@ Run in the same GPU allocation after Step 5. For a new four-GPU allocation on th
 
 The `blend/paired-repeat.*/README.md` report links the 56 raw replies and shows prefill TTFT beside each answer. It compares prefix reuse, shifted restores, selective recomputation, and NIXL handoff by turn. To refresh a completed report, run `python3 -B scripts/upstream_pd_mp_blend_case_report.py "$campaign"` from the updated launcher checkout, with `campaign` set to the printed paired results directory. The reporter reads the saved receipts.
 
+#### Warm MT-RAG with Turn 1
+
+Run the same block with `--warm-repeat-threads` in place of `--repeat-threads`. This retains the three original conversations and their frozen prompt histories. Each conversation starts with an empty P GPU prefix cache and P LMCache L1. Turn 1 runs normally and the runner checks that its eight full 256-token chunks committed to LMCache. It then clears P's GPU prefix cache while preserving LMCache KV for Turn 2.
+
+| Conversation | Measured turns per arm | Exact shifted candidates from Turn 1 to Turn 2 |
+| --- | ---: | ---: |
+| IBM Cloud dialog nodes | 8 | 1 |
+| West Nile reporting | 9 | 3 |
+| NASA Mars game | 8 | 1 |
+| **Total** | **25** | **5** |
+
+Both arms run all 28 requests in conversation order. The report keeps the three seed replies for review and excludes their TTFT from the measured aggregates. Turns 2 onward can also populate the caches for subsequent turns. Passage reuse varies by turn. The candidate counts come from matching token IDs, and the run measures actual shifted restores and selective recomputation. Open the printed `blend/paired-repeat-warm.*/README.md` for per-turn TTFT and raw responses.
+
 ### 2WikiMQA and MuSiQue with warm passage KV
 
 Each arm runs 10 scored questions and one warmup question per dataset. The fixture selects questions from the CacheBlend authors' prepared inputs with six full, ranked passages that fit Qwen's 4,096-token context with a 64-token answer budget. Each seed rotates those six passages. The measured prompt restores the original passage order and keeps the question identical. The report measures this selected subset. [Frozen workload](../workloads/upstream_pd_blend_qa.json.gz) · [CacheBlend evaluation](https://arxiv.org/html/2405.16444v3#S7.SS1)

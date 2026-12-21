@@ -160,6 +160,11 @@ def load_arm(campaign, mode):
     summary = read_json(summary_path)
     if summary["mode"] != mode or not summary["cases"]:
         raise ValueError(f"Unexpected mode or missing cases in {summary_path}")
+    warmup_turns = checked_count(
+        summary.get("warmup_turns", 0), "warmup turns", summary_path
+    )
+    if warmup_turns > 1:
+        raise ValueError(f"Expected zero or one warmup turn in {summary_path}")
     cases, candidate_shifts, responses = {}, {}, set()
     for case in summary["cases"]:
         case_id = case["id"]
@@ -185,14 +190,22 @@ def load_arm(campaign, mode):
             latest_turns[index] = number
             responses.add(turn.response_path.resolve())
             turns.append(turn)
+        if warmup_turns and (
+            len(turns) < 2
+            or len(conversation_ids) != 1
+            or any(
+                turn.receipt["turn"] != expected
+                for expected, turn in enumerate(turns, 1)
+            )
+        ):
+            raise ValueError(
+                f"Expected one ordered conversation with Turn 1 and later turns in {case_id}"
+            )
         cases[case_id] = turns
         candidate_shifts[case_id] = case.get("candidate_shifts", [])
-    return (
-        summary_path,
-        cases,
-        candidate_shifts,
-        {field: summary.get(field) for field in RUN_SETTINGS},
-    )
+    settings = {field: summary.get(field) for field in RUN_SETTINGS}
+    settings["warmup_turns"] = warmup_turns
+    return summary_path, cases, candidate_shifts, settings
 
 
 def topology(path):
@@ -290,6 +303,27 @@ def aggregate_row(mode, turns):
     ]
 
 
+def aggregate_table(prefix, blend):
+    return table(
+        (
+            "Mode",
+            "Turns",
+            "Turns with shifts",
+            "Local / external prefix tokens",
+            "MP GPU chunks",
+            "Shifted chunks",
+            "Blend events / matched / selected tokens",
+            "NIXL transfers / failures",
+            "NIXL bytes",
+            "Mean P TTFT ms (samples)",
+        ),
+        (
+            aggregate_row(mode, turns)
+            for mode, turns in zip(MODES, (prefix, blend), strict=True)
+        ),
+    )
+
+
 def format_count(value):
     return "—" if value is None else f"{value:,}"
 
@@ -339,7 +373,7 @@ def candidate_rows(candidates, turns):
     return rows
 
 
-def render_case(case_id, prefix, blend, candidates, campaign):
+def render_case(case_id, prefix, blend, candidates, campaign, *, warmup_turns=0):
     paired = list(zip(prefix, blend, strict=True))
     if any(
         (a.key, a.prompt_ids, a.model) != (b.key, b.prompt_ids, b.model)
@@ -348,41 +382,25 @@ def render_case(case_id, prefix, blend, candidates, campaign):
         raise ValueError(
             f"Prefix and Blend used different ordered prompts in {case_id}"
         )
-    count = len(paired)
-    token_matches = sum(a.output_ids == b.output_ids for a, b in paired)
-    text_matches = sum(a.text == b.text for a, b in paired)
+    scored = paired[warmup_turns:]
+    count = len(scored)
+    token_matches = sum(a.output_ids == b.output_ids for a, b in scored)
+    text_matches = sum(a.text == b.text for a, b in scored)
+    turn_description = "scored turns" if warmup_turns else "turns"
     lines = [
         f"## {markdown_label(case_id)}",
         "",
         (
-            f"Matched input prompts on **{count} turns**. Exact output token IDs agreed on "
+            f"Matched input prompts on **{count} {turn_description}**. Exact output token IDs agreed on "
             f"**{token_matches}/{count}** turns. Exact response text agreed on **{text_matches}/{count}** turns."
         ),
         "",
     ]
-    lines.extend(
-        table(
-            (
-                "Mode",
-                "Turns",
-                "Turns with shifts",
-                "Local / external prefix tokens",
-                "MP GPU chunks",
-                "Shifted chunks",
-                "Blend events / matched / selected tokens",
-                "NIXL transfers / failures",
-                "NIXL bytes",
-                "Mean P TTFT ms (samples)",
-            ),
-            (
-                aggregate_row(mode, turns)
-                for mode, turns in zip(MODES, (prefix, blend), strict=True)
-            ),
-        )
-    )
+    lines.extend(aggregate_table(prefix[warmup_turns:], blend[warmup_turns:]))
     output_rows, reuse_rows, responses = [], [], []
-    for a, b in paired:
+    for position, (a, b) in enumerate(paired):
         index, conversation_id, number = a.key
+        turn_label = f"{number} (warmup)" if position < warmup_turns else str(number)
         output_match = a.output_ids == b.output_ids
         text_match = a.text == b.text
         prefix_match = next(
@@ -399,7 +417,7 @@ def render_case(case_id, prefix, blend, candidates, campaign):
             [
                 index,
                 markdown_label(conversation_id),
-                number,
+                turn_label,
                 len(a.prompt_ids),
                 f"{len(a.output_ids)} / {len(b.output_ids)}",
                 reasons,
@@ -411,7 +429,7 @@ def render_case(case_id, prefix, blend, candidates, campaign):
         reuse_rows.append(
             [
                 index,
-                number,
+                turn_label,
                 f"{format_ttft(a)} / {format_ttft(b)}",
                 count_pair(a, b, "local_prefix_tokens"),
                 count_pair(a, b, "external_prefix_tokens"),
@@ -422,7 +440,7 @@ def render_case(case_id, prefix, blend, candidates, campaign):
                 count_pair(a, b, "nixl_bytes"),
             ]
         )
-        responses.extend([f"### Conversation {index} · turn {number}", ""])
+        responses.extend([f"### Conversation {index} · turn {turn_label}", ""])
         for mode, turn in zip(MODES, (a, b), strict=True):
             timing = (
                 f"{format_ttft(turn)} ms"
@@ -502,6 +520,7 @@ def compare(campaign):
         raise ValueError(
             "Prefix and Blend used different ordered cases, candidate spans, or run settings"
         )
+    warmup_turns = prefix_settings["warmup_turns"]
     provenance = check_provenance(prefix_path, blend_path)
     lines = [
         "# Targeted MT-RAG prefix and Blend comparison",
@@ -540,12 +559,38 @@ def compare(campaign):
                 "",
             ]
         )
+    if warmup_turns:
+        lines.extend(
+            [
+                "## All scored turns",
+                "",
+                (
+                    "Each conversation starts with P's LMCache L1 and GPU prefix cache "
+                    "empty. Turn 1 warms LMCache. The runner clears P's GPU prefix again "
+                    "before Turn 2 and keeps LMCache warm. Both arms use the same frozen "
+                    "conversation histories. Measured turns can populate the cache for "
+                    "subsequent turns. The aggregates cover Turns 2 onward."
+                ),
+                "",
+            ]
+        )
+        lines.extend(
+            aggregate_table(
+                [turn for turns in prefix.values() for turn in turns[warmup_turns:]],
+                [turn for turns in blend.values() for turn in turns[warmup_turns:]],
+            )
+        )
     for case in prefix:
         if len(prefix[case]) != len(blend[case]):
             raise ValueError(f"Prefix and Blend used different turn counts in {case}")
         lines.extend(
             render_case(
-                case, prefix[case], blend[case], blend_candidates[case], campaign
+                case,
+                prefix[case],
+                blend[case],
+                blend_candidates[case],
+                campaign,
+                warmup_turns=warmup_turns,
             )
         )
     output = campaign / "README.md"

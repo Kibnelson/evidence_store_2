@@ -9,11 +9,14 @@ case "$#:${4:-}" in
   4:--repeat-threads)
     run_kind=--repeat-threads
     campaign_prefix=paired-repeat ;;
+  4:--warm-repeat-threads)
+    run_kind=--warm-repeat-threads
+    campaign_prefix=paired-repeat-warm ;;
   4:--qa-datasets)
     run_kind=--qa-datasets
     campaign_prefix=paired-qa ;;
   *)
-    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--repeat-threads | --qa-datasets]\n' "$0" >&2
+    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--repeat-threads | --warm-repeat-threads | --qa-datasets]\n' "$0" >&2
     exit 2 ;;
 esac
 manifest="$(realpath "$1")"
