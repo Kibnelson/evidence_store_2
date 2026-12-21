@@ -219,6 +219,8 @@ Run after Step 4 in the same allocation. This runs the five-turn smoke in each a
 
 The comparison shows native GPU and external prefix hits, ordinary MP GPU restores, shifted MP chunks, model-measured Blend recompute rows, and decoder NIXL transfers and failures. Both arms should restore the contiguous prefix from MP. Only the Blend arm should restore the shifted chunk and emit a selective recompute event. The two TTFT samples are diagnostics for the smoke. [Metrics and expected counts](mp-bulk-blend-review.md#paired-prefix-and-blend-validation)
 
+To resume an interrupted pair, pass its exact `paired.*` directory as the third argument and add `--resume`. Use the same manifest and runtime. The runner reuses completed probe receipts and retries the missing arm in a fresh attempt directory.
+
 If the same allocation already has a ready per-engine prefix build, clone the Blend branch into a sibling checkout and use that launcher with the existing runtime. The launcher checks that both checkouts use the same vendored source trees.
 
 ```bash

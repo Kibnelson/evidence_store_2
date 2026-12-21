@@ -202,6 +202,13 @@ PY
 ipc_dir="$(mktemp -d /tmp/es2pd.XXXXXX)"
 export VLLM_RPC_BASE_PATH="$ipc_dir" TMPDIR="$ipc_dir"
 gpu_memory="${ES2_PD_GPU_MEMORY_UTILIZATION:-0.90}"
+if [[ "$blend" == 1 ]]; then
+  blend_plugins="$ipc_dir/python"
+  plugin_meta="$blend_plugins/es2_mp_blend-0.1.0.dist-info"
+  mkdir -p "$plugin_meta"
+  printf 'Metadata-Version: 2.1\nName: es2-mp-blend\nVersion: 0.1.0\n' > "$plugin_meta/METADATA"
+  printf '[vllm.general_plugins]\nes2_mp_blend = es2_mp_blend:register_connector\n' > "$plugin_meta/entry_points.txt"
+fi
 
 model=Qwen/Qwen3-4B-Instruct-2507
 revision=cdbee75f17c01a7cc42f958dc650907174af0554
@@ -258,7 +265,10 @@ launch_engine() {
     cache_extra=",\"es2.blend.recompute_ratio\":$blend_ratio"
     engine_args+=(
       --model-class-overrides '{"Qwen3ForCausalLM":"es2_mp_blend.model:EvidenceStoreQwen3ForCausalLM"}')
-    engine_env+=("PYTHONPATH=$launcher_dir" "ES2_PD_BLEND_TRACE_FILE=$results/blend-events.jsonl")
+    engine_env+=("PYTHONPATH=$launcher_dir:$blend_plugins" "ES2_PD_BLEND_TRACE_FILE=$results/blend-events.jsonl")
+    if [[ -n "${VLLM_PLUGINS+x}" ]]; then
+      engine_env+=("VLLM_PLUGINS=${VLLM_PLUGINS:+$VLLM_PLUGINS,}es2_mp_blend")
+    fi
   fi
   cache_config="{\"kv_connector\":\"$cache_connector\",\"kv_connector_module_path\":\"$cache_module\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.host\":\"grpc://127.0.0.1\",\"lmcache.mp.port\":$cache_port,\"lmcache.mp.use_vmm_api\":false,\"lmcache.mp.save_decode_cache\":false$cache_extra}}"
   connector="{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\"},$cache_config]}}"

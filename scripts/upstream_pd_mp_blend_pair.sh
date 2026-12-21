@@ -2,23 +2,56 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 3 ]]; then
+if [[ $# != 3 && ( $# != 4 || "$4" != --resume ) ]]; then
   printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR\n' "$0" >&2
+  printf '       %s MANIFEST JOB_DIR EXISTING_PAIR_DIR --resume\n' "$0" >&2
   exit 2
 fi
 
 launcher="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 root="$(cd "$2" && pwd -P)"
 manifest="$(realpath "$1")"
-mkdir -p -- "$3"
-results="$(cd "$3" && pwd -P)"
-pair="$(mktemp -d "$results/paired.XXXXXX")"
+if [[ "${4:-}" == --resume ]]; then
+  pair="$(cd "$3" && pwd -P)"
+  if [[ "${pair##*/}" != paired.* || ! -d "$pair/prefix" ]]; then
+    printf 'Expected an existing paired results directory. Got %s\n' "$pair" >&2
+    exit 2
+  fi
+else
+  mkdir -p -- "$3"
+  results="$(cd "$3" && pwd -P)"
+  pair="$(mktemp -d "$results/paired.XXXXXX")"
+fi
+exec 8>"$pair/.pair.lock"
+if ! flock -n 8; then
+  printf 'A paired run is already active in %s\n' "$pair" >&2
+  exit 1
+fi
 printf 'Paired prefix and Blend results %s\n' "$pair"
 
-ES2_PD_BLEND_PROBE=1 ES2_PD_BLEND=0 ES2_PD_STORAGE_MODE=memory \
-  bash "$launcher/upstream_pd_smoke.sh" "$manifest" "$root" "$pair/prefix"
-ES2_PD_BLEND_PROBE=1 ES2_PD_BLEND=1 ES2_PD_STORAGE_MODE=memory \
-  bash "$launcher/upstream_pd_smoke.sh" "$manifest" "$root" "$pair/blend"
+shopt -s nullglob
+run_arm() {
+  local mode="$1" enabled="$2" attempt
+  local -a receipts=("$pair/$mode"/results.*/pd/blend-probe/summary.json)
+  case "${#receipts[@]}" in
+    0)
+      ES2_PD_BLEND_PROBE=1 ES2_PD_BLEND="$enabled" ES2_PD_STORAGE_MODE=memory \
+        bash "$launcher/upstream_pd_smoke.sh" "$manifest" "$root" "$pair/$mode"
+      ;;
+    1)
+      attempt="${receipts[0]%/pd/blend-probe/summary.json}"
+      if ! cmp -s "$attempt/manifest.json" "$manifest" ||
+         ! cmp -s "$attempt/build-receipt.json" "$root/build-receipt.json"; then
+        printf 'The completed %s probe used a different manifest or runtime. Start a fresh pair.\n' "$mode" >&2
+        return 1
+      fi
+      printf 'Using completed %s probe %s\n' "$mode" "${receipts[0]}"
+      ;;
+    *) printf 'Multiple completed %s probes in %s\n' "$mode" "$pair" >&2; return 1 ;;
+  esac
+}
+run_arm prefix 0
+run_arm blend 1
 
 "$root/venv/bin/python" -B - "$pair" <<'PY'
 import json
