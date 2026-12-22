@@ -8,7 +8,7 @@ The project worker also handles the pinned vLLM's packed NHD cache layout. For t
 
 The project connector supplies the InProcess adapter with the resume field it expects on continuing requests. The pinned vLLM scheduler sends resumed requests in full through its new-request batch. The adapter passes that batch through and uses a temporary metadata copy for the continuing requests. [Scheduler adapter](../es2_naive_blend/connector.py)
 
-For a fresh run, complete Steps 1–5 with one GPU. Job `33089` passed this smoke on one RTX A5000. The [four-GPU follow-up](#6-run-the-four-replica-smoke) checks round-robin distribution across independent replicas.
+For a fresh run, complete Steps 1–5 with one GPU. Job `33089` passed the smoke and the paired QA example on one RTX A5000. Stay in the one-GPU allocation for either benchmark example. The separate four-GPU smoke checks round-robin routing across independent replicas. [Four-GPU smoke](#6-run-the-four-replica-smoke) · [Warm QA](#7-compare-prefix-and-blend-on-2wikimqa-and-musique) · [Warm MT-RAG](#8-compare-prefix-and-blend-on-mt-rag-conversations)
 
 ## 1. Allocate GPUs
 
@@ -161,13 +161,14 @@ Use one RTX A5000 and run Step 4 first. This benchmark uses the same 22 question
 
 Each mode starts a fresh replica and clears its private 2 GiB LMCache through a job-local Unix socket before each question. The seed writes the passages into that cache, and the target goes through the same router to the same worker. The GPU prefix cache is disabled in both modes. Prefix uses native 256-token LMCache prefix chunks. Blend looks up the delimited passages and selectively recomputes rows after loading their KV. [Packed NHD compatibility adapter](../es2_naive_blend/worker.py)
 
-Run this in the one-GPU allocation. Set `ES2_COLOCATED_BUILD_JOB=33089` first if you are using the build from that job in a new allocation.
+Run this in the one-GPU allocation. Keep `workload=qa` for this example. Set `ES2_COLOCATED_BUILD_JOB=33089` first if you are using the build from that job in a new allocation.
 
 ```bash
 (
   set -euo pipefail
   umask 077
   : "${SLURM_JOB_ID:?Run inside the one-GPU allocation}"
+  workload=qa
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   build_job="${ES2_COLOCATED_BUILD_JOB:-$SLURM_JOB_ID}"
   [[ "$build_job" =~ ^[0-9]+$ ]]
@@ -176,15 +177,8 @@ Run this in the one-GPU allocation. Set `ES2_COLOCATED_BUILD_JOB=33089` first if
   results="$workspace/colocated/results/$SLURM_JOB_ID"
   test -s "$root/runtime-ready"
   git -C "$launcher" pull --ff-only
-  mkdir -p "$results"
-  campaign="$(mktemp -d "$results/paired-qa.XXXXXX")"
-  printf 'Colocated QA campaign %s\n' "$campaign"
-
-  for mode in prefix blend; do
-    bash "$launcher/scripts/upstream_pd_smoke.sh" \
-      "$workspace/common/manifest.json" "$root" "$campaign/$mode" "--qa-$mode"
-  done
-  "$root/venv/bin/python" -B "$launcher/scripts/colocated_blend_qa_report.py" "$campaign"
+  bash "$launcher/scripts/colocated_blend_paired.sh" \
+    "$workspace/common/manifest.json" "$root" "$results" "$workload"
 )
 ```
 
@@ -206,3 +200,19 @@ Read the aggregate table and raw answer links in the campaign's generated `READM
 ```text
 /home/slurm/llminference/nbore/es2-upstream-pd/colocated/results/33089/paired-qa.EjJuw3
 ```
+
+## 8. Compare Prefix and Blend on MT-RAG conversations
+
+This example replays the three conversations from the MP warm-thread run. Each mode sends all 28 turns in order. Turn 1 warms the worker's private LMCache, and the 25 later turns contribute to the latency summary. The runner clears the cache at each conversation boundary. Both modes allow up to 128 answer tokens per turn. [MP warm-thread runbook](https://github.com/Kibnelson/evidence_store_2/blob/43c0f29420bda08c818319548cc9bea20d0e53e6/docs/upstream-pd-mtrag-runbook.md#warm-mt-rag-with-turn-1) · [Colocated MT-RAG fixture](../workloads/colocated_blend_mtrag.json.gz)
+
+| Conversation | Total turns | Measured turns per mode |
+| --- | ---: | ---: |
+| IBM Cloud dialog nodes | 9 | 8 |
+| West Nile reporting | 10 | 9 |
+| NASA Mars sample collection game | 9 | 8 |
+
+Both colocated modes use the same derived token IDs. The fixture keeps the same retrieved passages in rank order and adds native InProcess separators. It places the archived dialogue history after the evidence so the growing history does not cut off the passage lookup. Each turn uses its frozen history, so generation differences do not carry into later prompts. Step 4 still replays the exact original five-turn MT-RAG smoke.
+
+In the one-GPU allocation, use the [paired command in Step 7](#7-compare-prefix-and-blend-on-2wikimqa-and-musique) with `workload=mtrag`. It writes `README.md` and `comparison.json` under the printed `paired-mtrag.*` directory, alongside all 56 raw responses and worker evidence. The report shows per-turn worker TTFT, restored tokens, and native recomputation. Native lookup can stop at the first uncached passage. The report distinguishes passage reuse from cache hits on the instruction and labels.
+
+The MT-RAG paired GPU run is pending. Job `33089` verified the original five-turn smoke and the paired QA example.

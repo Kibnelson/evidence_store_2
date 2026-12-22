@@ -9,7 +9,7 @@ from hashlib import sha256
 from itertools import takewhile
 from pathlib import Path
 
-from colocated_blend_replay import RoutedRequestError, prompt_receipt, routed_turn
+from colocated_blend_replay import RoutedRequestError, clear_cache, prompt_receipt, routed_turn
 from upstream_pd_cohort import MODEL, MODEL_REVISION, write_report
 
 
@@ -47,20 +47,6 @@ def load_fixture(path):
             ):
                 raise ValueError(f"Invalid {phase} prompt in {row['id']}")
     return fixture
-
-
-def clear_cache(socket_path, receipt):
-    response = subprocess.check_output(
-        [
-            "curl", "--noproxy", "*", "--unix-socket", str(socket_path),
-            "--max-time", "10", "--retry", "3", "--retry-connrefused", "-fsS",
-            "--request", "DELETE", "http://localhost/cache/clear?locations=LocalCPUBackend",
-        ]
-    )
-    cleared = json.loads(response)
-    write_report(receipt, cleared)
-    if cleared["status"] != "success":
-        raise ValueError(f"Could not clear InProcess L1. See {receipt}")
 
 
 def replay_case(args, case, max_tokens):

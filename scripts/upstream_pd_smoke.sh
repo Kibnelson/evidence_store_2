@@ -4,15 +4,20 @@ set +m
 umask 077
 
 if (( $# < 3 || $# > 4 )); then
-  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--qa-prefix|--qa-blend]\n' "$0" >&2
+  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--qa-prefix|--qa-blend|--mtrag-prefix|--mtrag-blend]\n' "$0" >&2
   exit 2
 fi
-qa_mode=""
+workload=""
+cache_mode=""
 blend_enabled=true
 case "${4:-}" in
   '') ;;
-  --qa-prefix) qa_mode=prefix; blend_enabled=false ;;
-  --qa-blend) qa_mode=blend ;;
+  --qa-prefix|--qa-blend|--mtrag-prefix|--mtrag-blend)
+    selection="${4#--}"
+    workload="${selection%-*}"
+    cache_mode="${selection##*-}"
+    if [[ "$cache_mode" == prefix ]]; then blend_enabled=false; fi
+    ;;
   *) printf 'Unknown replay option %s\n' "$4" >&2; exit 2 ;;
 esac
 
@@ -30,8 +35,8 @@ if [[ "$worker_count" != 1 && "$worker_count" != 4 ]] ||
   printf 'Expected one or four distinct Slurm GPU devices.\n' >&2
   exit 1
 fi
-if [[ -n "$qa_mode" && "$worker_count" != 1 ]]; then
-  printf 'Seeded QA requires one GPU so every target returns to its seeded replica.\n' >&2
+if [[ -n "$workload" && "$worker_count" != 1 ]]; then
+  printf 'Warm-cache replay requires one GPU so each request goes to the same replica.\n' >&2
   exit 2
 fi
 driver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | sort -u)"
@@ -208,7 +213,7 @@ enable_p2p: false
 enable_pd: false
 YAML
 printf 'enable_blending: %s\n' "$blend_enabled" >> "$cache_config"
-if [[ -n "$qa_mode" ]]; then
+if [[ -n "$workload" ]]; then
   cat >> "$cache_config" <<YAML
 internal_api_server_enabled: true
 internal_api_server_include_index_list: [1]
@@ -324,12 +329,16 @@ else:
     raise SystemExit(f"vllm-router did not register all {count} regular replicas. See {out}/router.log")
 PY
 
-if [[ -n "$qa_mode" ]]; then
-  "$python" -B "$launcher_dir/scripts/colocated_blend_qa.py" \
-    "$launcher_dir/workloads/colocated_blend_qa.json.gz" "$results" \
-    --mode "$qa_mode" --router-port "$base" --worker-port "${worker_ports[0]}" \
+if [[ -n "$workload" ]]; then
+  "$python" -B "$launcher_dir/scripts/colocated_blend_$workload.py" \
+    "$launcher_dir/workloads/colocated_blend_$workload.json.gz" "$results" \
+    --mode "$cache_mode" --router-port "$base" --worker-port "${worker_ports[0]}" \
     --cache-socket "$ipc_dir/lmcache_7000"
-  printf 'Colocated %s QA passed. Results %s\n' "$qa_mode" "$report"
+  case "$workload" in
+    qa) workload_name=QA ;;
+    mtrag) workload_name=MT-RAG ;;
+  esac
+  printf 'Colocated %s %s passed. Results %s\n' "$cache_mode" "$workload_name" "$report"
 else
   "$python" -B "$launcher_dir/scripts/colocated_blend_replay.py" "$report/manifest.json" "$results" \
     --router-port "$base" --worker-ports "${worker_ports[@]}"

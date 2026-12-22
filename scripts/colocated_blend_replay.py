@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import time
 from pathlib import Path
 from urllib.error import HTTPError
@@ -46,6 +47,20 @@ def prompt_receipt(token_ids):
             json.dumps(token_ids, separators=(",", ":")).encode()
         ).hexdigest(),
     }
+
+
+def clear_cache(socket_path, receipt):
+    response = subprocess.check_output(
+        [
+            "curl", "--noproxy", "*", "--unix-socket", str(socket_path),
+            "--max-time", "10", "--retry", "3", "--retry-connrefused", "-fsS",
+            "--request", "DELETE", "http://localhost/cache/clear?locations=LocalCPUBackend",
+        ]
+    )
+    cleared = json.loads(response)
+    write_report(receipt, cleared)
+    if cleared["status"] != "success":
+        raise ValueError(f"Could not clear InProcess L1. See {receipt}")
 
 
 def blend_prompts(tokenizer):
@@ -224,13 +239,13 @@ def read_cache_proof(
         selected = list(map(int, re.findall(RECOMPUTE_LOG, lines)))
         if cold and (hit or restored):
             raise ValueError(f"{label}: the seed had unexpected cache hits")
-        if not blend and any(selected):
+        if blend is False and any(selected):
             raise ValueError(f"{label}: unexpectedly ran selective recomputation")
         if (
             stored >= min_stored
             and hit >= min_hit
             and restored >= min_restored
-            and (not blend or any(selected))
+            and (blend is not True or any(selected))
         ):
             break
         if time.monotonic() >= deadline:
