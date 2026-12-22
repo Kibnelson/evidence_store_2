@@ -240,6 +240,18 @@ Read the aggregate table and raw answer links in the campaign's generated `READM
 /home/slurm/llminference/nbore/es2-upstream-pd/colocated/results/33089/paired-qa.EjJuw3
 ```
 
+### Verified QA repeat for job 33144
+
+Both modes passed on December 22, 2026 using one replica in the four-GPU allocation and the runtime built in job `33144`. For all 20 scored Blend targets, the restored-token and recomputation selection counts match job `33089` question by question.
+
+The console timings put mean Blend worker TTFT at 242.1 ms on 2WikiMQA and 238.0 ms on MuSiQue. The means for job `33089` were 243.0 ms and 238.0 ms.
+
+The generated `README.md` and `comparison.json` hold the full paired comparison and raw answer links. The Prefix arm is `prefix/results.7GMbWq` and the Blend arm is `blend/results.iyW08R`.
+
+```text
+/home/slurm/llminference/nbore/es2-upstream-pd/colocated/results/33144/paired-qa.yCCAvj
+```
+
 ## 8. Compare Prefix and Blend on MT-RAG conversations
 
 This example replays the three conversations from the MP warm-thread run. Each mode sends all 28 turns in order. Turn 1 warms the worker's private LMCache, and the 25 later turns contribute to the latency summary. The runner clears the cache at each conversation boundary. Both modes allow up to 128 answer tokens per turn. [MP warm-thread runbook](https://github.com/Kibnelson/evidence_store_2/blob/43c0f29420bda08c818319548cc9bea20d0e53e6/docs/upstream-pd-mtrag-runbook.md#warm-mt-rag-with-turn-1) · [Colocated MT-RAG fixture](../workloads/colocated_blend_mtrag.json.gz)
@@ -254,4 +266,4 @@ Both colocated modes use the same derived token IDs. The fixture keeps the same 
 
 Use the paired command with `workload=mtrag`. It selects one GPU from either allocation so consecutive turns reach the same replica. Open `README.md` and `comparison.json` under the printed `paired-mtrag.*` directory, alongside all 56 raw responses and worker evidence. The report shows per-turn worker TTFT, restored tokens, and native recomputation. Native lookup can stop at the first uncached passage. The report distinguishes passage reuse from cache hits on the instruction and labels. [Paired command in Step 7](#7-compare-prefix-and-blend-on-2wikimqa-and-musique)
 
-The paired MT-RAG GPU run is pending. Jobs `33089` and `33144` verified the original five-turn smoke with one and four replicas. Job `33089` also passed the paired QA example.
+The paired MT-RAG GPU run is pending. Jobs `33089` and `33144` verified the original five-turn smoke with one and four replicas, and both passed the paired QA example.
