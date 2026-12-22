@@ -8,9 +8,11 @@ The project worker also handles the pinned vLLM's packed NHD cache layout. For t
 
 The project connector supplies the InProcess adapter with the resume field it expects on continuing requests. The pinned vLLM scheduler sends resumed requests in full through its new-request batch. The adapter passes that batch through and uses a temporary metadata copy for the continuing requests. [Scheduler adapter](../es2_naive_blend/connector.py)
 
+For a fresh run, complete Steps 1–5 with one GPU. Job `33089` passed this smoke on one RTX A5000. The [four-GPU follow-up](#6-run-the-four-replica-smoke) checks round-robin distribution across independent replicas.
+
 ## 1. Allocate GPUs
 
-Start on `teach-node-09`. Run the smoke with one GPU. Then use `replicas=4` for the four-worker test. You can run both in the same tmux session with separate Slurm allocations.
+Start on `teach-node-09`. Use one GPU for the first smoke. You can use the same tmux session for the four-worker test in a separate Slurm allocation.
 
 ```bash
 tmux new-session -A -s es2-colocated-blend /bin/bash -il
@@ -75,7 +77,7 @@ To verify all three vendored trees, run `bash scripts/upstream_pd_sources.sh ver
 
 ## 3. Build from source
 
-Build in the shared job directory. Downloads are reused from `common`. The build records the project commit, upstream pins, CUDA architectures, and loaded native extensions.
+Build in the shared job directory. The GPU node needs `uv` on `PATH` or in `~/.local/bin`, GCC/G++ 13 or newer, and access to download dependencies and the model if they are missing from `common`. The build records the project commit, upstream pins, CUDA architectures, and loaded native extensions.
 
 ```bash
 (
@@ -88,11 +90,11 @@ Build in the shared job directory. Downloads are reused from `common`. The build
 )
 ```
 
-Look for `Colocated CacheBlend runtime ready`. The same successful build can be reused on the same GPU architecture for the four-replica smoke. In the new allocation set `ES2_COLOCATED_BUILD_JOB` to the completed build's job ID before Step 4.
+Look for `Colocated CacheBlend runtime ready`. The completed runtime stays under `$workspace/colocated-runtime/$SLURM_JOB_ID` and can serve other allocations with the same GPU architecture.
 
 ## 4. Run the routed smoke
 
-Use a separate launcher checkout so it can receive project fixes while the built source and its receipt remain aligned. The launcher verifies that the upstream trees in the two checkouts match.
+Use the separate `smoke-source` checkout for the launcher. It pulls the latest branch changes and verifies that its upstream trees match the built runtime. To retry a smoke after a launcher update, rerun this step and reuse the existing build.
 
 ```bash
 (
@@ -121,7 +123,34 @@ Use a separate launcher checkout so it can receive project fixes while the built
 )
 ```
 
-The smoke checks router readiness and verifies request placement against each worker's native counters. A controlled seed and reordered target use the upstream CacheBlend separator and exercise layerwise reuse on every replica. The five frozen MT-RAG turns check serving and routing with the original prompt tokens. They keep their original formatting for comparison with the PD runs.
+The smoke sends one seed prompt per replica to warm its private cache. The next round sends a reordered prompt back to each seeded replica and checks its logs for KV restoration and selective recomputation. The five frozen MT-RAG turns then check serving and round-robin routing with their original token IDs. The synthetic prompts exercise the Blend path.
 
-Open the printed results directory for raw requests and replies, replica logs, and TTFT receipts. The synthetic Blend probe verifies the engine path. Use the smoke timings for diagnostics. The two modes in the PD runbooks use a different KV path and serving topology.
 If another job holds the default loopback ports, set `ES2_COLOCATED_PORT_BASE` to a free base port before running the smoke.
+
+## 5. Verify the result
+
+A pass ends with `Colocated Blend smoke passed`. The printed results directory contains `colocated/summary.json`, the raw responses, TTFT from the workers' native metrics, and the replica and router logs. The top-level `source-commit.txt` and `launcher-commit.txt` record the two revisions. If a request returns HTTP 500, inspect its `response-error.body` and the traceback in the corresponding `colocated/replica-*.log`.
+
+On December 21, 2026, job `33089` passed on `gpu-grad-01` with one RTX A5000 and the `bf84447` launcher. The run captured the following on replica 0.
+
+| Check | Observed |
+| --- | --- |
+| Reordered Blend target | 406 tokens restored and 61 indices selected |
+| Synthetic seed and target TTFT | 129.20 ms seed, 357.77 ms target |
+| Frozen MT-RAG replay | All five turns completed, with TTFT of 88.79–114.20 ms |
+
+The seed and target are different prompts. Use their TTFTs as smoke diagnostics.
+
+```text
+/home/slurm/llminference/nbore/es2-upstream-pd/colocated/results/33089/results.zkxqDG
+```
+
+## 6. Run the four-replica smoke
+
+The four-replica run is pending. From `teach-node-09`, repeat Step 1 with `replicas=4`. To reuse the successful build from job `33089`, run this inside the new allocation, then go directly to Step 4. Keep the shared runtime directory and common manifest available.
+
+```bash
+export ES2_COLOCATED_BUILD_JOB=33089
+```
+
+For a fresh build, leave `ES2_COLOCATED_BUILD_JOB` unset and run Steps 2–4 in the new allocation. A four-GPU pass requires four successful seed/target pairs, one per replica, and all five MT-RAG turns in round-robin order. Results go under the new Slurm job ID in either case.
