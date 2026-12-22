@@ -2,7 +2,7 @@
 
 Run Qwen3-4B-Instruct-2507 on one or four independent GPUs. Each GPU serves the whole request through a `TP=1` vLLM worker. Each worker owns its own in-process LMCache and uses one active sequence for the layerwise Blend smoke. The router sends complete requests by round robin. There is no prefill-to-decode handoff.
 
-The build uses the official source snapshots in this branch. LMCache Core provides the CUDA operations. The upstream InProcess package provides `LMCacheConnectorV1`'s in-process adapter. The branch adds a small worker registration adapter, the Slurm launch, and the workload checks. [Pinned sources](../third_party/UPSTREAM.md) · [Upstream CacheBlend example](https://github.com/LMCache/LMCache_inprocess/blob/ad47085138cc38cdb67bffb88234ce8fdda9d8b3/examples/inprocess/blend/README.md) · [Router 0.1.17 configuration](https://pypi.org/project/vllm-router/0.1.17/)
+The build uses the official source snapshots in this branch. LMCache Core provides the CUDA operations. The upstream InProcess package provides `LMCacheConnectorV1`'s in-process adapter. The project worker registers the model and adapts the standard RoPE call by dropping the retired dual-chunk keyword when its value is `None`. [Worker adapter](../es2_naive_blend/worker.py) · [Pinned sources](../third_party/UPSTREAM.md) · [Upstream CacheBlend example](https://github.com/LMCache/LMCache_inprocess/blob/ad47085138cc38cdb67bffb88234ce8fdda9d8b3/examples/inprocess/blend/README.md) · [Router 0.1.17 configuration](https://pypi.org/project/vllm-router/0.1.17/)
 
 ## 1. Allocate GPUs
 
@@ -88,6 +88,8 @@ Look for `Colocated CacheBlend runtime ready`. The same successful build can be 
 
 ## 4. Run the routed smoke
 
+Use a separate launcher checkout so it can receive project fixes while the built source and its receipt remain aligned. The launcher verifies that the upstream trees in the two checkouts match.
+
 ```bash
 (
   set -euo pipefail
@@ -96,9 +98,20 @@ Look for `Colocated CacheBlend runtime ready`. The same successful build can be 
   build_job="${ES2_COLOCATED_BUILD_JOB:-$SLURM_JOB_ID}"
   [[ "$build_job" =~ ^[0-9]+$ ]]
   root="$workspace/colocated-runtime/$build_job"
+  launcher="$root/smoke-source"
+  branch=evidence_store_2_upstream_pd_naive_blend
+  remote=https://github.com/Kibnelson/evidence_store_2.git
   test -s "$root/runtime-ready"
 
-  bash "$root/source/scripts/upstream_pd_smoke.sh" \
+  if [[ -d "$launcher/.git" ]]; then
+    test "$(git -C "$launcher" remote get-url origin)" = "$remote"
+    test "$(git -C "$launcher" branch --show-current)" = "$branch"
+    git -C "$launcher" pull --ff-only
+  else
+    git clone --depth=1 --single-branch --no-tags --branch "$branch" "$remote" "$launcher"
+  fi
+
+  bash "$launcher/scripts/upstream_pd_smoke.sh" \
     "$workspace/common/manifest.json" "$root" \
     "$workspace/colocated/results/$SLURM_JOB_ID"
 )

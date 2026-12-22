@@ -7,6 +7,6 @@ Branch `evidence_store_2_upstream_pd_naive_blend` runs one complete vLLM model r
 | 1 GPU | One worker behind the router. Use this for the first smoke. |
 | 4 GPUs | Four independent workers behind the same router. Successive conversation turns can go to different workers. |
 
-EvidenceStore tracks the official vLLM, LMCache Core, and LMCache InProcess source trees. The project-owned worker adapter registers the model with LMCache immediately before vLLM initializes its connector. LMCache's upstream layerwise engine performs retrieval and selective recomputation. The launcher installs vLLM Router `0.1.17` as a pinned dependency. [Source receipts](third_party/UPSTREAM.md) · [Upstream InProcess example](https://github.com/LMCache/LMCache_inprocess/blob/ad47085138cc38cdb67bffb88234ce8fdda9d8b3/examples/inprocess/blend/README.md)
+EvidenceStore tracks the official vLLM, LMCache Core, and LMCache InProcess source trees. The project-owned worker adapter registers the model with LMCache and adapts InProcess's standard RoPE call to the pinned vLLM signature. LMCache's upstream layerwise engine performs retrieval and selective recomputation. The build installs vLLM Router `0.1.17` as a pinned dependency. [Source receipts](third_party/UPSTREAM.md) · [Upstream InProcess example](https://github.com/LMCache/LMCache_inprocess/blob/ad47085138cc38cdb67bffb88234ce8fdda9d8b3/examples/inprocess/blend/README.md)
 
 Start with the [colocated runbook](docs/upstream-pd-mtrag-runbook.md).
