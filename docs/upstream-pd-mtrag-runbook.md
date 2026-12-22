@@ -189,3 +189,20 @@ Run this in the one-GPU allocation. Set `ES2_COLOCATED_BUILD_JOB=33089` first if
 ```
 
 Check `README.md` and `comparison.json` under the printed `paired-qa.*` directory. Each dataset has ten scored targets per mode. Seeds and one warmup per dataset remain in the raw results. The report compares worker TTFT, exact match, token F1, restored KV tokens, and native Blend selection counts. Worker TTFT includes cache lookup, restoration, prefill, and first-token generation on the colocated replica. The current fixture shares fewer than 256 leading tokens between each seed and target, so the prefix arm expects zero target restores.
+
+### Verified QA run for job 33089
+
+Both modes passed on one RTX A5000 on `gpu-grad-01` on December 21, 2026, using launcher `454dad9`. Native Blend restored KV and ran selective recomputation on all 20 scored targets. It restored 3,422–3,950 tokens on the scored 2WikiMQA targets and 3,341–3,622 on MuSiQue.
+
+| Dataset | Scored targets per mode | Mean worker TTFT, Prefix → Blend | TTFT reduction | Exact match, Prefix → Blend | Token F1, Prefix → Blend |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2WikiMQA | 10 | 432.35 → 243.03 ms | 43.8% | 10.0% → 30.0% | 24.3% → 36.9% |
+| MuSiQue | 10 | 422.98 → 237.99 ms | 43.7% | 40.0% → 40.0% | 52.7% → 52.7% |
+
+The results cover these selected questions with seeded passage KV. The Prefix and Blend figures use the same token IDs within the colocated run. The MP experiment measures prefill-worker TTFT in 1P+3D and uses different token boundaries.
+
+Read the aggregate table and raw answer links in the campaign's generated `README.md`. The Prefix arm is `prefix/results.YyPFgH` and the Blend arm is `blend/results.42EHhp`.
+
+```text
+/home/slurm/llminference/nbore/es2-upstream-pd/colocated/results/33089/paired-qa.EjJuw3
+```
