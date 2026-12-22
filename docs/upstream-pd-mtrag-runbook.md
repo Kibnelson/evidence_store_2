@@ -6,6 +6,8 @@ The build uses the official source snapshots in this branch. LMCache Core provid
 
 The project worker also handles the pinned vLLM's packed NHD cache layout. For those pages, a PyTorch adapter copies each head's K and V between vLLM's packed pages and LMCache's separate layerwise buffers. Smoke TTFT includes this compatibility transfer. [Packed KV transfer](../es2_naive_blend/kv_transfer.py)
 
+The project connector supplies the InProcess adapter with the resume field it expects on continuing requests. The pinned vLLM scheduler sends resumed requests in full through its new-request batch. The adapter passes that batch through and uses a temporary metadata copy for the continuing requests. [Scheduler adapter](../es2_naive_blend/connector.py)
+
 ## 1. Allocate GPUs
 
 Start on `teach-node-09`. Run the smoke with one GPU. Then use `replicas=4` for the four-worker test. You can run both in the same tmux session with separate Slurm allocations.

@@ -215,7 +215,7 @@ print(path)
 PY
 )"
 gpu_memory="${ES2_COLOCATED_GPU_MEMORY_UTILIZATION:-0.90}"
-connector='{"kv_connector":"LMCacheConnectorV1","kv_role":"kv_both"}'
+connector='{"kv_connector":"ColocatedBlendConnector","kv_connector_module_path":"es2_naive_blend.connector","kv_role":"kv_both"}'
 worker_args=(--tensor-parallel-size 1 --dtype bfloat16 --max-model-len 4096
   --max-num-seqs 1 --max-num-batched-tokens 4096 --no-enable-prefix-caching
   --no-enable-chunked-prefill --no-async-scheduling --enforce-eager --attention-backend FLASH_ATTN
