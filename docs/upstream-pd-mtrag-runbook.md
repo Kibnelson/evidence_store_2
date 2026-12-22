@@ -4,6 +4,8 @@ Run Qwen3-4B-Instruct-2507 on one or four independent GPUs. Each GPU serves the 
 
 The build uses the official source snapshots in this branch. LMCache Core provides the CUDA operations. The upstream InProcess package provides `LMCacheConnectorV1`'s in-process adapter. The project worker registers the model and adapts the standard RoPE call by dropping the retired dual-chunk keyword when its value is `None`. [Worker adapter](../es2_naive_blend/worker.py) · [Pinned sources](../third_party/UPSTREAM.md) · [Upstream CacheBlend example](https://github.com/LMCache/LMCache_inprocess/blob/ad47085138cc38cdb67bffb88234ce8fdda9d8b3/examples/inprocess/blend/README.md) · [Router 0.1.17 configuration](https://pypi.org/project/vllm-router/0.1.17/)
 
+The project worker also handles the pinned vLLM's packed NHD cache layout. For those pages, a PyTorch adapter copies each head's K and V between vLLM's packed pages and LMCache's separate layerwise buffers. Smoke TTFT includes this compatibility transfer. [Packed KV transfer](../es2_naive_blend/kv_transfer.py)
+
 ## 1. Allocate GPUs
 
 Start on `teach-node-09`. Run the smoke with one GPU. Then use `replicas=4` for the four-worker test. You can run both in the same tmux session with separate Slurm allocations.

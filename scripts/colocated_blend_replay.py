@@ -7,6 +7,7 @@ import json
 import re
 import time
 from pathlib import Path
+from urllib.error import HTTPError
 
 from prometheus_client.parser import text_string_to_metric_families
 from transformers import AutoTokenizer
@@ -31,6 +32,10 @@ STORE_LOG = r"Stored (\d+) out of total \d+ tokens"
 HIT_LOG = r"LMCache hit tokens: (\d+), need to load: \d+"
 RESTORE_LOG = r"Retrieved (\d+) out of \d+ out of total \d+ tokens"
 RECOMPUTE_LOG = r"Number of indices picked: (\d+)"
+
+
+class RoutedRequestError(RuntimeError):
+    """An HTTP failure with a saved response and server log paths."""
 
 
 def prompt_receipt(token_ids):
@@ -139,7 +144,28 @@ def routed_turn(args, directory, label, turn, *, proof=None):
     logs = [directory / f"replica-{index}.log" for index in range(len(args.worker_ports))]
     offsets = [path.stat().st_size for path in logs]
     write_report(output / "prompt.json", turn)
-    receipt = replay_turn(HTTP, args.router_port, output / "response.json", turn)
+    try:
+        receipt = replay_turn(HTTP, args.router_port, output / "response.json", turn)
+    except HTTPError as error:
+        body = output / "response-error.body"
+        with error:
+            body.write_bytes(error.read())
+        router_log = directory / "router.log"
+        write_report(
+            output / "response-error.json",
+            {
+                "status": error.code,
+                "reason": error.reason,
+                "body": str(body),
+                "router_log": str(router_log),
+                "replica_logs": [str(path) for path in logs],
+            },
+        )
+        raise RoutedRequestError(
+            f"{label} returned HTTP {error.code} ({error.reason}). "
+            f"Response body saved in {body}. See {router_log} and "
+            f"{directory / 'replica-*.log'}."
+        ) from error
 
     deadline = time.monotonic() + 45
     while True:
@@ -302,7 +328,10 @@ def main():
     tokenizer = AutoTokenizer.from_pretrained(
         MODEL, revision=MODEL_REVISION, local_files_only=True
     )
-    run(args, tokenizer)
+    try:
+        run(args, tokenizer)
+    except RoutedRequestError as error:
+        parser.exit(1, f"{error}\n")
 
 
 if __name__ == "__main__":
