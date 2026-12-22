@@ -154,3 +154,38 @@ export ES2_COLOCATED_BUILD_JOB=33089
 ```
 
 For a fresh build, leave `ES2_COLOCATED_BUILD_JOB` unset and run Steps 2–4 in the new allocation. A four-GPU pass requires four successful seed/target pairs, one per replica, and all five MT-RAG turns in round-robin order. Results go under the new Slurm job ID in either case.
+
+## 7. Compare Prefix and Blend on 2WikiMQA and MuSiQue
+
+Use one RTX A5000 and run Step 4 first. This benchmark uses the same 22 questions, reference answers, and six passages per question as the MP Blend run. The colocated fixture adds native InProcess separators to both modes. The unscored seed asks the same question with rotated passages and an extra instruction in its suffix. The target restores the ranked passage order and uses its own question suffix. Both modes receive identical token IDs for each corresponding request. [Colocated fixture](../workloads/colocated_blend_qa.json.gz) · [MP experiment](https://github.com/Kibnelson/evidence_store_2/blob/43c0f29420bda08c818319548cc9bea20d0e53e6/docs/upstream-pd-mtrag-runbook.md#2wikimqa-and-musique-with-warm-passage-kv)
+
+Each mode starts a fresh replica and clears its private 2 GiB LMCache through a job-local Unix socket before each question. The seed writes the passages into that cache, and the target goes through the same router to the same worker. The GPU prefix cache is disabled in both modes. Prefix uses native 256-token LMCache prefix chunks. Blend looks up the delimited passages and selectively recomputes rows after loading their KV. [Packed NHD compatibility adapter](../es2_naive_blend/worker.py)
+
+Run this in the one-GPU allocation. Set `ES2_COLOCATED_BUILD_JOB=33089` first if you are using the build from that job in a new allocation.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  : "${SLURM_JOB_ID:?Run inside the one-GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  build_job="${ES2_COLOCATED_BUILD_JOB:-$SLURM_JOB_ID}"
+  [[ "$build_job" =~ ^[0-9]+$ ]]
+  root="$workspace/colocated-runtime/$build_job"
+  launcher="$root/smoke-source"
+  results="$workspace/colocated/results/$SLURM_JOB_ID"
+  test -s "$root/runtime-ready"
+  git -C "$launcher" pull --ff-only
+  mkdir -p "$results"
+  campaign="$(mktemp -d "$results/paired-qa.XXXXXX")"
+  printf 'Colocated QA campaign %s\n' "$campaign"
+
+  for mode in prefix blend; do
+    bash "$launcher/scripts/upstream_pd_smoke.sh" \
+      "$workspace/common/manifest.json" "$root" "$campaign/$mode" "--qa-$mode"
+  done
+  "$root/venv/bin/python" -B "$launcher/scripts/colocated_blend_qa_report.py" "$campaign"
+)
+```
+
+Check `README.md` and `comparison.json` under the printed `paired-qa.*` directory. Each dataset has ten scored targets per mode. Seeds and one warmup per dataset remain in the raw results. The report compares worker TTFT, exact match, token F1, restored KV tokens, and native Blend selection counts. Worker TTFT includes cache lookup, restoration, prefill, and first-token generation on the colocated replica. The current fixture shares fewer than 256 leading tokens between each seed and target, so the prefix arm expects zero target restores.

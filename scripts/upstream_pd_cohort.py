@@ -104,10 +104,12 @@ def metrics_delta(before, after):
     return delta
 
 
-def replay_turn(http, port, output, turn, *, timeout=180):
+def replay_turn(
+    http, port, output, turn, *, timeout=180, max_tokens=OUTPUT_TOKENS, ignore_eos=True
+):
     ids = turn["token_ids"]
     payload = dict(model=MODEL, prompt=ids, add_special_tokens=False, return_token_ids=True,
-                   stream=False, temperature=0, max_tokens=OUTPUT_TOKENS, ignore_eos=True)
+                   stream=False, temperature=0, max_tokens=max_tokens, ignore_eos=ignore_eos)
     request = Request(f"http://127.0.0.1:{port}/v1/completions",
                       json.dumps(payload).encode(), {"Content-Type": "application/json"})
     with http.open(request, timeout=timeout) as response:
@@ -117,8 +119,11 @@ def replay_turn(http, port, output, turn, *, timeout=180):
     choice = completion["choices"][0]
     if choice["prompt_token_ids"] != ids or completion["usage"]["prompt_tokens"] != len(ids):
         raise ValueError(f"{output} returned different prompt tokens")
-    if len(choice["token_ids"]) != OUTPUT_TOKENS:
-        raise ValueError(f"{output} returned a different number of decode tokens")
+    decoded = len(choice["token_ids"])
+    if not 0 < decoded <= max_tokens or (ignore_eos and decoded != max_tokens):
+        raise ValueError(f"{output} returned an unexpected number of decode tokens")
+    if decoded != completion["usage"]["completion_tokens"]:
+        raise ValueError(f"{output} decode token count differs from usage")
     return {"turn": turn["turn"], "prompt_tokens": len(ids), "prompt_sha256": turn["prompt_sha256"]}
 
 

@@ -3,10 +3,18 @@ set -euo pipefail
 set +m
 umask 077
 
-if [[ $# != 3 ]]; then
-  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR\n' "$0" >&2
+if (( $# < 3 || $# > 4 )); then
+  printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--qa-prefix|--qa-blend]\n' "$0" >&2
   exit 2
 fi
+qa_mode=""
+blend_enabled=true
+case "${4:-}" in
+  '') ;;
+  --qa-prefix) qa_mode=prefix; blend_enabled=false ;;
+  --qa-blend) qa_mode=blend ;;
+  *) printf 'Unknown replay option %s\n' "$4" >&2; exit 2 ;;
+esac
 
 : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
 host="$(hostname -s)"
@@ -21,6 +29,10 @@ if [[ "$worker_count" != 1 && "$worker_count" != 4 ]] ||
    [[ "$(printf '%s\n' "${gpus[@]}" | sed '/^$/d' | sort -u | wc -l)" -ne "$worker_count" ]]; then
   printf 'Expected one or four distinct Slurm GPU devices.\n' >&2
   exit 1
+fi
+if [[ -n "$qa_mode" && "$worker_count" != 1 ]]; then
+  printf 'Seeded QA requires one GPU so every target returns to its seeded replica.\n' >&2
+  exit 2
 fi
 driver="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | sort -u)"
 driver_major="${driver%%.*}"
@@ -186,17 +198,29 @@ chunk_size: 256
 local_cpu: true
 max_local_cpu_size: 2
 use_layerwise: true
-enable_blending: true
 blend_special_str: ' # # '
 blend_check_layers: [1]
 blend_recompute_ratios: [0.15]
 save_unfull_chunk: true
 enable_async_loading: false
-internal_api_server_enabled: false
 enable_controller: false
 enable_p2p: false
 enable_pd: false
 YAML
+printf 'enable_blending: %s\n' "$blend_enabled" >> "$cache_config"
+if [[ -n "$qa_mode" ]]; then
+  cat >> "$cache_config" <<YAML
+internal_api_server_enabled: true
+internal_api_server_include_index_list: [1]
+internal_api_server_port_start: 6999
+internal_api_server_socket_path_prefix: '$ipc_dir/lmcache'
+YAML
+else
+  printf 'internal_api_server_enabled: false\n' >> "$cache_config"
+fi
+unset LMCACHE_ENABLE_BLENDING LMCACHE_INTERNAL_API_SERVER_ENABLED \
+  LMCACHE_INTERNAL_API_SERVER_INCLUDE_INDEX_LIST LMCACHE_INTERNAL_API_SERVER_PORT_START \
+  LMCACHE_INTERNAL_API_SERVER_SOCKET_PATH_PREFIX
 
 model=Qwen/Qwen3-4B-Instruct-2507
 revision=cdbee75f17c01a7cc42f958dc650907174af0554
@@ -300,6 +324,14 @@ else:
     raise SystemExit(f"vllm-router did not register all {count} regular replicas. See {out}/router.log")
 PY
 
-"$python" -B "$launcher_dir/scripts/colocated_blend_replay.py" "$report/manifest.json" "$results" \
-  --router-port "$base" --worker-ports "${worker_ports[@]}"
-printf 'Colocated Blend smoke passed. Results %s\n' "$report"
+if [[ -n "$qa_mode" ]]; then
+  "$python" -B "$launcher_dir/scripts/colocated_blend_qa.py" \
+    "$launcher_dir/workloads/colocated_blend_qa.json.gz" "$results" \
+    --mode "$qa_mode" --router-port "$base" --worker-port "${worker_ports[0]}" \
+    --cache-socket "$ipc_dir/lmcache_7000"
+  printf 'Colocated %s QA passed. Results %s\n' "$qa_mode" "$report"
+else
+  "$python" -B "$launcher_dir/scripts/colocated_blend_replay.py" "$report/manifest.json" "$results" \
+    --router-port "$base" --worker-ports "${worker_ports[@]}"
+  printf 'Colocated Blend smoke passed. Results %s\n' "$report"
+fi

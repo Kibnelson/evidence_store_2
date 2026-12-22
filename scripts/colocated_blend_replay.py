@@ -15,6 +15,7 @@ from transformers import AutoTokenizer
 from upstream_pd_cohort import (
     MODEL,
     MODEL_REVISION,
+    OUTPUT_TOKENS,
     fetch_metrics,
     replay_turn,
     write_report,
@@ -137,15 +138,20 @@ def snapshot(ports, directory, suffix):
     return totals
 
 
-def routed_turn(args, directory, label, turn, *, proof=None):
+def routed_turn(
+    args, directory, label, turn, *, proof=None, max_tokens=OUTPUT_TOKENS, ignore_eos=True
+):
     output = directory / label
-    output.mkdir()
+    output.mkdir(parents=True)
     before = snapshot(args.worker_ports, output, "before")
     logs = [directory / f"replica-{index}.log" for index in range(len(args.worker_ports))]
     offsets = [path.stat().st_size for path in logs]
     write_report(output / "prompt.json", turn)
     try:
-        receipt = replay_turn(HTTP, args.router_port, output / "response.json", turn)
+        receipt = replay_turn(
+            HTTP, args.router_port, output / "response.json", turn,
+            max_tokens=max_tokens, ignore_eos=ignore_eos,
+        )
     except HTTPError as error:
         body = output / "response-error.body"
         with error:
@@ -194,19 +200,18 @@ def routed_turn(args, directory, label, turn, *, proof=None):
         response=str((output / "response.json").relative_to(directory)),
     )
     if proof is not None:
+        evidence_path = output / "worker.log"
         receipt.update(
-            read_blend_proof(
-                logs[replica],
-                offsets[replica],
-                output / "worker.log",
-                label,
-                proof,
-            )
+            read_cache_proof(logs[replica], offsets[replica], evidence_path, label, **proof),
+            worker_evidence=evidence_path.relative_to(directory).as_posix(),
         )
     return receipt
 
 
-def read_blend_proof(log, offset, evidence_path, label, proof):
+def read_cache_proof(
+    log, offset, evidence_path, label, *, min_stored=0, min_hit=0, min_restored=0,
+    blend=False, cold=False,
+):
     deadline = time.monotonic() + 20
     while True:
         with log.open("rb") as handle:
@@ -217,20 +222,20 @@ def read_blend_proof(log, offset, evidence_path, label, proof):
         hit = max(map(int, re.findall(HIT_LOG, lines)), default=0)
         restored = max(map(int, re.findall(RESTORE_LOG, lines)), default=0)
         selected = list(map(int, re.findall(RECOMPUTE_LOG, lines)))
-        if label.startswith("seed-"):
-            if hit or selected:
-                raise ValueError(f"{label}: the first request had unexpected cached tokens")
-            if stored >= proof["expected_restored_tokens"]:
-                break
-        elif (
-            hit >= proof["expected_hit_tokens"]
-            and restored >= proof["expected_restored_tokens"]
-            and any(selected)
+        if cold and (hit or restored):
+            raise ValueError(f"{label}: the seed had unexpected cache hits")
+        if not blend and any(selected):
+            raise ValueError(f"{label}: unexpectedly ran selective recomputation")
+        if (
+            stored >= min_stored
+            and hit >= min_hit
+            and restored >= min_restored
+            and (not blend or any(selected))
         ):
             break
         if time.monotonic() >= deadline:
             raise ValueError(
-                f"{label}: missing native Blend evidence "
+                f"{label}: missing native cache evidence "
                 f"(stored={stored}, hit={hit}, restored={restored}, selected={selected}); "
                 f"see {evidence_path}"
             )
@@ -240,7 +245,6 @@ def read_blend_proof(log, offset, evidence_path, label, proof):
         "lmcache_hit_tokens": hit,
         "lmcache_restored_tokens": restored,
         "blend_selected_indices": selected,
-        "worker_evidence": str(evidence_path.relative_to(evidence_path.parent.parent)),
     }
 
 
@@ -254,7 +258,8 @@ def run(args, tokenizer):
     for index in range(count):
         label = f"seed-{index}"
         seed = routed_turn(
-            args, args.results, label, {"turn": 1, **proof["seed"]}, proof=proof
+            args, args.results, label, {"turn": 1, **proof["seed"]},
+            proof=dict(cold=True, min_stored=proof["expected_restored_tokens"]),
         )
         if any(row["replica"] == seed["replica"] for row in seeds):
             raise ValueError(f"{label}: round robin repeated a worker in the seed cycle")
@@ -262,7 +267,11 @@ def run(args, tokenizer):
     for index, seed in enumerate(seeds):
         label = f"target-{index}"
         target = routed_turn(
-            args, args.results, label, {"turn": 2, **proof["target"]}, proof=proof
+            args, args.results, label, {"turn": 2, **proof["target"]},
+            proof=dict(
+                blend=True, min_hit=proof["expected_hit_tokens"],
+                min_restored=proof["expected_restored_tokens"],
+            ),
         )
         if target["replica"] != seed["replica"]:
             raise ValueError(
