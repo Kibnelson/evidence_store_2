@@ -8,7 +8,7 @@ The project worker also handles the pinned vLLM's packed NHD cache layout. For t
 
 The project connector supplies the InProcess adapter with the resume field it expects on continuing requests. The pinned vLLM scheduler sends resumed requests in full through its new-request batch. The adapter passes that batch through and uses a temporary metadata copy for the continuing requests. [Scheduler adapter](../es2_naive_blend/connector.py)
 
-Choose either GPU path below. Start with four GPUs to check round-robin routing across independent replicas. Each path supports a fresh build or reuse of a compatible shared build. The two warm-cache examples use one replica and can run inside either allocation. [Four-GPU path](#four-gpu-path) · [One-GPU path](#one-gpu-path) · [Warm QA](#7-compare-prefix-and-blend-on-2wikimqa-and-musique) · [Warm MT-RAG](#8-compare-prefix-and-blend-on-mt-rag-conversations)
+Choose either GPU path below. Step 4 runs the smoke on all GPUs assigned to that allocation. After it passes, you can run either warm-cache benchmark from the same shell. [Four-GPU path](#four-gpu-path) · [One-GPU path](#one-gpu-path) · [After the smoke](#6-choose-a-paired-benchmark)
 
 ## 1. Allocate GPUs
 
@@ -28,7 +28,7 @@ module load slurm &&
     --gpus=4 -c 16 --mem=192G -t 12:00:00 --pty /bin/bash -l
 ```
 
-Check the new allocation below. For a fresh build, run `unset ES2_COLOCATED_BUILD_JOB` inside the allocation and follow Steps 2–4. To reuse a compatible shared build, set `ES2_COLOCATED_BUILD_JOB` to its job ID and go directly to Step 4. Then verify the four-worker result. [Reuse and verify the four-GPU smoke](#6-run-the-four-replica-smoke)
+Check the new allocation below. For a fresh build, run `unset ES2_COLOCATED_BUILD_JOB` inside the allocation and follow Steps 2–5. Step 4 starts all four replicas. [Reuse an earlier build](#reuse-an-earlier-build) · [Verified four-GPU smoke](#verified-four-gpu-smoke-for-job-33144)
 
 ### One-GPU path
 
@@ -40,7 +40,7 @@ module load slurm &&
     --gpus=1 -c 16 --mem=48G -t 12:00:00 --pty /bin/bash -l
 ```
 
-Check the new allocation below. For a fresh build, run `unset ES2_COLOCATED_BUILD_JOB` inside the allocation and follow Steps 2–5. To reuse a compatible shared build, set `ES2_COLOCATED_BUILD_JOB` to its job ID and go directly to Steps 4–5. Job `33089` verified this path on one RTX A5000. [One-GPU smoke result](#verified-one-gpu-smoke-for-job-33089)
+Check the new allocation below. For a fresh build, run `unset ES2_COLOCATED_BUILD_JOB` inside the allocation and follow Steps 2–5. Step 4 starts one replica. [Reuse an earlier build](#reuse-an-earlier-build) · [Verified one-GPU smoke](#verified-one-gpu-smoke-for-job-33089)
 
 ### Check the allocation
 
@@ -110,6 +110,12 @@ Build in the shared job directory. The GPU node needs `uv` on `PATH` or in `~/.l
 
 Look for `Colocated CacheBlend runtime ready`. The completed runtime stays under `$workspace/colocated-runtime/$SLURM_JOB_ID` and can serve other allocations with the same GPU architecture.
 
+### Reuse an earlier build
+
+Choose the build before Step 4. If you finished Steps 2 and 3 in this allocation, leave `ES2_COLOCATED_BUILD_JOB` unset so both the smoke and benchmarks use `$SLURM_JOB_ID`.
+
+To skip Steps 2 and 3 in a new allocation, select a completed shared build by exporting `ES2_COLOCATED_BUILD_JOB` with its numeric job ID before Step 4. For example, `export ES2_COLOCATED_BUILD_JOB=33089` selects job `33089` for GPUs with compute capability 8.6. The shared runtime directory and manifest must be available. Step 4 checks the build against the assigned GPUs. Results always use the active allocation's job ID.
+
 ## 4. Run the routed smoke
 
 Run this block inside the chosen allocation. The launcher starts one worker for each assigned GPU. Keep all four devices visible for the four-GPU smoke. The separate `smoke-source` checkout pulls the latest branch changes and verifies that its upstream trees match the built runtime. To retry after a launcher update, rerun this step using the existing build.
@@ -149,6 +155,19 @@ If another job holds the default loopback ports, set `ES2_COLOCATED_PORT_BASE` t
 
 A pass ends with `Colocated Blend smoke passed`. The printed results directory contains `colocated/summary.json`, the raw responses, TTFT from the workers' native metrics, and the replica and router logs. The top-level `source-commit.txt` and `launcher-commit.txt` record the two revisions. If a request returns HTTP 500, inspect its `response-error.body` and the traceback in the corresponding `colocated/replica-*.log`.
 
+### Verified four-GPU smoke for job 33144
+
+On December 22, 2026, Step 4 passed on `gpu-grad-01` using the runtime built in job `33144`. Each of the four replicas served a seed and its reordered target. Check `"replicas": 4` and the replica assignments in `colocated/summary.json`.
+
+| Check | Observed |
+| --- | --- |
+| Reordered Blend targets | Each replica restored 406 KV tokens and selected 61 indices |
+| Frozen MT-RAG replay | Replica order `3 → 1 → 2 → 0 → 3` over all five turns |
+
+```text
+/home/slurm/llminference/nbore/es2-upstream-pd/colocated/results/33144/results.91A8uG
+```
+
 ### Verified one-GPU smoke for job 33089
 
 On December 21, 2026, job `33089` passed on `gpu-grad-01` with one RTX A5000 and the `bf84447` launcher. The run captured the following on replica 0.
@@ -165,15 +184,11 @@ The seed and target are different prompts. Use their TTFTs as smoke diagnostics.
 /home/slurm/llminference/nbore/es2-upstream-pd/colocated/results/33089/results.zkxqDG
 ```
 
-## 6. Run the four-replica smoke
+## 6. Choose a paired benchmark
 
-Use the four-GPU allocation from Step 1. If the shared runtime from job `33089` is available and all four GPUs have compute capability 8.6, set the build job here and go directly to Step 4. The launcher checks the build receipt against the GPUs visible in the allocation.
+Once Step 4 passes, the smoke for your chosen GPU count is complete. Stay in the same allocation and keep the build selected for that smoke. For the fresh build in job `33144`, leave `ES2_COLOCATED_BUILD_JOB` unset. If you set it to `33089` after the smoke, run `unset ES2_COLOCATED_BUILD_JOB` so the benchmark uses the current job's build.
 
-```bash
-export ES2_COLOCATED_BUILD_JOB=33089
-```
-
-For a fresh build, leave `ES2_COLOCATED_BUILD_JOB` unset and run Steps 2–4 in this allocation. The four-GPU run is pending. A pass shows four successful seed and target pairs, one per replica, and five MT-RAG turns in round-robin order. Turn 5 returns to the replica used for Turn 1. In `colocated/summary.json`, check `"replicas": 4` and the replica assignments for the probe and MT-RAG requests. Results use the active Slurm job ID even when the build came from an earlier job.
+Run the paired command once for each workload you want to measure. Both workloads use the first assigned GPU so the seed and measured requests reach the same replica. [2WikiMQA and MuSiQue with workload=qa](#7-compare-prefix-and-blend-on-2wikimqa-and-musique) · [MT-RAG with workload=mtrag](#8-compare-prefix-and-blend-on-mt-rag-conversations)
 
 ## 7. Compare Prefix and Blend on 2WikiMQA and MuSiQue
 
@@ -198,9 +213,11 @@ Run this after the smoke passes in either allocation. Keep `workload=qa` for thi
   results="$workspace/colocated/results/$SLURM_JOB_ID"
   test -s "$root/runtime-ready"
   git -C "$launcher" pull --ff-only
+  printf 'Job %s | build %s | benchmark GPU %s\n' \
+    "$SLURM_JOB_ID" "$build_job" "${CUDA_VISIBLE_DEVICES%%,*}"
   CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES%%,*}" \
     bash "$launcher/scripts/colocated_blend_paired.sh" \
-    "$workspace/common/manifest.json" "$root" "$results" "$workload"
+      "$workspace/common/manifest.json" "$root" "$results" "$workload"
 )
 ```
 
@@ -237,4 +254,4 @@ Both colocated modes use the same derived token IDs. The fixture keeps the same 
 
 Use the paired command with `workload=mtrag`. It selects one GPU from either allocation so consecutive turns reach the same replica. Open `README.md` and `comparison.json` under the printed `paired-mtrag.*` directory, alongside all 56 raw responses and worker evidence. The report shows per-turn worker TTFT, restored tokens, and native recomputation. Native lookup can stop at the first uncached passage. The report distinguishes passage reuse from cache hits on the instruction and labels. [Paired command in Step 7](#7-compare-prefix-and-blend-on-2wikimqa-and-musique)
 
-The MT-RAG paired GPU run is pending. Job `33089` verified the original five-turn smoke and the paired QA example.
+The paired MT-RAG GPU run is pending. Jobs `33089` and `33144` verified the original five-turn smoke with one and four replicas. Job `33089` also passed the paired QA example.
