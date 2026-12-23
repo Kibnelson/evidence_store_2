@@ -196,7 +196,7 @@ This benchmark uses the same 22 questions, reference answers, and six passages p
 
 Each mode starts a fresh replica and clears its private 2 GiB LMCache through a job-local Unix socket before each question. The seed writes the passages into that cache, and the target goes through the same router to the same worker. The GPU prefix cache is disabled in both modes. Prefix uses native 256-token LMCache prefix chunks. Blend looks up the delimited passages and selectively recomputes rows after loading their KV. [Packed NHD compatibility adapter](../es2_naive_blend/worker.py)
 
-Run this after the smoke passes in either allocation. Keep `workload=qa` for this example and keep the same build job selection. The block uses the first assigned GPU so the seed and target reach the same replica. The GPU selection applies only to this block.
+For a fresh build, run this after the smoke passes. To resume with an already validated build in a new allocation, set `ES2_COLOCATED_BUILD_JOB` to that build's job ID and use its existing `smoke-source` checkout. Keep `workload=qa` for this example. The block uses the first assigned GPU so the seed and target reach the same replica. The GPU selection applies only to this block. [Pause and resume](../README.md#pause-and-resume)
 
 ```bash
 (
