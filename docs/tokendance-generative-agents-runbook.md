@@ -29,7 +29,26 @@ Run this in the Slurm GPU shell. Preparation runs only when the A5000 runtime ha
 
 Use the attempt path printed under `$work/results/a5000-generative-agents.*`. Read `capture/verified.json` and `capture/report.json` for the eight-case result. The independent verifier checks serial and collective K/V bitwise, requires zero maximum absolute logit difference, and checks request ordering and fallback controls. `capture/codec/codec.json` reports dense and encoded bytes for an offline family round trip.
 
-Figure 11 reports **1.31× at five agents and QPS 1** and a peak of **2.57× at ten agents and QPS 1** for collective versus serial per-request recovery. The paper's evaluation uses an A100 80 GB with Qwen2.5-7B and 14B. Our Smallville correctness replay uses an RTX A5000 with Qwen2.5-0.5B-Instruct and four measured siblings after a seed. Its QPS field describes the fixture. The runner submits a local batch and writes synchronized tensor captures, so this run compares numerical parity. Figure 12’s per-Mirror ratios and this run’s offline whole-family codec ratio use different denominators. GPU validation of the Smallville fixture is pending. [Paper §6.1](https://arxiv.org/html/2604.03143v1#S6.SS1) · [Paper §6.3 and Figure 11](https://arxiv.org/html/2604.03143v1#S6.SS3) · [Paper §6.4 and Figure 12](https://arxiv.org/html/2604.03143v1#S6.SS4)
+Figure 11 reports **1.31× at five agents and QPS 1** and a peak of **2.57× at ten agents and QPS 1** for collective versus serial per-request recovery. The paper's evaluation uses an A100 80 GB with Qwen2.5-7B and 14B. Our Smallville correctness replay uses an RTX A5000 with Qwen2.5-0.5B-Instruct and four measured siblings after a seed. Its QPS field describes the fixture. The runner submits a local batch and writes synchronized tensor captures, so this run compares numerical parity. Figure 12’s per-Mirror ratios and this run’s offline whole-family codec ratio use different denominators. [Paper §6.1](https://arxiv.org/html/2604.03143v1#S6.SS1) · [Paper §6.3 and Figure 11](https://arxiv.org/html/2604.03143v1#S6.SS3) · [Paper §6.4 and Figure 12](https://arxiv.org/html/2604.03143v1#S6.SS4)
+
+### First A5000 run and recovery comparison
+
+Capture `a5000-generative-agents.6Nq1UM` on `gpu-grad-01` completed the ordinary, serial, collective-forward, collective-reverse, cold-miss, and zero-sharing arms. The incompatible-partition arm formed the expected two groups, and the two cold requests reported zero cache tokens and matched ordinary output. Warm request 2 reported 441 cached prompt tokens and emitted token `576` in the mixed batch. Ordinary and the four-sibling serial arm both emitted `3555`. The strict output-parity check stopped the suite before the sibling-failure arm and full verifier.
+
+Use the saved tensors to verify the four completed recovery cases on the CPU inside the allocation. This reports the scope of the comparison, exact KV agreement, logit differences, and the failed partition's token differences. It writes the separate `comparison-only.json` and retains the failed capture. Expect the full-run files described above after a complete pass.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the RTX A5000 allocation}"
+  cd "$HOME/evidence_store_2_tokendance_1gpu"
+  git pull --ff-only
+  work="/home/slurm/llminference/$(id -un)/es2-tokendance-1gpu"
+  attempt="$work/results/a5000-generative-agents.6Nq1UM"
+  CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1 "$work/a5000/venv/bin/python" \
+    scripts/tokendance_compare_smallville.py "$attempt" | tee "$attempt/comparison-only.json"
+)
+```
 
 ## Regenerate the frozen inputs
 
