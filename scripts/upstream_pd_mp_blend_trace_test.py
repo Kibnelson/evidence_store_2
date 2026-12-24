@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Replay the tracing plan through a running Blend PD router."""
+
+import argparse
+import gzip
+import json
+from pathlib import Path
+from time import monotonic_ns, time_ns
+from urllib.error import HTTPError
+from urllib.request import Request
+from uuid import uuid4, uuid5
+
+from upstream_pd_cohort import write_report
+from upstream_pd_mp_blend_probe import SHIFTED_CHUNKS, WRITTEN_CHUNKS, counter, events_since, scrape, wait_for_metrics
+from upstream_pd_mp_blend_trace_prepare import (
+    BLOCK_SIZE, CHUNK_SIZE, CONVERSATION, MODEL, MODEL_REVISION, MTRAG_OUTPUT_TOKENS,
+    PASSAGE_ORDERS, ROUNDS, SOURCE_COMMIT, SYNTHETIC_RANGES, TOKENIZER_SHA256, token_sha256, verify,
+)
+from upstream_pd_mp_load import cache_drained
+from upstream_pd_replay import HTTP
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MTRAG_FIXTURE = ROOT / "workloads/upstream_pd_mp_blend_trace_mtrag.json.gz"
+MTRAG_FIXTURE_SHA256 = "c12b0d8b3da7a423093b2a6d9b75825cac4228d295bfe6ef527648b749adf9a1"
+SYNTHETIC_OUTPUT_TOKENS = 4
+SOURCE_SPAN = (256, 512)
+TARGET_SPAN = (264, 520)
+
+
+def synthetic_rows():
+    def flatten(labels):
+        return [token for label in labels for token in range(*SYNTHETIC_RANGES[label])]
+
+    seed, target = flatten("ABU"), flatten("AXBV")
+    if (len(seed) != 768 or len(target) != 768 or seed[:256] != target[:256]
+            or seed[256:] == target[256:] or seed[slice(*SOURCE_SPAN)] != target[slice(*TARGET_SPAN)]):
+        raise ValueError("The synthetic prompt tokens differ from the tracing plan")
+    return [{"id": label, "token_ids": ids, "prompt_sha256": token_sha256(ids)}
+            for label, ids in (("R1", seed), ("R2", target))]
+
+
+def load_mtrag(path):
+    data = verify(path.read_bytes(), MTRAG_FIXTURE_SHA256, path)
+    fixture = json.loads(gzip.decompress(data))
+    turns = fixture["turns"]
+    if (fixture["schema_version"] != 1 or fixture["conversation_id"] != CONVERSATION
+            or fixture["model"] != MODEL or fixture["model_revision"] != MODEL_REVISION
+            or fixture["tokenizer_sha256"] != TOKENIZER_SHA256 or fixture["source"]["commit"] != SOURCE_COMMIT
+            or fixture["max_output_tokens"] != MTRAG_OUTPUT_TOKENS
+            or tuple(row["round"] for row in turns) != ROUNDS
+            or tuple(row["passage_order"] for row in turns) != PASSAGE_ORDERS
+            or any(token_sha256(row["token_ids"]) != row["prompt_sha256"] for row in turns)):
+        raise ValueError("Unexpected frozen MT-RAG workload")
+    return fixture
+
+
+def submit(router, directory, row, phase, request_id, cache_salt):
+    ids = row["token_ids"]
+    synthetic = phase == "synthetic"
+    endpoint = "/v1/completions" if synthetic else "/v1/chat/completions"
+    maximum = SYNTHETIC_OUTPUT_TOKENS if synthetic else MTRAG_OUTPUT_TOKENS
+    payload = {
+        "model": MODEL, "request_id": request_id, "cache_salt": cache_salt, "return_token_ids": True,
+        "add_special_tokens": False, "temperature": 0, "max_tokens": maximum, "stream": False,
+    }
+    if synthetic:
+        payload.update(prompt=ids, ignore_eos=True)
+    else:
+        payload.update(messages=row["messages"], add_generation_prompt=True, return_prompt_text=True)
+    write_report(directory / "request.json", payload)
+    write_report(directory / "input.json", {**row, "request_id": request_id, "endpoint": endpoint})
+
+    request = Request(f"http://127.0.0.1:{router}{endpoint}", json.dumps(payload).encode("utf-8"),
+                      {"Content-Type": "application/json", "X-Request-Id": request_id})
+    wall_start, started = time_ns(), monotonic_ns()
+    try:
+        with HTTP.open(request, timeout=180) as response:
+            body, status = response.read(), response.status
+            returned_header = response.headers.get("X-Request-Id")
+    except HTTPError as error:
+        (directory / "response.json").write_bytes(error.read())
+        raise ValueError(f"{row['id']}: router returned HTTP {error.code}; see {directory / 'response.json'}") from error
+    ended = monotonic_ns()
+    (directory / "response.json").write_bytes(body)
+    reply = json.loads(body)
+    write_report(directory / "http.json", {
+        "request_id": request_id, "response_id": reply.get("id"), "response_x_request_id": returned_header,
+        "http_status": status, "wall_start_ns": wall_start, "started_ns": started, "ended_ns": ended,
+    })
+
+    if len(reply["choices"]) != 1:
+        raise ValueError(f"{row['id']}: expected one completion")
+    choice = reply["choices"][0]
+    observed_prompt = choice["prompt_token_ids"] if synthetic else reply["prompt_token_ids"]
+    output = choice["token_ids"]
+    returned_text = reply.get("prompt_text")
+    if (observed_prompt != ids or reply["usage"]["prompt_tokens"] != len(ids)
+            or (not synthetic and returned_text is not None and returned_text != row["prompt_text"])):
+        raise ValueError(f"{row['id']}: router served a different prompt from {directory / 'input.json'}")
+    if (not isinstance(output, list) or any(type(token) is not int or token < 0 for token in output)
+            or len(output) != reply["usage"]["completion_tokens"] or len(output) > maximum
+            or (synthetic and len(output) != maximum)):
+        raise ValueError(f"{row['id']}: unexpected output tokens in {directory / 'response.json'}")
+    return {
+        "id": row["id"], **{key: row[key] for key in ("round", "turn", "task_id") if key in row},
+        "request_id": request_id, "response_id": reply.get("id"), "response_x_request_id": returned_header,
+        "endpoint": endpoint, "prompt_sha256": row["prompt_sha256"], "prompt_tokens": len(ids),
+        "completion_tokens": len(output), "completion_sha256": token_sha256(output),
+        "finish_reason": choice.get("finish_reason"), "http_elapsed_ms": (ended - started) / 1e6,
+        **{kind: f"{row['id']}/{kind}.json" for kind in ("input", "request", "response", "http")},
+    }
+
+
+def replay(args, phase, rows, metadata):
+    output = args.output / phase
+    output.mkdir()
+    instance = uuid4()
+    salt = f"es2-trace-{phase}-{instance.hex}"
+    requests = []
+    for row in rows:
+        request_id = uuid5(instance, row["id"]).hex
+        directory = output / row["id"]
+        directory.mkdir()
+        trace = args.blend_events
+        trace_offset = trace.stat().st_size if trace is not None and trace.exists() else 0
+        before = scrape(args.prefill_cache_port, directory / "prefill-cache-before.prom")
+        seed = phase == "synthetic" and row["id"] == "R1"
+        required = SOURCE_SPAN[1] // CHUNK_SIZE if seed else 0
+        before_committed = counter(before, WRITTEN_CHUNKS, salt=salt)
+        if seed and before_committed:
+            raise ValueError("The synthetic seed cache namespace was already populated")
+        info = submit(args.router_port, directory, row, phase, request_id, salt)
+        after = wait_for_metrics(
+            args.prefill_cache_port, directory / "prefill-cache-after.prom",
+            lambda sample: (cache_drained(sample)
+                            and counter(sample, WRITTEN_CHUNKS, salt=salt) - before_committed >= required),
+            f"{row['id']}: LMCache did not drain and commit the required {required} seed chunks",
+        )
+        committed = counter(after, WRITTEN_CHUNKS, salt=salt) - before_committed
+        shifted = counter(after, SHIFTED_CHUNKS) - counter(before, SHIFTED_CHUNKS)
+        if min(committed, shifted) < 0:
+            raise ValueError(f"{row['id']}: LMCache counters reset during the request")
+        events = events_since(trace, trace_offset) if trace is not None else None
+        info.update(l1_chunks_committed=committed, seed_minimum_l1_chunks=required,
+                    shifted_chunks=shifted, blend_events=events,
+                    prefill_cache_before=f"{row['id']}/prefill-cache-before.prom",
+                    prefill_cache_after=f"{row['id']}/prefill-cache-after.prom")
+        requests.append(info)
+        print(f"{phase} {row['id']} · {info['prompt_tokens']} prompt tokens, "
+              f"{info['completion_tokens']} output tokens, {committed} L1 commits, {shifted} shifted chunks", flush=True)
+    write_report(output / "summary.json", {
+        "schema_version": 1, "phase": phase, "model": MODEL, "model_revision": MODEL_REVISION,
+        "tokenizer_sha256": TOKENIZER_SHA256, "block_tokens": BLOCK_SIZE, "chunk_tokens": CHUNK_SIZE,
+        "cache_salt": salt, "requests": requests, **metadata,
+    })
+    return output / "summary.json"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--phase", choices=("synthetic", "mtrag", "both"), required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--router-port", type=int, required=True)
+    parser.add_argument("--prefill-cache-port", type=int, required=True)
+    parser.add_argument("--mtrag-fixture", type=Path, default=MTRAG_FIXTURE)
+    parser.add_argument("--blend-events", type=Path, help="existing P Blend model trace path")
+    args = parser.parse_args()
+    try:
+        fixture = load_mtrag(args.mtrag_fixture) if args.phase in {"mtrag", "both"} else None
+        args.output.mkdir(parents=True, exist_ok=True)
+        if args.phase in {"synthetic", "both"}:
+            path = replay(args, "synthetic", synthetic_rows(), {
+                "fixture": "Tracing plan v4, page 27", "token_ranges": SYNTHETIC_RANGES,
+                "planned_shift": {"source": {"id": "R1", "span": SOURCE_SPAN},
+                                  "target": {"id": "R2", "span": TARGET_SPAN}},
+            })
+            print(f"Wrote {path}", flush=True)
+        if fixture is not None:
+            rows = [{"id": f"round-{row['round']}", **row} for row in fixture["turns"]]
+            path = replay(args, "mtrag", rows, {
+                "fixture_sha256": MTRAG_FIXTURE_SHA256,
+                **{key: fixture[key] for key in ("source", "conversation_id", "collection", "passage_counts")},
+            })
+            print(f"Wrote {path}", flush=True)
+    except (IndexError, KeyError, OSError, TypeError, ValueError) as error:
+        parser.exit(1, f"The trace replay stopped: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

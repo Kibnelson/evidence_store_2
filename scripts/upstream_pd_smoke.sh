@@ -4,14 +4,16 @@ set +m
 umask 077
 
 case "$#:${4:-}" in
-  3:|5:--concurrent|4:--blend-cases|4:--repeat-threads|4:--warm-repeat-threads|4:--qa-datasets) ;;
+  3:|5:--concurrent|4:--blend-cases|4:--repeat-threads|4:--warm-repeat-threads|4:--qa-datasets|4:--trace-synthetic|4:--trace-mtrag) ;;
   *)
-    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20 | --blend-cases | --repeat-threads | --warm-repeat-threads | --qa-datasets]\n' "$0" >&2
+    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20 | --blend-cases | --repeat-threads | --warm-repeat-threads | --qa-datasets | --trace-synthetic | --trace-mtrag]\n' "$0" >&2
     exit 2 ;;
 esac
 run_kind="${4:-smoke}"
 conversations="${5:-1}"
 targeted=0
+trace_case=
+decoders=3
 cohort_file=upstream_pd_clapnq_25.json.gz
 targeted_workload=targeted
 case "$run_kind" in
@@ -24,12 +26,14 @@ case "$run_kind" in
     targeted=1
     cohort_file=upstream_pd_blend_qa.json.gz
     targeted_workload=qa ;;
+  --trace-synthetic) trace_case=synthetic; decoders=1 ;;
+  --trace-mtrag) trace_case=mtrag ;;
 esac
 case "$run_kind:$conversations" in
-  smoke:1)
+  smoke:1|--trace-synthetic:1)
     max_context=2048
     scheduler_args=(--max-model-len "$max_context" --max-num-seqs 1 --max-num-batched-tokens 2048) ;;
-  --concurrent:5|--concurrent:10|--concurrent:20|--blend-cases:1|--repeat-threads:1|--warm-repeat-threads:1|--qa-datasets:1)
+  --concurrent:5|--concurrent:10|--concurrent:20|--blend-cases:1|--repeat-threads:1|--warm-repeat-threads:1|--qa-datasets:1|--trace-mtrag:1)
     max_context=4096
     scheduler_args=(--max-model-len "$max_context") ;;
   *) printf 'Unsupported concurrent conversation count: %s\n' "$conversations" >&2; exit 2 ;;
@@ -49,6 +53,14 @@ case "$blend" in
   *) printf 'ES2_PD_BLEND must be 0 or 1.\n' >&2; exit 2 ;;
 esac
 blend_probe="${ES2_PD_BLEND_PROBE:-0}"
+if [[ -n "$trace_case" && ( "$blend" != 1 || "$storage_mode" != memory ) ]]; then
+  printf 'The tracing fixtures require ES2_PD_BLEND=1 and memory storage.\n' >&2
+  exit 2
+fi
+if [[ -n "${ES2_KVTRACE_CHECKOUT:-}" && -z "$trace_case" ]]; then
+  printf 'Select --trace-synthetic or --trace-mtrag to enable capture.\n' >&2
+  exit 2
+fi
 case "$blend_probe:$run_kind" in
   0:*|1:smoke) ;;
   *) printf 'ES2_PD_BLEND_PROBE=1 is available for the smoke test.\n' >&2; exit 2 ;;
@@ -65,11 +77,12 @@ if [[ "$blend" == 1 || "$blend_probe" == 1 || "$match_blend_prefill" == 1 || "$t
     --attention-backend FLASH_ATTN)
 fi
 : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
-if [[ "${ES2_PD_DECODERS:-3}" != 3 ]]; then
-  printf 'Per-engine LMCache MP requires one prefill worker and three decode workers.\n' >&2
+if [[ "${ES2_PD_DECODERS:-$decoders}" != "$decoders" ]]; then
+  printf 'This run requires ES2_PD_DECODERS=%s.\n' "$decoders" >&2
   exit 2
 fi
-worker_roles=(prefill decode0 decode1 decode2)
+worker_roles=(prefill decode0)
+if [[ "$decoders" == 3 ]]; then worker_roles+=(decode1 decode2); fi
 worker_count="${#worker_roles[@]}"
 host="$(hostname -s)"
 case "$host" in
@@ -153,6 +166,16 @@ stop_processes() {
   local i pid
   if [[ -z "${pids[0]:-}" ]]; then return 0; fi
   for ((i=${#pids[@]}-1; i>=0; i--)); do kill -TERM -- "-${pids[i]}" 2>/dev/null || true; done
+  if [[ -n "$trace_case" ]]; then
+    local deadline=$((SECONDS + 30))
+    for pid in "${pids[@]}"; do
+      while kill -0 -- "-$pid" 2>/dev/null && (( SECONDS < deadline )); do sleep 1; done
+      if kill -0 -- "-$pid" 2>/dev/null; then
+        printf '%s\n' "$pid" >> "$report/forced-shutdown-pgids.txt"
+        kill -KILL -- "-$pid" 2>/dev/null || true
+      fi
+    done
+  fi
   for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
   pids=()
 }
@@ -178,7 +201,8 @@ if [[ "$targeted_workload" == qa ]]; then
 fi
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$report/gpus.csv"
 
-unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT
+unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT \
+  KVTRACE_DIR KVTRACE_ROLE KVTRACE_WORKER KVTRACE_PLAN
 export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 TMPDIR="$root/tmp"
 export HF_HOME="$common/huggingface" HF_HUB_CACHE="$common/huggingface/hub"
 export XDG_CACHE_HOME="$root/cache"
@@ -247,6 +271,45 @@ fi
 
 model=Qwen/Qwen3-4B-Instruct-2507
 revision=cdbee75f17c01a7cc42f958dc650907174af0554
+trace_checkout=
+if [[ -n "${ES2_KVTRACE_CHECKOUT:-}" ]]; then
+  trace_checkout="$(cd "$ES2_KVTRACE_CHECKOUT" && pwd -P)"
+  if [[ -n "$(git -C "$trace_checkout" status --porcelain)" ]]; then
+    printf 'Capture requires a clean tracing checkout.\n' >&2
+    exit 1
+  fi
+  trace_commit="$(git -C "$trace_checkout" rev-parse HEAD)"
+  "$python" -B - "$report/capture-config.json" "$trace_case" "$decoders" "$model" "$revision" \
+    "$gpu_memory" "$launcher_commit" "$project_commit" "$trace_commit" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path, case, decoders, model, revision, gpu_memory, launcher, build, tracing = sys.argv[1:]
+decoders = int(decoders)
+engines = ["prefill", *(f"decode{i}" for i in range(decoders))]
+servers = engines[:1] if case == "synthetic" else engines
+metadata = {
+    "case": case, "mode": "capture", "blend": True,
+    "expected_request_count": 2 if case == "synthetic" else 5,
+    "model": model, "model_revision": revision, "tokenizer_revision": revision,
+    "launcher_commit": launcher, "build_commit": build, "tracing_commit": tracing,
+    "router": "vllm-router-0.1.17", "routing": "round_robin",
+    "router_dispatch": "unsupported",
+    "tensor_parallel_size": 1, "decoders": decoders, "kv_format": "BF16",
+    "initial_state": "fresh_processes", "l1_size_gib_per_server": 2,
+    "mp_layout": "shared" if case == "synthetic" else "per_engine",
+    "storage": "memory", "gpu_memory_utilization": float(gpu_memory),
+    "gpu_block_tokens": 16, "lmcache_chunk_tokens": 256,
+    "expected_roles": engines + [f"lmcache-{actor}" for actor in servers],
+}
+Path(path).write_text(json.dumps(metadata, indent=2) + "\n")
+PY
+  PYTHONPATH="$trace_checkout" "$python" -B -m collector init "$report/raw" \
+    --run "${SLURM_JOB_ID}-${report##*/}" --metadata "$report/capture-config.json"
+  PYTHONPATH="$trace_checkout" "$python" -B -m installer stage \
+    --deployment "$source_dir" --raw "$report/raw" --overlay "$ipc_dir/kvtrace"
+fi
 export VLLM_KV_CACHE_LAYOUT=HND VLLM_NIXL_SIDE_CHANNEL_HOST=127.0.0.1
 export UCX_NET_DEVICES=all VLLM_LOG_STATS_INTERVAL=1
 export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
@@ -268,6 +331,18 @@ launch_process() {
   pids+=("$last_pid")
 }
 
+trace_env() {
+  local actor="$1" existing_pythonpath="${2:-}"
+  trace_environment=()
+  if [[ -n "$trace_checkout" ]]; then
+    trace_environment=("KVTRACE_DIR=$report/raw" "KVTRACE_ROLE=$actor"
+      "KVTRACE_WORKER=$actor" "KVTRACE_PLAN=$report/raw/install-plan.json"
+      "PYTHONPATH=$ipc_dir/kvtrace:$trace_checkout${existing_pythonpath:+:$existing_pythonpath}")
+  elif [[ -n "$existing_pythonpath" ]]; then
+    trace_environment=("PYTHONPATH=$existing_pythonpath")
+  fi
+}
+
 wait_http() {
   local pid="$1" port="$2" path="$3" actor="$4" deadline=$((SECONDS + 900))
   until curl --noproxy '*' --max-time 2 -fs "http://127.0.0.1:$port/$path" >/dev/null; do
@@ -281,9 +356,10 @@ wait_http() {
 
 launch_engine() {
   local actor="$1" gpu="$2" port="$3" cache_port="$4" role="$5" side_port="$6" internal_port="$7"
-  local cache_config connector cache_connector=LMCacheMPConnector
+  local cache_config connector cache_connector=LMCacheMPConnector pythonpath=
   local cache_module=lmcache.integration.vllm.lmcache_mp_connector cache_extra=
   local -a engine_args=("${scheduler_args[@]}")
+  local -a trace_environment=()
   local -a engine_env=("CUDA_VISIBLE_DEVICES=$gpu" "VLLM_PORT=$internal_port"
     "VLLM_NIXL_SIDE_CHANNEL_PORT=$side_port")
   if [[ "$actor" == prefill ]]; then
@@ -298,14 +374,19 @@ launch_engine() {
     cache_extra=",\"es2.blend.recompute_ratio\":$blend_ratio"
     engine_args+=(
       --model-class-overrides '{"Qwen3ForCausalLM":"es2_mp_blend.model:EvidenceStoreQwen3ForCausalLM"}')
-    engine_env+=("PYTHONPATH=$launcher_dir:$blend_plugins" "ES2_PD_BLEND_TRACE_FILE=$results/blend-events.jsonl")
+    pythonpath="$launcher_dir:$blend_plugins"
+    engine_env+=("ES2_PD_BLEND_TRACE_FILE=$results/blend-events.jsonl")
     if [[ -n "${VLLM_PLUGINS+x}" ]]; then
       engine_env+=("VLLM_PLUGINS=${VLLM_PLUGINS:+$VLLM_PLUGINS,}es2_mp_blend")
     fi
   fi
+  if [[ -n "$trace_case" ]]; then
+    engine_args+=(--block-size 16 --dtype bfloat16)
+  fi
+  trace_env "$actor" "$pythonpath"
   cache_config="{\"kv_connector\":\"$cache_connector\",\"kv_connector_module_path\":\"$cache_module\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.host\":\"grpc://127.0.0.1\",\"lmcache.mp.port\":$cache_port,\"lmcache.mp.use_vmm_api\":false,\"lmcache.mp.save_decode_cache\":false$cache_extra}}"
   connector="{\"kv_connector\":\"MultiConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\",\"kv_connector_extra_config\":{\"connectors\":[{\"kv_connector\":\"NixlConnector\",\"kv_role\":\"$role\",\"kv_load_failure_policy\":\"fail\"},$cache_config]}}"
-  launch_process "$actor" env "${engine_env[@]}" \
+  launch_process "$actor" env "${engine_env[@]}" "${trace_environment[@]}" \
     "$venv/bin/vllm" serve "$model" --host 127.0.0.1 --port "$port" \
     --revision "$revision" --tokenizer-revision "$revision" \
     --tensor-parallel-size 1 "${engine_args[@]}" --gpu-memory-utilization "$gpu_memory" \
@@ -382,6 +463,14 @@ printf 'worker\tgpu\tapi_port\tlmcache_port\tlmcache_http_port\n' > "$results/to
 for i in "${!worker_roles[@]}"; do
   actor="${worker_roles[i]}"
   api_ports[i]=$((base + 2 + 7 * i))
+  if [[ "$trace_case" == synthetic && "$i" != 0 ]]; then
+    cache_ports[i]=${cache_ports[0]}
+    cache_metrics_ports[i]=${cache_metrics_ports[0]}
+    cache_pids[i]=${cache_pids[0]}
+    printf '%s\t%s\t%s\t%s\t%s\n' "$actor" "${gpus[i]}" "${api_ports[i]}" \
+      "${cache_ports[i]}" "${cache_metrics_ports[i]}" >> "$results/topology.tsv"
+    continue
+  fi
   cache_ports[i]=$((api_ports[i] + 3))
   cache_metrics_ports[i]=$((cache_ports[i] + 1))
   cache_args=(--coordinator-url "")
@@ -399,7 +488,10 @@ print(json.dumps(storage["adapters"][sys.argv[2]]))
 ' "$results/storage.json" "$actor")"
     cache_args+=(--l2-adapter "$adapter")
   fi
-  launch_process "lmcache-$actor" env CUDA_VISIBLE_DEVICES="${gpus[i]}" \
+  cache_gpus="${gpus[i]}"
+  if [[ "$trace_case" == synthetic ]]; then cache_gpus="$CUDA_VISIBLE_DEVICES"; fi
+  trace_env "lmcache-$actor"
+  launch_process "lmcache-$actor" env "${trace_environment[@]}" CUDA_VISIBLE_DEVICES="$cache_gpus" \
     "$venv/bin/lmcache" server --instance-id "$actor" --host 127.0.0.1 --transport grpc \
     --port "${cache_ports[i]}" --http-host 127.0.0.1 --http-port "${cache_metrics_ports[i]}" \
     --l1-size-gb 2 --chunk-size 256 --eviction-policy LRU "${cache_args[@]}"
@@ -435,7 +527,7 @@ for port in "${api_ports[@]:1}"; do
   router_args+=(--decode "http://127.0.0.1:$port")
 done
 launch_process router "$venv/bin/vllm-router" "${router_args[@]}"
-"$python" -B - "$last_pid" "$proxy_port" "$results" "${router_args[@]}" <<'PY'
+"$python" -B - "$last_pid" "$proxy_port" "$results" "$decoders" "${router_args[@]}" <<'PY'
 import json
 import os
 import sys
@@ -444,9 +536,11 @@ from importlib.metadata import version
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
-pid, port, results, *args = sys.argv[1:]
+pid, port, results, decoders, *args = sys.argv[1:]
+decoders = int(decoders)
 endpoint = f"http://127.0.0.1:{port}/readiness"
-expected = {"prefill": {"healthy": 1, "total": 1}, "decode": {"healthy": 3, "total": 3}}
+expected = {"prefill": {"healthy": 1, "total": 1},
+            "decode": {"healthy": decoders, "total": decoders}}
 http = build_opener(ProxyHandler({}))
 deadline = time.monotonic() + 900
 # The router can report HTTP 200 before all three decoders are available.
@@ -469,7 +563,11 @@ while time.monotonic() < deadline:
 else:
     raise SystemExit(f"vllm-router timed out waiting for all workers. See {results}/router.log")
 PY
-if [[ "$targeted" == 1 ]]; then
+if [[ -n "$trace_case" ]]; then
+  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_trace_test.py" \
+    --phase "$trace_case" --output "$results/replay" --router-port "$proxy_port" \
+    --prefill-cache-port "${cache_metrics_ports[0]}" --blend-events "$results/blend-events.jsonl"
+elif [[ "$targeted" == 1 ]]; then
   case_mode=prefix
   if [[ "$blend" == 1 ]]; then case_mode=blend; fi
   case_args=("$launcher_dir/scripts/upstream_pd_mp_blend_cases.py"
@@ -508,7 +606,9 @@ deployment_label="Upstream per-engine LMCache MP 1P+3D"
 if [[ "$blend" == 1 ]]; then
   deployment_label="EvidenceStore per-engine MP Blend 1P+3D"
 fi
-if [[ "$targeted" == 1 ]]; then
+if [[ -n "$trace_case" ]]; then
+  printf 'Blend %s replay finished. Results %s\n' "$trace_case" "$report"
+elif [[ "$targeted" == 1 ]]; then
   printf '%s targeted replay passed. Results %s\n' "$deployment_label" "$report"
 elif [[ "$run_kind" == smoke ]]; then
   printf '%s smoke passed (five turns, %s). Results %s\n' "$deployment_label" "$storage_mode" "$report"

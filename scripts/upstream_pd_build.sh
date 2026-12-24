@@ -7,11 +7,11 @@ if [[ $# != 2 ]]; then
   exit 2
 fi
 : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
-if [[ "${ES2_PD_DECODERS:-3}" != 3 ]]; then
-  printf 'Per-engine LMCache MP requires one prefill worker and three decode workers.\n' >&2
-  exit 2
-fi
-worker_count=4
+case "${ES2_PD_DECODERS:-3}" in
+  1) worker_count=2 ;;
+  3) worker_count=4 ;;
+  *) printf 'ES2_PD_DECODERS must be 1 or 3.\n' >&2; exit 2 ;;
+esac
 host="$(hostname -s)"
 case "$host" in
   gpu-grad-01|gpu-teach-01) ;;

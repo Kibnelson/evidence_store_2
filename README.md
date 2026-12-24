@@ -1,5 +1,7 @@
 # EvidenceStore 2 upstream PD with per-engine LMCache MP
 
+For the isolated Blend trace experiment, follow the [KV tracing runbook](docs/kv-tracing-runbook.md).
+
 This branch runs one prefill worker (P) and three decode workers (D0–D2). Each worker's `LMCacheMPConnector` connects to its own node-local `lmcache server` with a private 2 GiB DRAM L1. The `NixlConnector` in each worker's `MultiConnector` handles the current request's P-to-D handoff. [Pinned LMCache PD guide](https://github.com/LMCache/LMCache/blob/bb3d7b6e935ae95811e72adf7741a97e816784b3/docs/source/mp/disaggregated_prefill.rst#L20-L48) · [vLLM NIXL guide](https://github.com/vllm-project/vllm/blob/b24eda7127a9c5c317f699db3f580135eec7322b/docs/features/nixl_connector_usage.md)
 
 Standalone `vllm-router` routes requests to P and rotates among D0–D2 with `--policy round_robin`. The published NIXL-only, shared MP, and P2P benchmark runs used vLLM's earlier example proxy. [vLLM Router PD guide](https://github.com/vllm-project/router#prefill-decode-disaggregation) · [Published benchmark reports](docs/upstream-pd-mtrag-runbook.md#published-reports)
