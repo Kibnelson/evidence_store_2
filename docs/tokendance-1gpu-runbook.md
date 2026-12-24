@@ -109,6 +109,8 @@ The ordinary-versus-recovery output diagnostic passed. Its numerical diagnostic 
 
 Cluster capture `/home/slurm/llminference/nbore/es2-tokendance-1gpu/results/a5000.2FK7la/capture`. The run reported SHA-256 `8596839b7f567317864b69d19d3e404f3a1e110878e1ffb5004730e93b7b2155` for `verified.json`.
 
+The [GenerativeAgents workload runbook](tokendance-generative-agents-runbook.md) uses this prepared A5000 runtime with the Smallville-derived trace.
+
 ## 5. Published H100 profile
 
 Use the optional login-node tmux setup in Step 1, then request an H100 below. Run Steps 2 and 3 from the H100 allocation before preparing the pinned runtime.

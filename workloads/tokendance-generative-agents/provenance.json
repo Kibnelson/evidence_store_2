@@ -1,0 +1,28 @@
+{
+  "workload": "Smallville public starting memories in a controlled all-gather round",
+  "source": "https://raw.githubusercontent.com/joonspk-research/generative_agents/fe05a71d3e4ed7d10bf68aa4eda6dd995ec070f4/environment/frontend_server/static_dirs/assets/the_ville/agent_history_init_n25.csv",
+  "source_sha256": "8ece7515e24c18a7ada70f767791735beebb3e1ac03d3210057e2fa6e802cba9",
+  "source_license": "Apache-2.0",
+  "source_license_url": "https://github.com/joonspk-research/generative_agents/blob/fe05a71d3e4ed7d10bf68aa4eda6dd995ec070f4/LICENSE",
+  "source_paper": "https://arxiv.org/abs/2304.03442",
+  "tokenizer_model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "tokenizer_revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+  "tokenizer_sha256": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+  "shared_histories_in_order": [
+    "Isabella Rodriguez",
+    "Maria Lopez",
+    "Klaus Mueller",
+    "Latoya Williams"
+  ],
+  "private_histories_in_request_order": [
+    "Rajiv Patel",
+    "Francisco Lopez",
+    "Hailey Johnson",
+    "Arthur Burton",
+    "Ryan Park"
+  ],
+  "task_query": "What should the agent do next today?",
+  "upstream_trace_sha256": "6b869dfafaab5216c5c41e6dcb5da676231243748ffb5b055098c761e5b404f3",
+  "trace_sha256": "f6fdaf524c234603c7edefb2e58f9bd50ca4a5d15f3c076b24173ec8cfed3739",
+  "manifest_sha256": "6d2dafd93799e86e88fb88c361fbc39b048138b7dcc2dc2f8aa1439966751902"
+}

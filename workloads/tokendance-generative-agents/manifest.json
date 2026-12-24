@@ -1,0 +1,388 @@
+{
+  "branch_tree": [
+    {
+      "branch_id": "root",
+      "parent_branch_id": null,
+      "request_ids": [
+        "kmesh-5f23ea6874fafa9e:agent-000",
+        "kmesh-5f23ea6874fafa9e:agent-001",
+        "kmesh-5f23ea6874fafa9e:agent-002",
+        "kmesh-5f23ea6874fafa9e:agent-003",
+        "kmesh-5f23ea6874fafa9e:agent-004"
+      ]
+    }
+  ],
+  "case_expectations": {
+    "checks": {
+      "shared_offsets_differ": true,
+      "shared_order_is_identical": true,
+      "total_prompt_lengths_match": true
+    },
+    "degenerate_reason": null,
+    "description": "Shared updates keep the same logical order but begin at different absolute prompt offsets.",
+    "fully_exercised": true,
+    "metadata_exercised": true,
+    "overlap_gate_exercised": true
+  },
+  "config": {
+    "agents": 5,
+    "alignment": "unaligned",
+    "block_size": 32,
+    "case": "same_order_different_offsets",
+    "mode": "prefill_focus",
+    "nominal_shared_fraction": 0.8,
+    "qps": 2,
+    "seed": 20260731,
+    "tokens_per_agent": 512
+  },
+  "counts": {
+    "prompt_tokens": 2560,
+    "records": 5,
+    "requests": 5,
+    "segments": 40,
+    "shareable_segment_instances": 20,
+    "unique_shared_segment_ids": 4
+  },
+  "generator": "scripts/tokendance_generative_agents.py",
+  "generator_version": "1.2",
+  "observed": {
+    "branch_ids": [
+      "root"
+    ],
+    "cache_domains": [
+      "synthetic-cache-domain:a"
+    ],
+    "prompt_tokens_max": 512,
+    "prompt_tokens_mean": 512.0,
+    "prompt_tokens_min": 512,
+    "round_ids": [
+      "round-000"
+    ],
+    "shareable_fraction_bucket_counts": {
+      "[0.8,0.9)": 5
+    },
+    "shareable_fraction_by_request": {
+      "kmesh-5f23ea6874fafa9e:agent-000": 0.8125,
+      "kmesh-5f23ea6874fafa9e:agent-001": 0.8125,
+      "kmesh-5f23ea6874fafa9e:agent-002": 0.8125,
+      "kmesh-5f23ea6874fafa9e:agent-003": 0.8125,
+      "kmesh-5f23ea6874fafa9e:agent-004": 0.8125
+    },
+    "shareable_fraction_max": 0.8125,
+    "shareable_fraction_mean": 0.8125,
+    "shareable_fraction_min": 0.8125
+  },
+  "observer_expectation": {
+    "batch_group_presence_expected": true,
+    "contract": "kmesh_observer_supported_scope_v1",
+    "required_fallback_counts": {},
+    "serial_paced_group_presence_expected": false,
+    "supported_compatible_pair_count": 10,
+    "supported_eligible_structural_shared_tokens_total": 4160,
+    "supported_group_kinds": [
+      "agent_round"
+    ],
+    "supported_request_count": 5,
+    "supported_state_kinds": [
+      "kv_cache"
+    ]
+  },
+  "oracle": {
+    "aggregate": {
+      "compatible_pair_count": 10,
+      "eligible_prompt_aligned_full_blocks_total": 0,
+      "eligible_segment_relative_full_blocks_total": 110,
+      "eligible_shared_residual_tokens_total": 640,
+      "eligible_structural_shared_tokens_total": 4160,
+      "ordered_shared_prefix_tokens_total": 4160,
+      "pair_count": 10,
+      "raw_prompt_aligned_full_blocks_total": 0,
+      "raw_segment_relative_full_blocks_total": 110,
+      "raw_shared_residual_tokens_total": 640,
+      "raw_structural_shared_tokens_total": 4160,
+      "same_absolute_offset_shared_tokens_total": 0
+    },
+    "compatibility_groups": [
+      {
+        "compatibility_group_id": "compat:ff6dfc1b03d98853",
+        "compatibility_key": {
+          "active_prompt_length": 512,
+          "attention_backend": "reference",
+          "attention_kind": "full_attention",
+          "cache_domain": "synthetic-cache-domain:a",
+          "cache_salt": null,
+          "cached_span": [
+            0,
+            0
+          ],
+          "dtype": "bfloat16",
+          "execution_id": "execution:kmesh-5f23ea6874fafa9e",
+          "group_id": "group:kmesh-5f23ea6874fafa9e",
+          "kv_cache_dtype": "auto",
+          "kv_layout": "paged-kv",
+          "lora_adapter_identity": null,
+          "model_id": "synthetic:qwen2.5",
+          "model_revision": "trace-generator-v1",
+          "pipeline_parallel_size": 1,
+          "prefill_chunk_span": [
+            0,
+            512
+          ],
+          "rope_configuration": "qwen2.5-default",
+          "round_id": "round-000",
+          "tensor_parallel_size": 1,
+          "tokenizer_id_or_revision": "synthetic-token-ids-v1"
+        },
+        "request_ids": [
+          "kmesh-5f23ea6874fafa9e:agent-000",
+          "kmesh-5f23ea6874fafa9e:agent-001",
+          "kmesh-5f23ea6874fafa9e:agent-002",
+          "kmesh-5f23ea6874fafa9e:agent-003",
+          "kmesh-5f23ea6874fafa9e:agent-004"
+        ]
+      }
+    ],
+    "definition": {
+      "eligible": "Raw structural overlap gated by exact compatibility-key equality.",
+      "prompt_aligned_full_blocks": "Matching full blocks wholly inside both absolute prompt spans.",
+      "raw": "Same segment_id and exact emitted token slice; independent of KV values and absolute prompt position.",
+      "segment_relative_full_blocks": "Full block-sized chunks anchored at each matching segment start."
+    },
+    "method": "segment_identity_and_prompt_slices_v1",
+    "pairwise": [
+      {
+        "compatible": true,
+        "eligible_prompt_aligned_full_blocks": 0,
+        "eligible_segment_relative_full_blocks": 11,
+        "eligible_shared_residual_tokens": 64,
+        "eligible_structural_shared_fraction": 0.8125,
+        "eligible_structural_shared_tokens": 416,
+        "left_request_id": "kmesh-5f23ea6874fafa9e:agent-000",
+        "ordered_shared_prefix_tokens": 416,
+        "raw_prompt_aligned_full_blocks": 0,
+        "raw_segment_relative_full_blocks": 11,
+        "raw_shared_residual_tokens": 64,
+        "raw_structural_shared_fraction": 0.8125,
+        "raw_structural_shared_tokens": 416,
+        "right_request_id": "kmesh-5f23ea6874fafa9e:agent-001",
+        "same_absolute_offset_shared_tokens": 0,
+        "shared_segment_ids": [
+          "shared_update:O_1",
+          "shared_update:O_2",
+          "shared_update:O_3",
+          "shared_update:O_4"
+        ]
+      },
+      {
+        "compatible": true,
+        "eligible_prompt_aligned_full_blocks": 0,
+        "eligible_segment_relative_full_blocks": 11,
+        "eligible_shared_residual_tokens": 64,
+        "eligible_structural_shared_fraction": 0.8125,
+        "eligible_structural_shared_tokens": 416,
+        "left_request_id": "kmesh-5f23ea6874fafa9e:agent-000",
+        "ordered_shared_prefix_tokens": 416,
+        "raw_prompt_aligned_full_blocks": 0,
+        "raw_segment_relative_full_blocks": 11,
+        "raw_shared_residual_tokens": 64,
+        "raw_structural_shared_fraction": 0.8125,
+        "raw_structural_shared_tokens": 416,
+        "right_request_id": "kmesh-5f23ea6874fafa9e:agent-002",
+        "same_absolute_offset_shared_tokens": 0,
+        "shared_segment_ids": [
+          "shared_update:O_1",
+          "shared_update:O_2",
+          "shared_update:O_3",
+          "shared_update:O_4"
+        ]
+      },
+      {
+        "compatible": true,
+        "eligible_prompt_aligned_full_blocks": 0,
+        "eligible_segment_relative_full_blocks": 11,
+        "eligible_shared_residual_tokens": 64,
+        "eligible_structural_shared_fraction": 0.8125,
+        "eligible_structural_shared_tokens": 416,
+        "left_request_id": "kmesh-5f23ea6874fafa9e:agent-000",
+        "ordered_shared_prefix_tokens": 416,
+        "raw_prompt_aligned_full_blocks": 0,
+        "raw_segment_relative_full_blocks": 11,
+        "raw_shared_residual_tokens": 64,
+        "raw_structural_shared_fraction": 0.8125,
+        "raw_structural_shared_tokens": 416,
+        "right_request_id": "kmesh-5f23ea6874fafa9e:agent-003",
+        "same_absolute_offset_shared_tokens": 0,
+        "shared_segment_ids": [
+          "shared_update:O_1",
+          "shared_update:O_2",
+          "shared_update:O_3",
+          "shared_update:O_4"
+        ]
+      },
+      {
+        "compatible": true,
+        "eligible_prompt_aligned_full_blocks": 0,
+        "eligible_segment_relative_full_blocks": 11,
+        "eligible_shared_residual_tokens": 64,
+        "eligible_structural_shared_fraction": 0.8125,
+        "eligible_structural_shared_tokens": 416,
+        "left_request_id": "kmesh-5f23ea6874fafa9e:agent-000",
+        "ordered_shared_prefix_tokens": 416,
+        "raw_prompt_aligned_full_blocks": 0,
+        "raw_segment_relative_full_blocks": 11,
+        "raw_shared_residual_tokens": 64,
+        "raw_structural_shared_fraction": 0.8125,
+        "raw_structural_shared_tokens": 416,
+        "right_request_id": "kmesh-5f23ea6874fafa9e:agent-004",
+        "same_absolute_offset_shared_tokens": 0,
+        "shared_segment_ids": [
+          "shared_update:O_1",
+          "shared_update:O_2",
+          "shared_update:O_3",
+          "shared_update:O_4"
+        ]
+      },
+      {
+        "compatible": true,
+        "eligible_prompt_aligned_full_blocks": 0,
+        "eligible_segment_relative_full_blocks": 11,
+        "eligible_shared_residual_tokens": 64,
+        "eligible_structural_shared_fraction": 0.8125,
+        "eligible_structural_shared_tokens": 416,
+        "left_request_id": "kmesh-5f23ea6874fafa9e:agent-001",
+        "ordered_shared_prefix_tokens": 416,
+        "raw_prompt_aligned_full_blocks": 0,
+        "raw_segment_relative_full_blocks": 11,
+        "raw_shared_residual_tokens": 64,
+        "raw_structural_shared_fraction": 0.8125,
+        "raw_structural_shared_tokens": 416,
+        "right_request_id": "kmesh-5f23ea6874fafa9e:agent-002",
+        "same_absolute_offset_shared_tokens": 0,
+        "shared_segment_ids": [
+          "shared_update:O_1",
+          "shared_update:O_2",
+          "shared_update:O_3",
+          "shared_update:O_4"
+        ]
+      },
+      {
+        "compatible": true,
+        "eligible_prompt_aligned_full_blocks": 0,
+        "eligible_segment_relative_full_blocks": 11,
+        "eligible_shared_residual_tokens": 64,
+        "eligible_structural_shared_fraction": 0.8125,
+        "eligible_structural_shared_tokens": 416,
+        "left_request_id": "kmesh-5f23ea6874fafa9e:agent-001",
+        "ordered_shared_prefix_tokens": 416,
+        "raw_prompt_aligned_full_blocks": 0,
+        "raw_segment_relative_full_blocks": 11,
+        "raw_shared_residual_tokens": 64,
+        "raw_structural_shared_fraction": 0.8125,
+        "raw_structural_shared_tokens": 416,
+        "right_request_id": "kmesh-5f23ea6874fafa9e:agent-003",
+        "same_absolute_offset_shared_tokens": 0,
+        "shared_segment_ids": [
+          "shared_update:O_1",
+          "shared_update:O_2",
+          "shared_update:O_3",
+          "shared_update:O_4"
+        ]
+      },
+      {
+        "compatible": true,
+        "eligible_prompt_aligned_full_blocks": 0,
+        "eligible_segment_relative_full_blocks": 11,
+        "eligible_shared_residual_tokens": 64,
+        "eligible_structural_shared_fraction": 0.8125,
+        "eligible_structural_shared_tokens": 416,
+        "left_request_id": "kmesh-5f23ea6874fafa9e:agent-001",
+        "ordered_shared_prefix_tokens": 416,
+        "raw_prompt_aligned_full_blocks": 0,
+        "raw_segment_relative_full_blocks": 11,
+        "raw_shared_residual_tokens": 64,
+        "raw_structural_shared_fraction": 0.8125,
+        "raw_structural_shared_tokens": 416,
+        "right_request_id": "kmesh-5f23ea6874fafa9e:agent-004",
+        "same_absolute_offset_shared_tokens": 0,
+        "shared_segment_ids": [
+          "shared_update:O_1",
+          "shared_update:O_2",
+          "shared_update:O_3",
+          "shared_update:O_4"
+        ]
+      },
+      {
+        "compatible": true,
+        "eligible_prompt_aligned_full_blocks": 0,
+        "eligible_segment_relative_full_blocks": 11,
+        "eligible_shared_residual_tokens": 64,
+        "eligible_structural_shared_fraction": 0.8125,
+        "eligible_structural_shared_tokens": 416,
+        "left_request_id": "kmesh-5f23ea6874fafa9e:agent-002",
+        "ordered_shared_prefix_tokens": 416,
+        "raw_prompt_aligned_full_blocks": 0,
+        "raw_segment_relative_full_blocks": 11,
+        "raw_shared_residual_tokens": 64,
+        "raw_structural_shared_fraction": 0.8125,
+        "raw_structural_shared_tokens": 416,
+        "right_request_id": "kmesh-5f23ea6874fafa9e:agent-003",
+        "same_absolute_offset_shared_tokens": 0,
+        "shared_segment_ids": [
+          "shared_update:O_1",
+          "shared_update:O_2",
+          "shared_update:O_3",
+          "shared_update:O_4"
+        ]
+      },
+      {
+        "compatible": true,
+        "eligible_prompt_aligned_full_blocks": 0,
+        "eligible_segment_relative_full_blocks": 11,
+        "eligible_shared_residual_tokens": 64,
+        "eligible_structural_shared_fraction": 0.8125,
+        "eligible_structural_shared_tokens": 416,
+        "left_request_id": "kmesh-5f23ea6874fafa9e:agent-002",
+        "ordered_shared_prefix_tokens": 416,
+        "raw_prompt_aligned_full_blocks": 0,
+        "raw_segment_relative_full_blocks": 11,
+        "raw_shared_residual_tokens": 64,
+        "raw_structural_shared_fraction": 0.8125,
+        "raw_structural_shared_tokens": 416,
+        "right_request_id": "kmesh-5f23ea6874fafa9e:agent-004",
+        "same_absolute_offset_shared_tokens": 0,
+        "shared_segment_ids": [
+          "shared_update:O_1",
+          "shared_update:O_2",
+          "shared_update:O_3",
+          "shared_update:O_4"
+        ]
+      },
+      {
+        "compatible": true,
+        "eligible_prompt_aligned_full_blocks": 0,
+        "eligible_segment_relative_full_blocks": 11,
+        "eligible_shared_residual_tokens": 64,
+        "eligible_structural_shared_fraction": 0.8125,
+        "eligible_structural_shared_tokens": 416,
+        "left_request_id": "kmesh-5f23ea6874fafa9e:agent-003",
+        "ordered_shared_prefix_tokens": 416,
+        "raw_prompt_aligned_full_blocks": 0,
+        "raw_segment_relative_full_blocks": 11,
+        "raw_shared_residual_tokens": 64,
+        "raw_structural_shared_fraction": 0.8125,
+        "raw_structural_shared_tokens": 416,
+        "right_request_id": "kmesh-5f23ea6874fafa9e:agent-004",
+        "same_absolute_offset_shared_tokens": 0,
+        "shared_segment_ids": [
+          "shared_update:O_1",
+          "shared_update:O_2",
+          "shared_update:O_3",
+          "shared_update:O_4"
+        ]
+      }
+    ]
+  },
+  "schema_version": 1,
+  "trace_file": "trace.jsonl",
+  "trace_sha256": "f6fdaf524c234603c7edefb2e58f9bd50ca4a5d15f3c076b24173ec8cfed3739"
+}

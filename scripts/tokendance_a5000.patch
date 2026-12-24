@@ -17,7 +17,21 @@ diff --git a/contract.py b/contract.py
 diff --git a/native.py b/native.py
 --- a/native.py
 +++ b/native.py
-@@ -51,9 +51,7 @@
+@@ -4,5 +4,6 @@
+ import argparse
+ import os
+ from pathlib import Path
++import shutil
+ import subprocess
+ import sys
+@@ -15,5 +16,6 @@
+     validate_assets,
+     validate_model,
+     validate_sources,
++    validate_trace,
+ )
+ from run import report, settings, trace, write
+@@ -51,9 +53,7 @@
      env = os.environ.copy()
      env.update(
          {
@@ -28,7 +42,7 @@ diff --git a/native.py b/native.py
              "TOKENDANCE_MODEL_DIR": str(model),
              "TOKENDANCE_VLLM_SOURCE": identity["vllm"]["path"],
              "TOKENDANCE_WHEEL_PACKAGE": cfg["WHEEL_PACKAGE"],
-@@ -97,14 +95,19 @@
+@@ -97,14 +97,19 @@
              *map(str, argv),
          ]
          write(output / (label + "-command.json"), command)
@@ -56,6 +70,34 @@ diff --git a/native.py b/native.py
  
      source_args = [
          "--vllm-source",
+@@ -131,16 +136,24 @@
+                 True,
+             )
+         if args.action == "run":
+-            trace(output / "trace")
++            trace_dir = output / "trace"
++            frozen = ROOT / "workload"
++            if pair == "a5000" and frozen.is_dir():
++                trace_dir.mkdir()
++                for name in ("trace.jsonl", "manifest.json", "provenance.json"):
++                    shutil.copyfile(frozen / name, trace_dir / name)
++                validate_trace(trace_dir)
++            else:
++                trace(trace_dir)
+             for index, arm in enumerate(profile()["arms"]):
+                 argv = [
+                     "--arm",
+                     arm,
+                     *source_args,
+                     "--trace",
+-                    output / "trace/trace.jsonl",
++                    trace_dir / "trace.jsonl",
+                     "--manifest",
+-                    output / "trace/manifest.json",
++                    trace_dir / "manifest.json",
+                     "--output-dir",
+                     output / f"arms/{index:02d}-{arm}/artifacts",
+                 ]
 diff --git a/run.py b/run.py
 --- a/run.py
 +++ b/run.py
@@ -71,10 +113,12 @@ diff --git a/run.py b/run.py
 diff --git a/harness/run_online_serial_pic_gate.py b/harness/run_online_serial_pic_gate.py
 --- a/harness/run_online_serial_pic_gate.py
 +++ b/harness/run_online_serial_pic_gate.py
-@@ -96,21 +96,20 @@
+@@ -96,21 +96,23 @@
  
- # Runtime selection changes source and accelerator pins, never the workload
- # or the numerical acceptance policy.
+-# Runtime selection changes source and accelerator pins, never the workload
+-# or the numerical acceptance policy.
++# Runtime selection uses the pinned source, accelerator and workload while
++# retaining the numerical acceptance policy.
 -CURRENT_CUDA = os.environ.get("TOKENDANCE_PROFILE") in ("current-cuda", "rtx4090-cuda")
 -if os.environ.get("TOKENDANCE_PROFILE", "historical") not in (
 -    "historical",
@@ -99,10 +143,13 @@ diff --git a/harness/run_online_serial_pic_gate.py b/harness/run_online_serial_p
 -    )
 -    _current = _profile["rtx4090_cuda" if _source_pair == "rtx4090" else "current_cuda"]
 +    _current = _profile[f"{_source_pair}_cuda"]
++    if _source_pair == "a5000":
++        EXPECTED_TRACE_SHA256 = _profile["trace_sha256"]
++        EXPECTED_MANIFEST_SHA256 = _profile["manifest_sha256"]
      EXPECTED_IMAGE = _current["image"]
      EXPECTED_TARGET_VOLUME = _current["target_volume"]
      EXPECTED_RUNTIME = _current["runtime"]
-@@ -328,6 +327,8 @@
+@@ -328,6 +330,8 @@
              for name in ("lmcache_native", "cuda_ops")
              for path in [Path(importlib.import_module(f"lmcache.{name}").__file__)]
          }

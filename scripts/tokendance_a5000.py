@@ -40,7 +40,7 @@ def write_json(path, value):
         stream.write("\n")
 
 
-def derive_harness(upstream, patch, output, device):
+def derive_harness(upstream, patch, output, device, workload=None):
     assets = json.loads((upstream / "assets.json").read_text())
     for name, expected in assets.items():
         if digest(upstream / name) != expected:
@@ -62,6 +62,34 @@ def derive_harness(upstream, patch, output, device):
     cuda.update(image=None, target_volume=None)
     cuda["runtime"].update(target_volume=None, **device)
     profile["a5000_cuda"] = cuda
+
+    workload_assets = {}
+    if workload is not None:
+        frozen = output / "workload"
+        frozen.mkdir()
+        for name in ("trace.jsonl", "manifest.json", "provenance.json"):
+            relative = f"workload/{name}"
+            target = output / relative
+            shutil.copyfile(workload / name, target)
+            workload_assets[relative] = digest(target)
+        trace_hash = workload_assets["workload/trace.jsonl"]
+        manifest_hash = workload_assets["workload/manifest.json"]
+        manifest = json.loads((frozen / "manifest.json").read_text())
+        provenance = json.loads((frozen / "provenance.json").read_text())
+        if manifest.get("trace_sha256") != trace_hash:
+            raise SystemExit("The workload trace SHA-256 differs from its manifest.")
+        if (provenance.get("trace_sha256"), provenance.get("manifest_sha256")) != (
+            trace_hash, manifest_hash
+        ):
+            raise SystemExit("The workload trace or manifest differs from its provenance.")
+        if (
+            provenance.get("upstream_trace_sha256") != profile["trace_sha256"]
+            or provenance.get("tokenizer_revision") != profile["model_revision"]
+            or provenance.get("tokenizer_sha256") != profile["model_files"]["tokenizer.json"]
+        ):
+            raise SystemExit("The workload provenance differs from the pinned trace or tokenizer.")
+        profile.update(trace_sha256=trace_hash, manifest_sha256=manifest_hash)
+
     profile_path.unlink()
     write_json(profile_path, profile)
 
@@ -74,15 +102,19 @@ def derive_harness(upstream, patch, output, device):
     common.write_text(text.replace(assets[serial], digest(output / serial)))
 
     derived = {name: digest(output / name) for name in assets}
+    derived.update(workload_assets)
     (output / "assets.json").unlink()
     write_json(output / "assets.json", derived)
-    write_json(output / "evidencestore-a5000.json", {
+    receipt = {
         "device": device,
         "upstream_assets_sha256": digest(upstream / "assets.json"),
         "upstream_profile_sha256": assets["profile.json"],
         "derived_profile_sha256": derived["profile.json"],
         "patch_sha256": digest(patch),
-    })
+    }
+    if workload_assets:
+        receipt["workload_assets_sha256"] = workload_assets
+    write_json(output / "evidencestore-a5000.json", receipt)
 
 
 def main():
@@ -94,6 +126,7 @@ def main():
     derive.add_argument("patch", type=Path)
     derive.add_argument("output", type=Path)
     derive.add_argument("device_receipt", type=Path)
+    derive.add_argument("--workload", type=Path)
     args = parser.parse_args()
 
     device = a5000_device()
@@ -109,7 +142,7 @@ def main():
     expected = json.loads(args.device_receipt.read_text())
     if expected != device:
         raise SystemExit(f"GPU differs from the prepared A5000 runtime: {device!r}")
-    derive_harness(args.upstream, args.patch.resolve(), args.output, device)
+    derive_harness(args.upstream, args.patch.resolve(), args.output, device, args.workload)
 
 
 if __name__ == "__main__":

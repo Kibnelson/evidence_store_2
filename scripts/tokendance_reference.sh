@@ -7,9 +7,12 @@ die() {
     exit 1
 }
 
-if [[ $# != 2 || "$2" != /* ]]; then
-    printf 'Usage: %s {cpu|prepare-a5000|run-a5000|prepare-h100|run-h100} ABSOLUTE_WORK_DIR\n' "$0" >&2
+if [[ $# -lt 2 || $# -gt 3 || "$2" != /* ]]; then
+    printf 'Usage: %s {cpu|prepare-a5000|run-a5000|prepare-h100|run-h100} ABSOLUTE_WORK_DIR [--generative-agents]\n' "$0" >&2
     exit 2
+fi
+if [[ $# == 3 && ( "$1" != run-a5000 || "$3" != --generative-agents ) ]]; then
+    die 'Use --generative-agents only with run-a5000.'
 fi
 case "$1" in
     cpu|prepare-a5000|run-a5000|prepare-h100|run-h100) action="$1" ;;
@@ -196,13 +199,20 @@ export TOKENDANCE_VLLM_SOURCE="$source_root/vllm" TOKENDANCE_LMCACHE_SOURCE="$so
 export TOKENDANCE_MODEL_DIR="$model_dir"
 TOKENDANCE_WHEEL_PACKAGE="$("$python" -c 'from pathlib import Path; import sysconfig; print(Path(sysconfig.get_paths()["purelib"]) / "vllm")')"
 export TOKENDANCE_WHEEL_PACKAGE
-attempt="$(mktemp -d "$work/results/$hardware.XXXXXX")"
-printf '%s reference results %s\n' "$hardware" "$attempt"
+attempt_prefix="$hardware"
+workload_args=()
+if [[ $# == 3 ]]; then
+    attempt_prefix=a5000-generative-agents
+    workload_args=(--workload "$project/workloads/tokendance-generative-agents")
+fi
+attempt="$(mktemp -d "$work/results/$attempt_prefix.XXXXXX")"
+printf '%s reference results %s\n' "$attempt_prefix" "$attempt"
 export TOKENDANCE_OUTPUT="$attempt/capture"
 git -C "$project" rev-parse HEAD > "$attempt/evidencestore-commit.txt"
 if [[ "$hardware" == a5000 ]]; then
     "$python" "$project/scripts/tokendance_a5000.py" derive \
-        "$inputs" "$project/scripts/tokendance_a5000.patch" "$attempt/harness" "$runtime/device.json"
+        "$inputs" "$project/scripts/tokendance_a5000.patch" "$attempt/harness" "$runtime/device.json" \
+        "${workload_args[@]}"
     inputs="$attempt/harness"
 fi
 make -C "$knlp" --no-print-directory -j1 -f Makefile.tokendance \
@@ -215,4 +225,4 @@ make -C "$knlp" --no-print-directory -j1 -f Makefile.tokendance \
     test -s report.json
     test -s codec/codec.json
 )
-printf '%s reference passed. Results %s\n' "$hardware" "$attempt/capture"
+printf '%s reference passed. Results %s\n' "$attempt_prefix" "$attempt/capture"

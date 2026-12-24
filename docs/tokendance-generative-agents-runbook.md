@@ -1,0 +1,55 @@
+# TokenDance Smallville replay on one RTX A5000
+
+This replay uses public starting memories from the original Generative Agents project’s Smallville `agent_history_init_n25.csv`. EvidenceStore turns the memories into one frozen All-Gather round with five 512-token prompts. One request seeds KV and four siblings reuse the same 416 tokens at different prompt offsets. The shared blocks are drawn from four public histories to stand in for gathered outputs. The public artifact used here is the simulator’s starter histories. The paper describes a separate replay of application requests. The fixture records the data source, commit, and input hashes. [Original Smallville memories](https://github.com/joonspk-research/generative_agents/blob/fe05a71d3e4ed7d10bf68aa4eda6dd995ec070f4/environment/frontend_server/static_dirs/assets/the_ville/agent_history_init_n25.csv) · [Fixture provenance](../workloads/tokendance-generative-agents/provenance.json)
+
+## 1. Open the GPU shell and checkout
+
+Use an active one-GPU allocation on `gpu-grad-01`. To start from scratch, follow Steps 1 and 2 of the [single-GPU runbook](tokendance-1gpu-runbook.md). An existing A5000 runtime in the same work directory can serve this replay.
+
+## 2. Run the Smallville fixture
+
+Run this in the Slurm GPU shell. Preparation runs only when the A5000 runtime has yet to be built in this work directory.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the RTX A5000 allocation}"
+  cd "$HOME/evidence_store_2_tokendance_1gpu"
+  git pull --ff-only
+
+  work="/home/slurm/llminference/$(id -un)/es2-tokendance-1gpu"
+  if [[ ! -s "$work/a5000/ready" ]]; then
+    bash scripts/tokendance_reference.sh prepare-a5000 "$work"
+  fi
+  bash scripts/tokendance_reference.sh run-a5000 "$work" --generative-agents
+)
+```
+
+## 3. Read the result
+
+Use the attempt path printed under `$work/results/a5000-generative-agents.*`. Read `capture/verified.json` and `capture/report.json` for the eight-case result. The independent verifier checks serial and collective K/V bitwise, requires zero maximum absolute logit difference, and checks request ordering and fallback controls. `capture/codec/codec.json` reports dense and encoded bytes for an offline family round trip.
+
+Figure 11 reports **1.31× at five agents and QPS 1** and a peak of **2.57× at ten agents and QPS 1** for collective versus serial per-request recovery. The paper's evaluation uses an A100 80 GB with Qwen2.5-7B and 14B. Our Smallville correctness replay uses an RTX A5000 with Qwen2.5-0.5B-Instruct and four measured siblings after a seed. Its QPS field describes the fixture. The runner submits a local batch and writes synchronized tensor captures, so this run compares numerical parity. Figure 12’s per-Mirror ratios and this run’s offline whole-family codec ratio use different denominators. GPU validation of the Smallville fixture is pending. [Paper §6.1](https://arxiv.org/html/2604.03143v1#S6.SS1) · [Paper §6.3 and Figure 11](https://arxiv.org/html/2604.03143v1#S6.SS3) · [Paper §6.4 and Figure 12](https://arxiv.org/html/2604.03143v1#S6.SS4)
+
+## Regenerate the frozen inputs
+
+The run command uses the checked-in trace. To regenerate it from the public histories and compare the files, run this from the checkout after preparing the A5000 runtime.
+
+```bash
+(
+  set -euo pipefail
+  work="/home/slurm/llminference/$(id -un)/es2-tokendance-1gpu"
+  fixture="workloads/tokendance-generative-agents"
+  python="$work/a5000/venv/bin/python"
+  stage="$(mktemp -d "$work/smallville-inputs.XXXXXX")"
+  url="$("$python" -c 'import json,sys; print(json.load(open(sys.argv[1]))["source"])' "$fixture/provenance.json")"
+  curl --fail --silent --show-error --location "$url" -o "$stage/histories.csv"
+  PYTHONDONTWRITEBYTECODE=1 "$python" scripts/tokendance_generative_agents.py \
+    "$stage/histories.csv" "$work/a5000/model/tokenizer.json" "$stage/fixture"
+  for file in trace.jsonl manifest.json provenance.json; do
+    cmp "$stage/fixture/$file" "$fixture/$file"
+  done
+)
+```
+
+The converter retains the upstream prompt lengths, shared segment lengths, and offsets. It verifies the input CSV and tokenizer hashes and requires the derived trace's structural overlap oracle to match the upstream fixture. [Generator](../scripts/tokendance_generative_agents.py) · [Dataset license](../workloads/tokendance-generative-agents/LICENSE)
