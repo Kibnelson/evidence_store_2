@@ -11,11 +11,12 @@ git branch --show-current
 bash scripts/tokendance_sources.sh verify
 ```
 
-For a fresh checkout, clone from an EvidenceStore repository that contains the branch.
+For a fresh checkout, clone the branch from EvidenceStore on GitHub.
 
 ```bash
 git clone --depth=1 --single-branch --no-tags \
-  --branch evidence_store_2_tokendance_1gpu "$evidence_store_repo" evidence_store_2_tokendance_1gpu
+  --branch evidence_store_2_tokendance_1gpu \
+  https://github.com/Kibnelson/evidence_store_2.git evidence_store_2_tokendance_1gpu
 cd evidence_store_2_tokendance_1gpu
 bash scripts/tokendance_sources.sh verify
 ```
