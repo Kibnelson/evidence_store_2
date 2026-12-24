@@ -11,3 +11,5 @@ These are the exact tracked trees used by the published current CUDA TokenDance 
 The committed trees live under [checkouts](checkouts). The [pins and commit payloads](upstream) let the [source launcher](../scripts/tokendance_sources.sh) reconstruct each independent detached Git checkout using only objects in this repository. This keeps the reference harness's original commit and clean-tree checks active. Develop changes in a separate local checkout or branch so a clean checkout remains available for the pinned experiment.
 
 [EvidenceStore's runtime wrapper](../scripts/tokendance_reference.sh) runs the upstream Make targets and prepares the pinned wheel, model, and LMCache build around the local checkouts. The H100 runtime downloads locked packages and the pinned model weights during preparation.
+
+For the RTX A5000, EvidenceStore builds the pinned LMCache source for `sm_86` with a private CUDA 13.0 development toolkit. It prepares a separate copy of the harness with an A5000 runtime profile and the original workload and acceptance criteria. [Profile derivation](../scripts/tokendance_a5000.py) · [Harness patch](../scripts/tokendance_a5000.patch)

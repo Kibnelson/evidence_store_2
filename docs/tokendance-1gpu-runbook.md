@@ -2,6 +2,8 @@
 
 This branch runs the `knlp` LocalCPU shared-update experiment. One request seeds KV for shared prompt segments, and four related requests reuse those segments at different token positions. The GPU run compares serial recovery with collective recovery and checks the fallback cases. [Published harness](../third_party/checkouts/knlp/tools/reproduce/tokendance/README.md) · [TokenDance paper](https://arxiv.org/pdf/2604.03143)
 
+Use Steps 1–4 for the RTX A5000 on `gpu-grad-01`. Step 5 reproduces the published H100 profile on compatible hardware.
+
 ## 1. Check out the EvidenceStore branch
 
 Open a checkout of `evidence_store_2_tokendance_1gpu` on a filesystem accessible from your compute environment. If the branch is already checked out locally, run the verification from that directory. The launchers recreate three detached local checkouts under `$work/sources` without fetching component repositories. [Source pins](../third_party/upstream/sources.tsv)
@@ -11,9 +13,10 @@ git branch --show-current
 bash scripts/tokendance_sources.sh verify
 ```
 
-For a fresh checkout, clone the branch from EvidenceStore on GitHub.
+For a fresh checkout on the Slurm login node, clone the branch into your home directory so the GPU node can access it.
 
 ```bash
+cd "$HOME"
 git clone --depth=1 --single-branch --no-tags \
   --branch evidence_store_2_tokendance_1gpu \
   https://github.com/Kibnelson/evidence_store_2.git evidence_store_2_tokendance_1gpu
@@ -23,16 +26,16 @@ bash scripts/tokendance_sources.sh verify
 
 ## 2. Validate the CPU trace
 
-Run from the checkout with Python 3.10 or newer and GNU Make. Set `work` to an absolute, writable directory outside the checkout. Use the same path in both shells if you want to keep the CPU and GPU outputs together. On the cluster, the shared directory below can be reused across allocations. Locally, use a path such as `$HOME/es2-tokendance-1gpu`.
+Run from the checkout with Python 3.10 or newer and GNU Make. Set `work` to an absolute, writable directory outside the checkout. The CPU check can run on the login node or locally without a GPU allocation.
 
 ```bash
-work="/home/slurm/llminference/$(id -un)/es2-tokendance-1gpu"
+work="$HOME/es2-tokendance-cpu"
 bash scripts/tokendance_reference.sh cpu "$work"
 ```
 
 The CPU result validates the exact five-request trace and its overlap oracle. Its `result.json` records `kind: synthetic_trace_only` and `executed_kv_reuse: false`.
 
-## 3. Allocate one H100 and prepare the runtime
+## 3. Allocate one RTX A5000 on gpu-grad-01
 
 ### Open a login-node session
 
@@ -44,9 +47,56 @@ tmux new-session -A -s es2-tokendance-1gpu
 
 To detach, press `Ctrl+B`, then `d`. To return, reconnect to the same login node and run `tmux attach-session -t es2-tokendance-1gpu`.
 
+### Open the GPU allocation
+
+On `teach-node-09`, run this inside tmux or in your login shell. The request uses one node, one task, and **one GPU** for up to 12 hours.
+
+```bash
+module load slurm &&
+  srun -p all -A oana2026 -q research12h \
+    --nodes=1 --ntasks=1 --nodelist=gpu-grad-01 --gpus=1 \
+    --cpus-per-task=16 --mem=48G --time=12:00:00 --pty /bin/bash -l
+```
+
+Inside the allocation, check the host, job, and card. The A5000 profile requires exactly one CUDA-visible NVIDIA RTX A5000 with compute capability 8.6.
+
+```bash
+printf 'Host %s | job %s | CUDA_VISIBLE_DEVICES=%s\n' \
+  "$(hostname -s)" "${SLURM_JOB_ID:?Run inside the Slurm allocation}" "${CUDA_VISIBLE_DEVICES:-unset}"
+nvidia-smi --query-gpu=name,memory.total,compute_cap,driver_version --format=csv
+```
+
+## 4. Build and run TokenDance on the RTX A5000
+
+Run both commands inside the allocation. The build uses Git, GNU Make, Python 3, `uv`, a C++ compiler, and the libnuma development files available on the node. It installs the locked Python environment and a private CUDA 13.0.3 development toolkit under `$work/a5000`. It checks BF16 on the current card, records the exact memory PyTorch reports, builds LMCache for `sm_86`, and verifies the pinned vLLM wheel and model files.
+
+```bash
+cd "$HOME/evidence_store_2_tokendance_1gpu"
+work="/home/slurm/llminference/$(id -un)/es2-tokendance-1gpu"
+bash scripts/tokendance_reference.sh prepare-a5000 "$work"
+```
+
+After `a5000 reference runtime ready`, run the eight-case suite.
+
+```bash
+bash scripts/tokendance_reference.sh run-a5000 "$work"
+```
+
+The suite uses the published workload and numerical acceptance criteria. It derives the A5000 profile in a per-run copy of the harness, under `$work/results/a5000.*/harness`. That profile requires the GPU name, architecture, and exact memory recorded during preparation with the same locked package and vLLM extension checks. [EvidenceStore A5000 patch](../scripts/tokendance_a5000.patch)
+
+### Review the capture
+
+The command prints the attempt directory. The run passes when all eight cases and the independent verifier complete. Review `capture/verified.json`, `capture/report.json`, and `capture/codec/codec.json`. The case logs and `capture/failure.json` provide diagnostics when a run fails. The verifier requires bitwise serial and collective K/V agreement, zero maximum absolute logit difference, and passing fallback controls. The synchronized captures are for correctness.
+
+The A5000 profile awaits its first full GPU qualification. A CPU trace pass verifies the workload and does not establish GPU recovery.
+
+## 5. Published H100 profile
+
+Use the same checkout from Steps 1–2. You can reuse the optional login-node tmux setup in Step 3.
+
 ### Request exactly one H100
 
-From the login shell, load Slurm and find a node and partition with an H100 that matches the published profile. The profile expects one visible `sm_90` GPU with 85,017,493,504 bytes reported by PyTorch. The RTX A5000 on `gpu-grad-01` requires a separate profile.
+From the login shell, load Slurm and find a node and partition with an H100 that matches the published profile. The profile expects one visible `sm_90` GPU with 85,017,493,504 bytes reported by PyTorch. For the RTX A5000 use Steps 3–4.
 
 ```bash
 module load slurm
@@ -87,7 +137,7 @@ bash scripts/tokendance_reference.sh prepare-h100 "$work"
 
 Preparation uses the committed component sources, installs the locked binary packages, builds the LMCache native extension, and downloads the pinned model files. H100 execution uses the verified local model files.
 
-## 4. Run and review the eight GPU cases
+### Run and review the eight GPU cases
 
 In the same image and checkout with the same `work` and `KMESH_IMAGE_DIGEST` values, run the complete reference harness.
 
@@ -97,6 +147,6 @@ bash scripts/tokendance_reference.sh run-h100 "$work"
 
 The cases are full recomputation, serial recovery, collective recovery in forward and reverse order, cold miss, zero sharing, incompatible grouping, and injected sibling failure. Check for a successful exit and review `verified.json`, `SHA256SUMS`, and `report.json` alongside the preflight and case artifacts. If the command exits with an error, check `failure.json` and the captured step logs. The independent verifier requires bitwise serial and collective K/V agreement and zero maximum absolute logit difference. The full-recomputation comparison is a separate numerical diagnostic. `codec/codec.json` reports the offline Master–Mirror round trip and encoded size. The harness synchronizes the GPU and saves tensors, so its timings are diagnostic.
 
-## RTX A5000 and 1P+3D status
+## 1P+3D status
 
-RTX A5000 (`sm_86`) needs a separately qualified single-GPU profile. The published RTX 4090 (`sm_89`) profile uses other fork pins and GPU geometry. This branch packages the current H100 pair. The 1P+3D experiment is pending and would apply collective recovery on the prefill worker before testing the NIXL handoff to three decoders.
+This branch runs one colocated GPU. A future 1P+3D experiment would exercise collective recovery on the prefill worker and test KV handoff to three decoders.

@@ -1,0 +1,113 @@
+diff --git a/contract.py b/contract.py
+--- a/contract.py
++++ b/contract.py
+@@ -33,7 +33,11 @@
+ 
+ def cuda_profile(pair="current"):
+     """Select explicit hardware/runtime pins without changing old captures."""
+-    keys = {"current": "current_cuda", "rtx4090": "rtx4090_cuda"}
++    keys = {
++        "current": "current_cuda",
++        "rtx4090": "rtx4090_cuda",
++        "a5000": "a5000_cuda",
++    }
+     if pair not in keys:
+         raise ValueError("source pair has no native CUDA runtime profile")
+     return profile()[keys[pair]]
+diff --git a/native.py b/native.py
+--- a/native.py
++++ b/native.py
+@@ -51,9 +51,7 @@
+     env = os.environ.copy()
+     env.update(
+         {
+-            "TOKENDANCE_PROFILE": (
+-                "current-cuda" if pair == "current" else "rtx4090-cuda"
+-            ),
++            "TOKENDANCE_PROFILE": f"{pair}-cuda",
+             "TOKENDANCE_MODEL_DIR": str(model),
+             "TOKENDANCE_VLLM_SOURCE": identity["vllm"]["path"],
+             "TOKENDANCE_WHEEL_PACKAGE": cfg["WHEEL_PACKAGE"],
+diff --git a/run.py b/run.py
+--- a/run.py
++++ b/run.py
+@@ -343,7 +343,7 @@
+     parser.add_argument("--output", type=Path)
+     parser.add_argument("--bundle", type=Path)
+     parser.add_argument(
+-        "--source-pair", choices=["dated", "reference", "current", "rtx4090"]
++        "--source-pair", choices=["dated", "reference", "current", "rtx4090", "a5000"]
+     )
+     args = parser.parse_args()
+     cfg = settings(args.config)
+diff --git a/harness/run_online_serial_pic_gate.py b/harness/run_online_serial_pic_gate.py
+--- a/harness/run_online_serial_pic_gate.py
++++ b/harness/run_online_serial_pic_gate.py
+@@ -96,21 +96,20 @@
+ 
+ # Runtime selection changes source and accelerator pins, never the workload
+ # or the numerical acceptance policy.
+-CURRENT_CUDA = os.environ.get("TOKENDANCE_PROFILE") in ("current-cuda", "rtx4090-cuda")
+-if os.environ.get("TOKENDANCE_PROFILE", "historical") not in (
+-    "historical",
+-    "current-cuda",
+-    "rtx4090-cuda",
+-):
++_profile_name = os.environ.get("TOKENDANCE_PROFILE", "historical")
++_source_pair = {
++    "current-cuda": "current",
++    "rtx4090-cuda": "rtx4090",
++    "a5000-cuda": "a5000",
++}.get(_profile_name)
++CURRENT_CUDA = _source_pair is not None
++if _profile_name != "historical" and not CURRENT_CUDA:
+     raise RuntimeError("unknown TokenDance runtime profile")
+ if CURRENT_CUDA:
+     _profile = json.loads(
+         Path(__file__).resolve().parents[1].joinpath("profile.json").read_text()
+     )
+-    _source_pair = (
+-        "rtx4090" if os.environ["TOKENDANCE_PROFILE"] == "rtx4090-cuda" else "current"
+-    )
+-    _current = _profile["rtx4090_cuda" if _source_pair == "rtx4090" else "current_cuda"]
++    _current = _profile[f"{_source_pair}_cuda"]
+     EXPECTED_IMAGE = _current["image"]
+     EXPECTED_TARGET_VOLUME = _current["target_volume"]
+     EXPECTED_RUNTIME = _current["runtime"]
+@@ -328,6 +327,8 @@
+             for name in ("lmcache_native", "cuda_ops")
+             for path in [Path(importlib.import_module(f"lmcache.{name}").__file__)]
+         }
++    if _source_pair == "a5000":
++        runtime["device_name"] = properties.name
+     observed = {name: runtime.get(name) for name in EXPECTED_RUNTIME}
+     if observed != EXPECTED_RUNTIME:
+         raise GateError(
+diff --git a/harness/verify_online_collective_lockstep_gate.py b/harness/verify_online_collective_lockstep_gate.py
+--- a/harness/verify_online_collective_lockstep_gate.py
++++ b/harness/verify_online_collective_lockstep_gate.py
+@@ -3367,7 +3367,7 @@
+         )
+     parser.add_argument(
+         "--source-pair",
+-        choices=["dated", "reference", "current", "rtx4090"],
++        choices=["dated", "reference", "current", "rtx4090", "a5000"],
+         default="dated",
+     )
+     parser.add_argument("--output", required=True, type=Path)
+@@ -3382,12 +3382,13 @@
+     paths = {arm: getattr(args, arm) for arm in ARMS}
+     results = {arm: _load(path, arm) for arm, path in paths.items()}
+ 
++    native_cuda = args.source_pair in ("current", "rtx4090", "a5000")
+     for result in results.values():
+         validate_sources(result["source"], args.source_pair)
+-        if args.source_pair in ("current", "rtx4090"):
++        if native_cuda:
+             validate_current_runtime(result["runtime"], args.source_pair)
+     baseline_identity = _identity(results["ordinary"])
+-    if args.source_pair in ("current", "rtx4090"):
++    if native_cuda:
+         compiled = results["ordinary"]["runtime"]["lmcache_compiled_extensions"]
+         if set(compiled) != {"lmcache_native", "cuda_ops"} or any(
+             item["runtime"].get("lmcache_compiled_extensions") != compiled
