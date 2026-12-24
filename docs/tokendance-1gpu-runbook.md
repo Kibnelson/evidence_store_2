@@ -34,12 +34,43 @@ The CPU result validates the exact five-request trace and its overlap oracle. It
 
 ## 3. Allocate one H100 and prepare the runtime
 
-Run the current CUDA profile with exactly one visible H100 (`sm_90`, 85,017,493,504 bytes reported by PyTorch). From the Slurm login node, use `module load slurm` and `sinfo -N -o '%N %P %G %f'` to find a compatible node and partition. Request one GPU on that H100 node using your site's account and QoS settings. This example assumes that `h100_node` and `h100_partition` are set to the site values.
+### Open a login-node session
+
+A tmux session is optional. Use it if you want the interactive Slurm session to stay open when your SSH connection drops. Start tmux on the login node before requesting the GPU.
 
 ```bash
-srun -p "$h100_partition" -N 1 -w "$h100_node" \
-  --gpus=1 -c 16 --mem=48G -t 12:00:00 --pty /bin/bash -l
+tmux new-session -A -s es2-tokendance-1gpu
 ```
+
+To detach, press `Ctrl+B`, then `d`. To return, reconnect to the same login node and run `tmux attach-session -t es2-tokendance-1gpu`.
+
+### Request exactly one H100
+
+From the login shell, load Slurm and find a node and partition with an H100 that matches the published profile. The profile expects one visible `sm_90` GPU with 85,017,493,504 bytes reported by PyTorch. The RTX A5000 on `gpu-grad-01` requires a separate profile.
+
+```bash
+module load slurm
+sinfo -N -o '%N %P %G %f'
+```
+
+Set `h100_node` and `h100_partition` from that listing. If your site requires an account and QoS, include the values approved for the H100 partition. The request below allocates one GPU on one node for up to 12 hours.
+
+```bash
+srun --partition="${h100_partition:?Set the H100 partition}" \
+  --nodelist="${h100_node:?Set the H100 node}" \
+  --nodes=1 --ntasks=1 --gpus=1 --cpus-per-task=16 \
+  --mem=48G --time=12:00:00 --pty /bin/bash -l
+```
+
+In the new GPU shell, check the job ID and GPU model before preparing the runtime.
+
+```bash
+printf 'Host %s | job %s | CUDA_VISIBLE_DEVICES=%s\n' \
+  "$(hostname -s)" "${SLURM_JOB_ID:?Run inside the Slurm allocation}" "${CUDA_VISIBLE_DEVICES:-unset}"
+nvidia-smi --query-gpu=name,memory.total,compute_cap --format=csv
+```
+
+### Prepare the pinned CUDA runtime
 
 Inside the allocation, start the pinned OCI image with GPU support using the cluster's container runtime. Make the checkout and `work` directory visible at the same paths for prep and execution. The image needs Git, GNU Make, Python 3, `uv`, a GCC/C++ toolchain, libnuma development headers, and the CUDA 13.0 compiler, development headers, and CCCL headers. Set `CUDA_HOME` to that toolkit path. The H100 profile pins Python 3.13.15, PyTorch `2.13.0+cu130`, the vLLM wheel and extension digests, and `Qwen/Qwen2.5-0.5B-Instruct` at `7ae557604adf67be50417f59c2c2f167def9a775`. [Runtime and model pins](../third_party/checkouts/knlp/tools/reproduce/tokendance/profile.json)
 
