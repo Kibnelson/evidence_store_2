@@ -6,10 +6,11 @@ Use Steps 1–4 for the RTX A5000 on `gpu-grad-01`. Step 5 reproduces the publis
 
 ## 1. Check out the EvidenceStore branch
 
-Open a checkout of `evidence_store_2_tokendance_1gpu` on a filesystem accessible from your compute environment. If the branch is already checked out locally, run the verification from that directory. The launchers recreate three detached local checkouts under `$work/sources` without fetching component repositories. [Source pins](../third_party/upstream/sources.tsv)
+Open a checkout of `evidence_store_2_tokendance_1gpu` on a filesystem accessible from your compute environment. If you already cloned the branch from GitHub, update it and verify the tracked sources from that checkout. The launchers recreate three detached local checkouts under `$work/sources` without fetching component repositories. [Source pins](../third_party/upstream/sources.tsv)
 
 ```bash
 git branch --show-current
+git pull --ff-only
 bash scripts/tokendance_sources.sh verify
 ```
 
