@@ -63,6 +63,28 @@ Use the saved capture to reproduce the independent comparison on the CPU inside 
 )
 ```
 
+## Measure Master–Mirror storage on the saved capture
+
+Use the four verified recovered KV tensors from collective forward. One becomes the dense Master and three become Mirrors. The measurement tries each member as Master, reports the codec size for each choice, and decodes the smallest family to verify bitwise recovery. It uses the saved capture and runs on the CPU inside the allocation.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the Slurm allocation}"
+  cd "$HOME/evidence_store_2_tokendance_1gpu"
+  git pull --ff-only
+  work="/home/slurm/llminference/$(id -un)/es2-tokendance-1gpu"
+  attempt="$work/results/a5000-generative-agents.6Nq1UM"
+  CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=2 PYTHONDONTWRITEBYTECODE=1 "$work/a5000/venv/bin/python" \
+    scripts/tokendance_compare_smallville.py "$attempt" \
+    --measure-family "$work/a5000/sources/lmcache" | tee "$attempt/master-mirror.json"
+)
+```
+
+The `master_mirror` report shows dense and encoded bytes for the whole family, the bytes attributable to each Mirror, and how many aligned 32-token shared blocks contain changed K or V values. The codec counts and stores changed rows separately for K and V. The 32-token count is a separate diagnostic. The tensors contain the serving model's position-rotated keys, and the measurement aligns shared spans by content while retaining the captured values.
+
+The four dense caches total **24 MiB**. The codec keeps one full Master and 96 private token rows per Mirror. Even with zero shared differences and zero metadata, this layout can compress a single Mirror by at most **5.33×** and the whole four-cache family by at most **2.56×**. Figure 12's **11.2× and 17.5×** are per-Mirror ratios from a longer GenerativeAgents round with a different model and storage implementation. The offline measurement leaves the eight-case gate result in place. [TokenDance Figure 12](https://arxiv.org/html/2604.03143v1#S6.SS4)
+
 ## Regenerate the frozen inputs
 
 The run command uses the checked-in trace. To regenerate it from the public histories and compare the files, run this from the checkout after preparing the A5000 runtime.

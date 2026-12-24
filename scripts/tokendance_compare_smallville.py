@@ -36,7 +36,7 @@ def generated_outputs(tokens):
     return {sequence: (row["request"], row["output"]) for sequence, row in tokens.items()}
 
 
-def compare(capture, verifier, pins, assets):
+def compare(capture, verifier, pins, assets, lmcache_source=None):
     paths = {
         arm: capture / "arms" / f"{index:02d}-{arm}" / "artifacts/result.json"
         for index, arm in enumerate(REFERENCE_ARMS)
@@ -79,7 +79,8 @@ def compare(capture, verifier, pins, assets):
     forward_masks = verifier._mask_map_from_group(forward)
     reverse_masks = verifier._mask_map_from_group(reverse)
     same_masks = len(serial_masks) == 4 and serial_masks == forward_masks == reverse_masks
-    order_stable = verifier._semantic_group(forward) == verifier._semantic_group(reverse)
+    semantic = verifier._semantic_group(forward)
+    order_stable = semantic == verifier._semantic_group(reverse)
     serial_tokens = generated_outputs(tokens["serial_oracle"])
     same_tokens = all(
         serial_tokens == generated_outputs(tokens[arm])
@@ -93,7 +94,7 @@ def compare(capture, verifier, pins, assets):
         families["ordinary"], families["serial_oracle"], families["collective_forward"]
     )
     members = numerical["members"]
-    return {
+    report = {
         "comparison": "serial-versus-collective recovery",
         "scope": "four completed recovery cases, excluding the full eight-case verdict",
         "verified_arms": {arm: verifier._sha256(path) for arm, path in paths.items()},
@@ -116,6 +117,17 @@ def compare(capture, verifier, pins, assets):
         ),
         "partition_failure": partition_failure(capture, verifier, tokens),
     }
+    if lmcache_source is not None:
+        if not report["recovery_comparison_pass"]:
+            raise ValueError("The offline family measurement requires verified serial and collective recovery parity.")
+        from contract import source_identity
+        from tokendance_measure_family import measure_family
+
+        report["master_mirror"] = measure_family(
+            families["collective_forward"], semantic, lmcache_source,
+            pins["source_pairs"]["a5000"]["lmcache"], source_identity,
+        )
+    return report
 
 
 def partition_failure(capture, verifier, tokens):
@@ -153,6 +165,12 @@ def partition_failure(capture, verifier, tokens):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("attempt", type=Path)
+    parser.add_argument(
+        "--measure-family",
+        type=Path,
+        metavar="PINNED_LMCACHE_SOURCE",
+        help="measure offline Master–Mirror storage from the verified forward capture",
+    )
     args = parser.parse_args()
     attempt = args.attempt.resolve()
     if not (attempt / "capture/trace/provenance.json").is_file():
@@ -168,7 +186,7 @@ def main():
     provenance = attempt / "capture/trace/provenance.json"
     if verifier._sha256(provenance) != assets["workload/provenance.json"]:
         raise ValueError("Captured workload provenance differs from the harness asset.")
-    report = compare(attempt / "capture", verifier, profile(), assets)
+    report = compare(attempt / "capture", verifier, profile(), assets, args.measure_family)
     print(json.dumps(report, indent=2, sort_keys=True))
 
 
