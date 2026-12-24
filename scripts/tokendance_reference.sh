@@ -78,7 +78,8 @@ if [[ "$hardware" == h100 ]]; then
 else
     unset KMESH_IMAGE_DIGEST KMESH_TARGET_VOLUME
     export CUDA_HOME="$runtime/toolkit/nvidia/cu13"
-    export CPATH="$CUDA_HOME/include/cccl:$CUDA_HOME/include${CPATH:+:$CPATH}"
+    wheel_cuda_include="$runtime/venv/lib/python3.13/site-packages/nvidia/cu13/include"
+    export CPATH="$CUDA_HOME/include/cccl:$CUDA_HOME/include:$wheel_cuda_include${CPATH:+:$CPATH}"
     cuda_arch=8.6
     source_pair=a5000
 fi
@@ -132,11 +133,13 @@ if [[ "$action" == prepare-* ]]; then
     else
         export CPATH="$runtime/venv/lib/python3.13/site-packages/nvidia/cu13/include${CPATH:+:$CPATH}"
     fi
+    build_log="$(mktemp "$work/results/$hardware-build.XXXXXX")"
+    printf 'LMCache build log %s\n' "$build_log"
     (
         cd "$source_root/lmcache"
         TORCH_CUDA_ARCH_LIST="$cuda_arch" MAX_JOBS="${MAX_JOBS:-4}" NVCC_THREADS="${NVCC_THREADS:-1}" \
             SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0 "$python" setup.py build_ext --inplace
-    )
+    ) 2>&1 | tee "$build_log"
 
     "$python" - "$inputs" "$source_root/vllm" "$runtime/model" <<'PY'
 from pathlib import Path

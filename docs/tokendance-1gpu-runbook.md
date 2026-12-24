@@ -79,6 +79,8 @@ work="/home/slurm/llminference/$(id -un)/es2-tokendance-1gpu"
 bash scripts/tokendance_reference.sh prepare-a5000 "$work"
 ```
 
+The build prints and saves its compiler log under `$work/results/a5000-build.*`. If compilation fails, read the first compiler diagnostic in that file. You can rerun preparation in the same work directory to reuse the environment and completed build objects.
+
 After `a5000 reference runtime ready`, run the eight-case suite.
 
 ```bash
