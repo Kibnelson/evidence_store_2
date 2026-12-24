@@ -70,7 +70,12 @@ fi
 
 if [[ "$hardware" == h100 ]]; then
     : "${CUDA_HOME:?Set CUDA_HOME to the pinned CUDA 13.0 toolkit}"
-    expected_image="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["current_cuda"]["image"])' "$inputs/profile.json")"
+    read -r expected_image model_revision <<< "$(python3 -c '
+import json, sys
+pins = json.load(open(sys.argv[1]))
+print(pins["current_cuda"]["image"], pins["model_revision"])
+' "$inputs/profile.json")"
+    model_dir="/scratch/hf/hub/models--Qwen--Qwen2.5-0.5B-Instruct/snapshots/$model_revision"
     [[ "${KMESH_IMAGE_DIGEST:-}" == "$expected_image" ]] ||
         die "Launch the pinned OCI image and set KMESH_IMAGE_DIGEST to $expected_image."
     cuda_arch=9.0
@@ -82,6 +87,7 @@ else
     export CPATH="$CUDA_HOME/include/cccl:$CUDA_HOME/include:$wheel_cuda_include${CPATH:+:$CPATH}"
     cuda_arch=8.6
     source_pair=a5000
+    model_dir="$runtime/model"
 fi
 python="$runtime/venv/bin/python"
 profile_id="$(git hash-object "$inputs/profile.json")"
@@ -141,7 +147,7 @@ if [[ "$action" == prepare-* ]]; then
             SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0 "$python" setup.py build_ext --inplace
     ) 2>&1 | tee "$build_log"
 
-    "$python" - "$inputs" "$source_root/vllm" "$runtime/model" <<'PY'
+    "$python" - "$inputs" "$source_root/vllm" "$model_dir" <<'PY'
 from pathlib import Path
 import sys
 import sysconfig
@@ -187,7 +193,7 @@ check_toolkit
 export PATH="$CUDA_HOME/bin:$runtime/venv/bin:$PATH"
 export TOKENDANCE_MODE=cuda TOKENDANCE_SOURCE_PAIR="$source_pair"
 export TOKENDANCE_VLLM_SOURCE="$source_root/vllm" TOKENDANCE_LMCACHE_SOURCE="$source_root/lmcache"
-export TOKENDANCE_MODEL_DIR="$runtime/model"
+export TOKENDANCE_MODEL_DIR="$model_dir"
 TOKENDANCE_WHEEL_PACKAGE="$("$python" -c 'from pathlib import Path; import sysconfig; print(Path(sysconfig.get_paths()["purelib"]) / "vllm")')"
 export TOKENDANCE_WHEEL_PACKAGE
 attempt="$(mktemp -d "$work/results/$hardware.XXXXXX")"

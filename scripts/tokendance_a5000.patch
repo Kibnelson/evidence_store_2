@@ -28,6 +28,34 @@ diff --git a/native.py b/native.py
              "TOKENDANCE_MODEL_DIR": str(model),
              "TOKENDANCE_VLLM_SOURCE": identity["vllm"]["path"],
              "TOKENDANCE_WHEEL_PACKAGE": cfg["WHEEL_PACKAGE"],
+@@ -97,14 +95,19 @@
+             *map(str, argv),
+         ]
+         write(output / (label + "-command.json"), command)
+-        with (output / (label + ".log")).open("x") as stream:
+-            subprocess.run(
+-                command,
+-                env=step_env,
+-                stdout=stream,
+-                stderr=subprocess.STDOUT,
+-                check=True,
+-            )
++        log = output / (label + ".log")
++        try:
++            with log.open("x") as stream:
++                subprocess.run(
++                    command,
++                    env=step_env,
++                    stdout=stream,
++                    stderr=subprocess.STDOUT,
++                    check=True,
++                )
++        except subprocess.CalledProcessError:
++            print(f"{label} failed. See {log}", file=sys.stderr, flush=True)
++            raise
+ 
+     source_args = [
+         "--vllm-source",
 diff --git a/run.py b/run.py
 --- a/run.py
 +++ b/run.py
@@ -111,3 +139,21 @@ diff --git a/harness/verify_online_collective_lockstep_gate.py b/harness/verify_
          compiled = results["ordinary"]["runtime"]["lmcache_compiled_extensions"]
          if set(compiled) != {"lmcache_native", "cuda_ops"} or any(
              item["runtime"].get("lmcache_compiled_extensions") != compiled
+diff --git a/harness/bootstrap.py b/harness/bootstrap.py
+--- a/harness/bootstrap.py
++++ b/harness/bootstrap.py
+@@ -21,6 +21,14 @@
+     sys.modules["vllm"] = module
+     spec.loader.exec_module(module)
+     script = Path(__file__).with_name(sys.argv[1])
++    if os.environ.get("TOKENDANCE_PROFILE") == "a5000-cuda" and script.name in (
++        "preflight_resolved_profile.py",
++        "run_online_collective_lockstep_gate.py",
++    ):
++        from vllm.v1.kmesh import config as kmesh_config
++
++        # native.py validates the snapshot against all pinned file digests.
++        kmesh_config.KMESH_SERIAL_PIC_V1_MODEL_PATH = os.environ["TOKENDANCE_MODEL_DIR"]
+     sys.argv = [str(script), *sys.argv[2:]]
+     runpy.run_path(str(script), run_name="__main__")
+ 

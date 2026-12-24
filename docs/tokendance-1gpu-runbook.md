@@ -87,11 +87,11 @@ After `a5000 reference runtime ready`, run the eight-case suite.
 bash scripts/tokendance_reference.sh run-a5000 "$work"
 ```
 
-The suite uses the published workload and numerical acceptance criteria. It derives the A5000 profile in a per-run copy of the harness, under `$work/results/a5000.*/harness`. That profile requires the GPU name, architecture, and exact memory recorded during preparation with the same locked package and vLLM extension checks. [EvidenceStore A5000 patch](../scripts/tokendance_a5000.patch)
+The suite uses the published workload and numerical acceptance criteria. It derives the A5000 profile in a per-run copy of the harness, under `$work/results/a5000.*/harness`. That profile requires the GPU name, architecture, and exact memory recorded during preparation with the same locked package and vLLM extension checks. Its launcher points KMesh's model, tokenizer, and served model name checks at the verified snapshot under `$work/a5000/model`. The pinned revision and hashes of all seven model files are verified before the cases start. [EvidenceStore A5000 patch](../scripts/tokendance_a5000.patch)
 
 ### Review the capture
 
-The command prints the attempt directory. The run passes when all eight cases and the independent verifier complete. Review `capture/verified.json`, `capture/report.json`, and `capture/codec/codec.json`. The case logs and `capture/failure.json` provide diagnostics when a run fails. The verifier requires bitwise serial and collective K/V agreement, zero maximum absolute logit difference, and passing fallback controls. The synchronized captures are for correctness.
+The command prints the attempt directory. The run passes when all eight cases and the independent verifier complete. Review `capture/verified.json`, `capture/report.json`, and `capture/codec/codec.json`. On failure, the launcher prints the failing stage and its log path. Preflight errors appear in `capture/preflight.log`. The verifier requires bitwise serial and collective K/V agreement, zero maximum absolute logit difference, and passing fallback controls. The synchronized captures are for correctness.
 
 The A5000 profile awaits its first full GPU qualification. A CPU trace pass verifies the workload and does not establish GPU recovery.
 
@@ -127,7 +127,7 @@ nvidia-smi --query-gpu=name,memory.total,compute_cap --format=csv
 
 ### Prepare the pinned CUDA runtime
 
-Inside the allocation, start the pinned OCI image with GPU support using the cluster's container runtime. Make the checkout and `work` directory visible at the same paths for prep and execution. The image needs Git, GNU Make, Python 3, `uv`, a GCC/C++ toolchain, libnuma development headers, and the CUDA 13.0 compiler, development headers, and CCCL headers. Set `CUDA_HOME` to that toolkit path. The H100 profile pins Python 3.13.15, PyTorch `2.13.0+cu130`, the vLLM wheel and extension digests, and `Qwen/Qwen2.5-0.5B-Instruct` at `7ae557604adf67be50417f59c2c2f167def9a775`. [Runtime and model pins](../third_party/checkouts/knlp/tools/reproduce/tokendance/profile.json)
+Inside the allocation, start the pinned OCI image with GPU support using the cluster's container runtime. Make the checkout and `work` directory visible at the same paths for prep and execution. Provide writable storage at `/scratch/hf` inside the image for the snapshot path required by the published profile. The image needs Git, GNU Make, Python 3, `uv`, a GCC/C++ toolchain, libnuma development headers, and the CUDA 13.0 compiler, development headers, and CCCL headers. Set `CUDA_HOME` to that toolkit path. The H100 profile pins Python 3.13.15, PyTorch `2.13.0+cu130`, the vLLM wheel and extension digests, and `Qwen/Qwen2.5-0.5B-Instruct` at `7ae557604adf67be50417f59c2c2f167def9a775`. [Runtime and model pins](../third_party/checkouts/knlp/tools/reproduce/tokendance/profile.json)
 
 From the checkout inside the image, run the following. `KMESH_IMAGE_DIGEST` declares the image reference to the harness. Launch the actual pinned image through the site's container runtime.
 
