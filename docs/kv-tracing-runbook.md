@@ -2,6 +2,13 @@
 
 Use the `evidence_store_2_upstream_pd_mp_per_engine_blend_trace_test` deployment branch and the separate `evidence_store_kv_tracing` tools branch. The original Blend branch remains the reference. The test checkout inherits its vLLM and LMCache source snapshots, standalone router with round robin, and prefill-side Blend model and connector.
 
+| Component | v4 plan examples | Experimental source |
+| --- | --- | --- |
+| vLLM | v0.32.0 | [`b24eda7127a9`](https://github.com/vllm-project/vllm/commit/b24eda7127a9c5c317f699db3f580135eec7322b) |
+| LMCache | v0.5.7.post1 | [`bb3d7b6e935a`](https://github.com/LMCache/LMCache/commit/bb3d7b6e935ae95811e72adf7741a97e816784b3) |
+
+The pilot keeps the Blend deployment's existing source commits. The installer checks adapters against these commits and the imported source digests. Record the effective build and adapter status with each run.
+
 | Case | Allocation | LMCache MP | What the run verifies |
 | --- | --- | --- | --- |
 | `synthetic` | 1 P + 1 D, two RTX A5000s | One shared 2 GiB L1 server | Two exact 768-token requests, a shifted chunk restored by Blend, actual selective recomputation, and a partial NIXL transfer on R2 |
@@ -16,6 +23,8 @@ The synthetic fixture uses the v4 plan's eight-token insertion. Enabling Blend i
 | 240 | 734 | 402 |
 | 241 | 749 | 244 |
 | 242 | 829 | 543 |
+
+The synthetic BF16 geometry predicts 108 MiB for R1's 48 transferred blocks and 72 MiB for R2's 32 transferred blocks after 16 decoder-local blocks. The gate compares ordered source and destination block pairs, lengths from native registration, and completion telemetry before accepting those predictions. Notification-only handling is a separate CPU regression. The pinned Qwen path caps ordinary local reuse below the final prompt token, so the GPU pilot still needs to establish whether an actual full-local notification can occur.
 
 ## 1. Allocate GPUs
 
@@ -144,7 +153,7 @@ The launcher starts fresh workers, stages the reviewed adapters, and sends the s
 )
 ```
 
-Review `raw/install-plan.json`, the writer health receipts, and `analysis/coverage.json` with the report. The replay saves raw HTTP responses and the original prefill Blend diagnostics under `pd/`. The synthetic gate checks R2's decoder-local prefix and the union of completed NIXL reads for the entire request. The Blend gate ties R2's shifted scatter and model recomputation to that handoff. MT-RAG requires matching P and D inputs and explicit delivery evidence.
+Review `raw/install-plan.json`, the writer health receipts, and `analysis/coverage.json` with the report. The replay saves raw HTTP responses and the original prefill Blend diagnostics under `pd/`. The synthetic gate checks R1 and R2 separately. The Blend gate ties R2's shifted scatter and configured recomputation ratio to its completed handoff. MT-RAG requires matching P and D inputs and accounted prompt coverage for each request.
 
 To repeat with tracing disabled, use another attempt directory and run the same launcher with `ES2_KVTRACE_CHECKOUT` unset and `ES2_PD_BLEND=1`. This still saves the existing Blend diagnostic logs. For a timing study use matched repetitions with the same settings and keep tensor validation runs separate.
 
@@ -176,7 +185,7 @@ The prefix control runs the same exact token IDs using `ES2_PD_BLEND=0`. Its ana
 )
 ```
 
-The direct MP controls seed P and replay on D through the individual worker endpoints. The memory attempt waits for shared L1 publication. The filesystem attempt waits for L2 publication, verifies the shared L1 is empty and the D GPU prefix was reset, then requires filesystem-prefetch and GPU-restore counters for the same cache salt.
+The direct MP controls seed P and replay on D through the individual worker endpoints. The memory attempt waits for shared L1 publication. The filesystem attempt waits for L2 publication, verifies the shared L1 is empty and the D GPU prefix was reset, then records filesystem reads linked to the D request. It also repeats the prompt on the warm P and checks for a request-scoped metadata-only touch without an additional filesystem load or GPU restore.
 
 ```bash
 (
@@ -188,6 +197,11 @@ The direct MP controls seed P and replay on D through the individual worker endp
   parent="$workspace/kv-tracing/results/$SLURM_JOB_ID"
   mkdir -p "$parent"
   for storage in memory independent-l2; do
+    if [[ "$storage" == memory ]]; then
+      checks=(--require mp-restore)
+    else
+      checks=(--require filesystem-restore --require metadata-touch)
+    fi
     attempt="$(mktemp -d "$parent/shared-mp.$storage.XXXXXX")"
     ES2_PD_BLEND=1 ES2_PD_STORAGE_MODE="$storage" ES2_KVTRACE_CHECKOUT="$root/tracing" \
       ES2_PD_L2_ROOT="$workspace/kv-tracing/l2/$SLURM_JOB_ID" \
@@ -198,7 +212,8 @@ The direct MP controls seed P and replay on D through the individual worker endp
     report="${reports[0]}"
     test -s "$report/pd/shared-mp-probe/summary.json"
     test ! -s "$report/forced-shutdown-pgids.txt"
-    (cd "$root/tracing" && "$root/venv/bin/python" -B -m analyzer "$report/raw" --output "$report/analysis")
+    (cd "$root/tracing" && "$root/venv/bin/python" -B -m analyzer "$report/raw" \
+      --output "$report/analysis" --probe-receipt "$report/pd/shared-mp-probe/summary.json" "${checks[@]}")
     cat "$report/pd/shared-mp-probe/summary.json"
   done
 )

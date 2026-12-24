@@ -285,18 +285,19 @@ if [[ -n "${ES2_KVTRACE_CHECKOUT:-}" ]]; then
   trace_commit="$(git -C "$trace_checkout" rev-parse HEAD)"
   "$python" -B - "$report/capture-config.json" "$trace_case" "$decoders" "$model" "$revision" \
     "$gpu_memory" "$launcher_commit" "$project_commit" "$trace_commit" "$blend" \
-    "$mp_layout" "$storage_mode" <<'PY'
+    "$mp_layout" "$storage_mode" "${ES2_PD_BLEND_RECOMPUTE_RATIO:-0.15}" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-path, case, decoders, model, revision, gpu_memory, launcher, build, tracing, blend, mp_layout, storage = sys.argv[1:]
+path, case, decoders, model, revision, gpu_memory, launcher, build, tracing, blend, mp_layout, storage, ratio = sys.argv[1:]
 decoders = int(decoders)
 engines = ["prefill", *(f"decode{i}" for i in range(decoders))]
 servers = engines[:1] if mp_layout == "shared" else engines
 metadata = {
     "case": case, "mode": "capture", "blend": blend == "1",
-    "expected_request_count": 5 if case == "mtrag" else 2,
+    "blend_recompute_ratio": float(ratio) if blend == "1" else None,
+    "expected_request_count": 5 if case == "mtrag" else (3 if case == "shared-mp" and storage == "independent-l2" else 2),
     "model": model, "model_revision": revision, "tokenizer_revision": revision,
     "launcher_commit": launcher, "build_commit": build, "tracing_commit": tracing,
     "router": "vllm-router-0.1.17", "routing": "round_robin",
