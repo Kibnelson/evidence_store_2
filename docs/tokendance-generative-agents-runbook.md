@@ -113,7 +113,7 @@ Read `recovery_comparison_pass` for the comparison of the four completed cases. 
 1. **Compute and cache cold content.** The engine prefills text that has no cached KV and can save the computed KV for later lookup. This cached content can supply reuse before a Master–Mirror family is formed.
 2. **Find shared segments in new requests.** In the paper, the application inserts `<TTSEP>` between logical segments such as an agent's private history, each prior-round update, and the current task. TokenDance hashes each segment's token sequence, so identical updates can hit the cache at different prompt offsets. [Paper §4.1](https://arxiv.org/html/2604.03143v1#S4.SS1)
 3. **Recover KV with CacheBlend.** CacheBlend provides position-independent recovery. It corrects cached keys for the new positions with RoPE and selects tokens to recompute. TokenDance batches this work for compatible requests. The segment boundaries come from the application. [Paper §4.2](https://arxiv.org/html/2604.03143v1#S4.SS2)
-4. **Choose the Master and store the Mirrors.** The recovery plan typically chooses the request with the lowest total deviation from the shared content. Storage keeps that request's full KV and records the blocks where each Mirror differs. The paper uses 32-token blocks for its storage analysis. A logical segment can span several such blocks. [Paper §4.3](https://arxiv.org/html/2604.03143v1#S4.SS3) · [Figure 12](https://arxiv.org/html/2604.03143v1#S6.SS4)
+4. **Choose the Master and store the Mirrors.** The recovery plan typically chooses the request with the lowest total deviation from the shared content. TokenDance adds a layer around LMCache's storage backend. It writes the Master as full KV through that backend and saves each Mirror as a reference to the Master plus the changed key and value blocks. The paper uses 32-token blocks for its storage analysis. A logical segment can span several such blocks. [Paper §4.3](https://arxiv.org/html/2604.03143v1#S4.SS3) · [Implementation §5](https://arxiv.org/html/2604.03143v1#S5) · [Figure 12](https://arxiv.org/html/2604.03143v1#S6.SS4)
 
 **Example** Two agents receive the same updates after different private histories.
 
@@ -124,7 +124,7 @@ Agent B history <TTSEP> Update X <TTSEP> Update Y <TTSEP> Task
 
 The two copies of `Update X` have the same token hash. If its KV is already cached, both requests can reuse it, with recovery accounting for their respective offsets.
 
-**Smallville fixture** The seed warms KV for four shared segments totaling 416 tokens. Each sibling carries segment start and end positions in request metadata. Step 5 tries each recovered sibling as Master on the saved tensors. Its offline codec stores changed key and value rows and summarizes them in 32-token windows. [Frozen trace and provenance](../workloads/tokendance-generative-agents/provenance.json)
+**Smallville fixture** The seed warms KV for four shared segments totaling 416 tokens. Each sibling carries segment start and end positions in request metadata. The GPU replay stores and retrieves KV through LMCache's LocalCPU backend. After the GPU capture, Step 5 uses the pinned LMCache codec to try each recovered sibling as Master. The codec stores changed key and value rows and summarizes them in 32-token windows. [Frozen trace and provenance](../workloads/tokendance-generative-agents/provenance.json)
 
 ## Observed GenerativeAgents results
 
