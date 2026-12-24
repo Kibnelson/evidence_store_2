@@ -17,6 +17,7 @@ from upstream_pd_replay import HTTP, load_turns
 CHUNK_TOKENS = 256
 L2_STORED = "lmcache_mp_l2_store_completed_objects_chunks_total"
 L2_LOADED = "lmcache_mp_l2_prefetch_load_completed_chunks_total"
+L1_STORED = "lmcache_mp_l1_write_chunks_total"
 GPU_LOADED = "lmcache_mp_num_chunks_loaded_total"
 
 
@@ -92,7 +93,7 @@ def clear_local_prefixes(gpu_port, cache_port, output, *, timeout=60):
             return
         if time.monotonic() >= deadline:
             raise ValueError(
-                f"Prefill cache clear timed out in {output} with {used_bytes} L1 bytes remaining "
+                f"Cache clear timed out in {output} with {used_bytes} L1 bytes remaining "
                 f"and GPU prefix reset success={gpu_reset}"
             )
         time.sleep(1)
@@ -102,26 +103,40 @@ def probe(args):
     storage = json.loads((args.results / "storage.json").read_text(encoding="utf-8"))
     if storage["mode"] != args.storage_mode:
         raise ValueError("Storage receipt differs from requested probe mode")
-    output = args.results / "l2-probe"
+    disk = args.storage_mode != "memory"
+    shared_mp = args.shared_mp
+    if shared_mp and (
+        args.prefill_cache_port != args.decoder_cache_port or storage.get("mp_layout") != "shared"
+    ):
+        raise ValueError("Shared MP control requires the same cache server on both workers")
+    if not disk and not shared_mp:
+        raise ValueError("The memory control requires a shared MP deployment")
+    output = args.results / ("shared-mp-probe" if shared_mp else "l2-probe")
     output.mkdir()
     turn = load_turns(args.manifest, MODEL, MODEL_REVISION)[0]
     ids = turn["token_ids"]
     chunks = len(ids) // CHUNK_TOKENS
     cache_salt = f"l2-probe-{token_hex(16)}"
-    seed_before = counters(args.prefill_cache_port, output / "seed-before.prom", (L2_STORED,), cache_salt)
+    seed_metric = L2_STORED if disk else L1_STORED
+    seed_before = counters(args.prefill_cache_port, output / "seed-before.prom", (seed_metric,), cache_salt)
     seed_ids, seed_stats = complete(args.prefill_port, output / "seed.json", ids, cache_salt)
     if seed_stats["num_vllm_cached_tokens"] != 0 or seed_stats["num_lmcache_cached_tokens"] != 0:
         raise ValueError(f"Expected a cold seed request, got {seed_stats}")
     stored = wait_for_chunks(args.prefill_cache_port, output / "seed-after.prom",
                              seed_before, cache_salt, chunks)
 
-    if args.storage_mode == "independent-l2":
+    if shared_mp:
+        reuse_role, gpu_port, cache_port = "decode0", args.decoder_port, args.decoder_cache_port
+        if disk:
+            clear_local_prefixes(gpu_port, cache_port, output)
+    elif args.storage_mode == "independent-l2":
         clear_local_prefixes(args.prefill_port, args.prefill_cache_port, output)
         reuse_role, gpu_port, cache_port = "prefill", args.prefill_port, args.prefill_cache_port
     else:
         reuse_role, gpu_port, cache_port = "decode0", args.decoder_port, args.decoder_cache_port
 
-    before = counters(cache_port, output / "reuse-before.prom", (L2_LOADED, GPU_LOADED), cache_salt)
+    load_metrics = (L2_LOADED, GPU_LOADED) if disk else (GPU_LOADED,)
+    before = counters(cache_port, output / "reuse-before.prom", load_metrics, cache_salt)
     reuse_ids, reuse_stats = complete(gpu_port, output / "reuse.json", ids, cache_salt)
     if (reuse_stats["num_vllm_cached_tokens"] != 0
             or reuse_stats["num_lmcache_extra_cached_tokens"] < chunks * CHUNK_TOKENS):
@@ -137,27 +152,29 @@ def probe(args):
         "prompt_sha256": turn["prompt_sha256"],
         "cache_salt": cache_salt,
         "seed_role": "prefill",
-        "seed_path": adapters["prefill"]["base_path"],
+        "seed_path": adapters["prefill"]["base_path"] if disk else None,
         "reuse_role": reuse_role,
-        "reuse_path": adapters[reuse_role]["base_path"],
+        "reuse_path": adapters[reuse_role]["base_path"] if disk else None,
         "seed_cached_token_stats": seed_stats,
         "reuse_cached_token_stats": reuse_stats,
-        "l2_chunks_stored": stored[L2_STORED],
-        "l2_chunks_loaded": loads[L2_LOADED],
+        "l1_chunks_stored": stored.get(L1_STORED),
+        "l2_chunks_stored": stored.get(L2_STORED),
+        "l2_chunks_loaded": loads.get(L2_LOADED),
         "gpu_chunks_restored": loads[GPU_LOADED],
         "output_token_ids_match": True,
     }
     write_report(output / "summary.json", receipt)
-    print(f"L2 probe passed: prefill stored {receipt['l2_chunks_stored']} chunks. "
-          f"{reuse_role} loaded {receipt['l2_chunks_loaded']} from disk and restored "
-          f"{receipt['gpu_chunks_restored']} to GPU.")
+    tier = "filesystem L2" if disk else "DRAM L1"
+    print(f"MP probe passed: prefill stored {stored[seed_metric]} chunks in {tier}. "
+          f"{reuse_role} restored {receipt['gpu_chunks_restored']} chunks to GPU.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("results", type=Path)
-    parser.add_argument("--storage-mode", choices=("independent-l2", "shared-l2"), required=True)
+    parser.add_argument("--storage-mode", choices=("memory", "independent-l2", "shared-l2"), required=True)
+    parser.add_argument("--shared-mp", action="store_true", help="validate a direct P-to-D MP restore")
     parser.add_argument("--prefill-port", type=int, required=True)
     parser.add_argument("--decoder-port", type=int, required=True)
     parser.add_argument("--prefill-cache-port", type=int, required=True)

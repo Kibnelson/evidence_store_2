@@ -4,15 +4,16 @@ set +m
 umask 077
 
 case "$#:${4:-}" in
-  3:|5:--concurrent|4:--blend-cases|4:--repeat-threads|4:--warm-repeat-threads|4:--qa-datasets|4:--trace-synthetic|4:--trace-mtrag) ;;
+  3:|5:--concurrent|4:--blend-cases|4:--repeat-threads|4:--warm-repeat-threads|4:--qa-datasets|4:--trace-synthetic|4:--trace-mtrag|4:--trace-shared-mp) ;;
   *)
-    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20 | --blend-cases | --repeat-threads | --warm-repeat-threads | --qa-datasets | --trace-synthetic | --trace-mtrag]\n' "$0" >&2
+    printf 'Usage: %s MANIFEST JOB_DIR RESULTS_DIR [--concurrent 5|10|20 | --blend-cases | --repeat-threads | --warm-repeat-threads | --qa-datasets | --trace-synthetic | --trace-mtrag | --trace-shared-mp]\n' "$0" >&2
     exit 2 ;;
 esac
 run_kind="${4:-smoke}"
 conversations="${5:-1}"
 targeted=0
 trace_case=
+mp_layout=per_engine
 decoders=3
 cohort_file=upstream_pd_clapnq_25.json.gz
 targeted_workload=targeted
@@ -26,11 +27,12 @@ case "$run_kind" in
     targeted=1
     cohort_file=upstream_pd_blend_qa.json.gz
     targeted_workload=qa ;;
-  --trace-synthetic) trace_case=synthetic; decoders=1 ;;
+  --trace-synthetic) trace_case=synthetic; decoders=1; mp_layout=shared ;;
+  --trace-shared-mp) trace_case=shared-mp; decoders=1; mp_layout=shared ;;
   --trace-mtrag) trace_case=mtrag ;;
 esac
 case "$run_kind:$conversations" in
-  smoke:1|--trace-synthetic:1)
+  smoke:1|--trace-synthetic:1|--trace-shared-mp:1)
     max_context=2048
     scheduler_args=(--max-model-len "$max_context" --max-num-seqs 1 --max-num-batched-tokens 2048) ;;
   --concurrent:5|--concurrent:10|--concurrent:20|--blend-cases:1|--repeat-threads:1|--warm-repeat-threads:1|--qa-datasets:1|--trace-mtrag:1)
@@ -47,18 +49,20 @@ if [[ "$targeted" == 1 && "$storage_mode" != memory ]]; then
   printf 'The targeted Blend cases use memory storage.\n' >&2
   exit 2
 fi
-blend="${ES2_PD_BLEND:-0}"
+default_blend=0
+if [[ -n "$trace_case" ]]; then default_blend=1; fi
+blend="${ES2_PD_BLEND:-$default_blend}"
 case "$blend" in
   0|1) ;;
   *) printf 'ES2_PD_BLEND must be 0 or 1.\n' >&2; exit 2 ;;
 esac
 blend_probe="${ES2_PD_BLEND_PROBE:-0}"
-if [[ -n "$trace_case" && ( "$blend" != 1 || "$storage_mode" != memory ) ]]; then
-  printf 'The tracing fixtures require ES2_PD_BLEND=1 and memory storage.\n' >&2
-  exit 2
-fi
+case "$trace_case:$blend:$storage_mode" in
+  :*|synthetic:*:memory|mtrag:1:memory|shared-mp:*:memory|shared-mp:*:independent-l2) ;;
+  *) printf 'Use memory for the synthetic/MT-RAG traces. MT-RAG requires Blend, and the shared MP control supports memory or independent-l2.\n' >&2; exit 2 ;;
+esac
 if [[ -n "${ES2_KVTRACE_CHECKOUT:-}" && -z "$trace_case" ]]; then
-  printf 'Select --trace-synthetic or --trace-mtrag to enable capture.\n' >&2
+  printf 'Select --trace-synthetic, --trace-mtrag, or --trace-shared-mp to enable capture.\n' >&2
   exit 2
 fi
 case "$blend_probe:$run_kind" in
@@ -71,7 +75,7 @@ case "$match_blend_prefill" in
   *) printf 'ES2_PD_MATCH_BLEND_PREFILL must be 0 or 1.\n' >&2; exit 2 ;;
 esac
 prefill_args=("${scheduler_args[@]}")
-if [[ "$blend" == 1 || "$blend_probe" == 1 || "$match_blend_prefill" == 1 || "$targeted" == 1 ]]; then
+if [[ "$blend" == 1 || "$blend_probe" == 1 || "$match_blend_prefill" == 1 || "$targeted" == 1 || -n "$trace_case" ]]; then
   prefill_args=(--max-model-len "$max_context" --max-num-seqs 1
     --max-num-batched-tokens "$max_context" --no-enable-chunked-prefill --no-async-scheduling
     --attention-backend FLASH_ATTN)
@@ -280,26 +284,26 @@ if [[ -n "${ES2_KVTRACE_CHECKOUT:-}" ]]; then
   fi
   trace_commit="$(git -C "$trace_checkout" rev-parse HEAD)"
   "$python" -B - "$report/capture-config.json" "$trace_case" "$decoders" "$model" "$revision" \
-    "$gpu_memory" "$launcher_commit" "$project_commit" "$trace_commit" <<'PY'
+    "$gpu_memory" "$launcher_commit" "$project_commit" "$trace_commit" "$blend" \
+    "$mp_layout" "$storage_mode" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-path, case, decoders, model, revision, gpu_memory, launcher, build, tracing = sys.argv[1:]
+path, case, decoders, model, revision, gpu_memory, launcher, build, tracing, blend, mp_layout, storage = sys.argv[1:]
 decoders = int(decoders)
 engines = ["prefill", *(f"decode{i}" for i in range(decoders))]
-servers = engines[:1] if case == "synthetic" else engines
+servers = engines[:1] if mp_layout == "shared" else engines
 metadata = {
-    "case": case, "mode": "capture", "blend": True,
-    "expected_request_count": 2 if case == "synthetic" else 5,
+    "case": case, "mode": "capture", "blend": blend == "1",
+    "expected_request_count": 5 if case == "mtrag" else 2,
     "model": model, "model_revision": revision, "tokenizer_revision": revision,
     "launcher_commit": launcher, "build_commit": build, "tracing_commit": tracing,
     "router": "vllm-router-0.1.17", "routing": "round_robin",
     "router_dispatch": "unsupported",
     "tensor_parallel_size": 1, "decoders": decoders, "kv_format": "BF16",
     "initial_state": "fresh_processes", "l1_size_gib_per_server": 2,
-    "mp_layout": "shared" if case == "synthetic" else "per_engine",
-    "storage": "memory", "gpu_memory_utilization": float(gpu_memory),
+    "mp_layout": mp_layout, "storage": storage, "gpu_memory_utilization": float(gpu_memory),
     "gpu_block_tokens": 16, "lmcache_chunk_tokens": 256,
     "expected_roles": engines + [f"lmcache-{actor}" for actor in servers],
 }
@@ -438,23 +442,24 @@ print(ratio)
 PY
 )"
 fi
-"$python" -B - "$results/storage.json" "$storage_mode" "$l2_root" "${worker_roles[@]}" <<'PY'
+"$python" -B - "$results/storage.json" "$storage_mode" "$l2_root" "$mp_layout" "${worker_roles[@]}" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-receipt, mode, root, *workers = sys.argv[1:]
+receipt, mode, root, layout, *workers = sys.argv[1:]
 adapters = dict.fromkeys(workers)
 if root:
     shared = mode == "shared-l2"
     for worker in workers:
-        directory = Path(root) / ("shared" if shared else worker)
+        server = workers[0] if layout == "shared" else worker
+        directory = Path(root) / ("shared" if shared else server)
         directory.mkdir(exist_ok=True)
         # Writes become visible by atomic rename. Give concurrent writers
         # separate temporary files even when their final keys match.
         adapters[worker] = {"type": "fs", "base_path": str(directory),
-                            "relative_tmp_dir": f".tmp-{worker}", "shared": shared}
-storage = {"mode": mode, "l2_root": root or None, "adapters": adapters}
+                            "relative_tmp_dir": f".tmp-{server}", "shared": shared}
+storage = {"mode": mode, "l2_root": root or None, "mp_layout": layout, "adapters": adapters}
 Path(receipt).write_text(json.dumps(storage, indent=2) + "\n")
 PY
 proxy_port=$base
@@ -463,7 +468,7 @@ printf 'worker\tgpu\tapi_port\tlmcache_port\tlmcache_http_port\n' > "$results/to
 for i in "${!worker_roles[@]}"; do
   actor="${worker_roles[i]}"
   api_ports[i]=$((base + 2 + 7 * i))
-  if [[ "$trace_case" == synthetic && "$i" != 0 ]]; then
+  if [[ "$mp_layout" == shared && "$i" != 0 ]]; then
     cache_ports[i]=${cache_ports[0]}
     cache_metrics_ports[i]=${cache_metrics_ports[0]}
     cache_pids[i]=${cache_pids[0]}
@@ -489,7 +494,7 @@ print(json.dumps(storage["adapters"][sys.argv[2]]))
     cache_args+=(--l2-adapter "$adapter")
   fi
   cache_gpus="${gpus[i]}"
-  if [[ "$trace_case" == synthetic ]]; then cache_gpus="$CUDA_VISIBLE_DEVICES"; fi
+  if [[ "$mp_layout" == shared ]]; then cache_gpus="$CUDA_VISIBLE_DEVICES"; fi
   trace_env "lmcache-$actor"
   launch_process "lmcache-$actor" env "${trace_environment[@]}" CUDA_VISIBLE_DEVICES="$cache_gpus" \
     "$venv/bin/lmcache" server --instance-id "$actor" --host 127.0.0.1 --transport grpc \
@@ -563,7 +568,12 @@ while time.monotonic() < deadline:
 else:
     raise SystemExit(f"vllm-router timed out waiting for all workers. See {results}/router.log")
 PY
-if [[ -n "$trace_case" ]]; then
+if [[ "$trace_case" == shared-mp ]]; then
+  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_l2_probe.py" "$report/manifest.json" "$results" \
+    --shared-mp --storage-mode "$storage_mode" --prefill-port "${api_ports[0]}" \
+    --decoder-port "${api_ports[1]}" --prefill-cache-port "${cache_metrics_ports[0]}" \
+    --decoder-cache-port "${cache_metrics_ports[1]}"
+elif [[ -n "$trace_case" ]]; then
   "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_trace_test.py" \
     --phase "$trace_case" --output "$results/replay" --router-port "$proxy_port" \
     --prefill-cache-port "${cache_metrics_ports[0]}" --blend-events "$results/blend-events.jsonl"
@@ -607,7 +617,7 @@ if [[ "$blend" == 1 ]]; then
   deployment_label="EvidenceStore per-engine MP Blend 1P+3D"
 fi
 if [[ -n "$trace_case" ]]; then
-  printf 'Blend %s replay finished. Results %s\n' "$trace_case" "$report"
+  printf '%s replay finished (Blend %s, %s). Results %s\n' "$trace_case" "$blend" "$storage_mode" "$report"
 elif [[ "$targeted" == 1 ]]; then
   printf '%s targeted replay passed. Results %s\n' "$deployment_label" "$report"
 elif [[ "$run_kind" == smoke ]]; then
