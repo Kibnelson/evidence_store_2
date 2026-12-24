@@ -1,4 +1,6 @@
 import hashlib
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from dataclasses import dataclass
 from enum import Enum
@@ -6,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from adapters import records
-from schema.storage import native_storage_records
+from schema.storage import link_filesystem_reads, native_storage_records
 
 
 @dataclass
@@ -136,6 +138,87 @@ class StorageRecordTest(unittest.TestCase):
         store, removal = native_storage_records(rows)
         self.assertEqual((store["event"], store["object_bytes"]), ("store", 90))
         self.assertEqual((removal["event"], removal["native_type"]), ("evict", "l2.keys.deleted"))
+
+    def test_generic_access_and_explicit_metadata_touch_remain_distinct(self):
+        (generic,) = native_storage_records([
+            native("l2.keys.accessed", {"keys": [self.key], "backend": "fs"}),
+        ])
+        self.assertEqual(generic["event"], "access")
+        self.assertIsNone(generic["access_kind"])
+        self.assertIsNone(generic["bytes"])
+
+        adapter = Controller()
+        adapter._backend_name = "fs"
+
+        class Storage:
+            def touch_cached_keys(self, keys):
+                records.l2_metadata_touch(adapter, keys)
+
+        with patch.object(records, "emit") as emit:
+            records.touch_cached_keys(Storage(), "warm-session", "apc_covered_prefix", [self.key])
+            records.l2_metadata_touch(adapter, [self.key])
+        explicit, unbound = emit.call_args_list
+        self.assertEqual(explicit.args, ("access",))
+        self.assertEqual(explicit.kwargs["access_kind"], "metadata_touch")
+        self.assertEqual(explicit.kwargs["phase"], "apc_covered_prefix")
+        self.assertEqual(explicit.kwargs["sid"], "warm-session")
+        self.assertEqual(explicit.kwargs["bytes"], 0)
+        self.assertIsNone(unbound.kwargs["sid"])
+
+    def test_filesystem_read_keeps_open_identity_and_adapter_task_scope(self):
+        with TemporaryDirectory() as directory:
+            file = Path(directory) / "kv-page"
+            file.write_bytes(b"old payload")
+            with file.open("rb") as opened:
+                new_file = file.with_suffix(".tmp")
+                new_file.write_bytes(b"replacement payload")
+                new_file.replace(file)
+                observed = records.filesystem_file_identity(opened)
+                self.assertEqual(observed["size_bytes"], len(opened.read()))
+                self.assertNotEqual(observed["inode"], file.stat().st_ino)
+        adapter = Controller()
+        controller = Controller()
+        other_adapter = Controller()
+        with patch.object(records, "emit") as emit:
+            records.filesystem_read(self.key, 7, file, observed["size_bytes"],
+                                    adapter=adapter, opened_file=observed)
+            records.l2_load_completed(controller, 8, adapter, 7, [self.key])
+            records.l2_load_completed(controller, 9, other_adapter, 7, [self.key])
+        read, completion, other = emit.call_args_list
+        self.assertEqual(read.kwargs["adapter"], completion.kwargs["adapter"])
+        self.assertNotEqual(read.kwargs["adapter"], other.kwargs["adapter"])
+        self.assertEqual(read.kwargs["adapter_task"], completion.kwargs["adapter_task"])
+        self.assertEqual(read.kwargs["key"], completion.kwargs["keys"][0])
+        self.assertEqual(read.kwargs["basis"], "accepted_userspace_read")
+        self.assertEqual(read.kwargs["copy"]["opened_file"], observed)
+        self.assertIsNone(read.kwargs["copy"]["generation"])
+        self.assertEqual(completion.kwargs["prefetch_id"], 8)
+
+    def test_filesystem_session_link_requires_matching_full_key_and_unique_native_tasks(self):
+        read = {"src": "cache", "seq": 3, "ns": 7, "event": "read", "basis": "accepted_userspace_read",
+                "backend": "fs", "ok": True, "adapter": "fs-uuid", "adapter_task": "2", "key": self.key}
+        completed = {"src": "cache", "seq": 4, "ns": 8, "event": "l2_load_completed",
+                     "adapter": "fs-uuid", "adapter_task": "2", "controller": "controller-uuid",
+                     "prefetch_id": 11, "keys": [self.key]}
+        submitted = {"src": "cache", "seq": 5, "ns": 9, "event": "prefetch_submission",
+                     "controller": "controller-uuid", "prefetch_id": 11, "sid": "decode-session"}
+        (linked,) = link_filesystem_reads([read], [completed], [submitted])
+        self.assertEqual(linked["sid"], "decode-session")
+        self.assertEqual(linked["l2_load_completion"], {"src": "cache", "seq": 4, "ns": 8})
+        self.assertEqual(linked["prefetch_submission"], {"src": "cache", "seq": 5, "ns": 9})
+
+        unrelated_key = {**self.key, "cache_salt": "other-namespace"}
+        for completions, submissions in (
+            ([completed, {**completed, "seq": 6}], [submitted]),
+            ([completed], [submitted, {**submitted, "seq": 6}]),
+            ([{**completed, "keys": [unrelated_key]}], [submitted]),
+            ([{**completed, "adapter": "other-fs"}], [submitted]),
+            ([{**completed, "src": "other-writer"}], [submitted]),
+            ([{**completed, "seq": 2}], [submitted]),
+            ([completed], [{**submitted, "controller": "other-controller"}]),
+        ):
+            (unbound,) = link_filesystem_reads([read], completions, submissions)
+            self.assertIs(unbound, read)
 
     def test_prefetch_keys_link_by_controller_and_id_without_using_event_order(self):
         controller = Controller()

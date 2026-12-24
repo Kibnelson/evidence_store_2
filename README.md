@@ -25,6 +25,8 @@ python3 -B -m unittest discover -s tests -v
 
 Use `--require partial-nixl --require blend` for the Blend-on A4-derived synthetic fixture. Use `--require partial-nixl` for the prefix control and `--require trace` for the frozen MT-RAG case. The analyzer reconciles completed reads across each request. A notification qualifies as zero NIXL payload only with a compatible native receive plan, observed local coverage and complete evidence. A submitted handle with no verified completion has unknown delivery.
 
+Use `--require mp-restore` for the direct shared-memory restore and `--require filesystem-restore --require metadata-touch` for the filesystem control. Pass the matching serving receipt with `--probe-receipt`. These checks require closed engine and cache streams, exact request inputs, and native evidence linked to the same request. Filesystem load and metadata-only touch have separate evidence.
+
 The analyzer writes coverage, metrics, timelines, a tensor validation report, and an analysis receipt outside the raw capture. Native LMCache records retain candidate hashes, completed lookup coverage, and evidenced storage events. The report distinguishes a cache access from a data copy.
 
 ## First adapter coverage

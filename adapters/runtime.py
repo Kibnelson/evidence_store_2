@@ -45,6 +45,7 @@ def observe_receive_plan(request, entry, kind, external_tokens):
         remote_pp_size=params.get("pp_size"), remote_dcp_size=params.get("dcp_size"),
         external_tokens=external_tokens, awaiting_kvs=awaiting,
         local_blocks=records.normalize(local_blocks),
+        block_id_space="scheduler_logical",
         local_computed_block_counts=records.normalize(computed_blocks),
         local_computed_block_unit="logical_blocks_by_cache_group",
     )
@@ -163,9 +164,11 @@ def attach(module):
         def handle_wait(scheduler, request):
             waiting = request.status == module.RequestStatus.WAITING_FOR_REMOTE_KVS
             failed = waiting and request.request_id in scheduler.failed_recving_kv_req_ids
+            before = request.num_computed_tokens if waiting else None
             result = original_wait(scheduler, request)
             if waiting and result:
-                records.scheduler_ready(request, failed)
+                records.scheduler_ready(request, failed, before=before,
+                                        prefix_replay=scheduler.prefix_replay_tokens)
             return result
 
         module.Scheduler._get_local_prefix_cache_hit = local_prefix

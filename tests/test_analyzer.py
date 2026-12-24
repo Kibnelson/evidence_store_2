@@ -12,6 +12,7 @@ from analyzer.reader import load_run
 
 R1 = [*range(1000, 1256), *range(2000, 2256), *range(3000, 3256)]
 R2 = [*range(1000, 1256), *range(4000, 4008), *range(2000, 2256), *range(5000, 5248)]
+BLOCK_BYTES = 2_359_296
 
 
 class Fixture:
@@ -29,29 +30,59 @@ class Fixture:
             "src": src, "seq": seq, "ns": sum(self.count.values()), "event": event, **values,
         })
 
-    def populate(self):
-        for turn, tokens in enumerate((R1, R2), 1):
+    def populate(self, prompts=(R1, R2), *, all_cold=False, prefill_recompute_tail=False):
+        for turn, tokens in enumerate(prompts, 1):
             prefill, decode, remote = f"p{turn}", f"d{turn}", f"remote{turn}"
-            blocks = list(range(48))
-            fetched = blocks if turn == 1 else blocks[16:]
+            prompt_length = len(tokens)
+            covered = prompt_length - int(prefill_recompute_tail)
+            local = 0 if turn == 1 or all_cold else 256
+            blocks = list(range((covered + 15) // 16))
+            fetched = blocks[local // 16:]
             self.emit("p", "input", "requests", req=prefill, tokens=tokens)
             self.emit("p", "publish", req=prefill, remote=remote, physical_blocks=[blocks],
-                      computed_tokens=768, engine_id="prefill-engine", registration_generation=turn)
+                      computed_tokens=covered, engine_id="prefill-engine", registration_generation=turn,
+                      block_id_space="scheduler_logical")
             self.emit("d", "input", "requests", req=decode, tokens=tokens)
-            self.emit("d", "local_prefix", req=decode, local_tokens=0 if turn == 1 else 256,
-                      connector_local_tokens=0 if turn == 1 else 256,
+            self.emit("d", "local_prefix", req=decode, local_tokens=local, connector_local_tokens=local,
                       phase="before_connector_lookup", source="scheduler_native_prefix",
-                      prompt_tokens=768, block_size=16, unit="tokens")
+                      prompt_tokens=prompt_length, block_size=16, unit="tokens")
+            self.emit("d", "nixl_receive_plan", req=decode, remote=remote,
+                      kind="scheduled_receive", external_tokens=covered - local,
+                      awaiting_kvs=True, local_computed_block_counts=[local // 16],
+                      local_blocks=[[block + 64 for block in fetched]], remote_num_tokens=covered,
+                      remote_tp_size=1, remote_pp_size=1, remote_dcp_size=1,
+                      remote_registration_generation=turn, remote_engine_id="prefill-engine",
+                      block_id_space="scheduler_logical")
             self.transfer(turn, f"copy{turn}", fetched)
+            computed = min(covered, prompt_length - 1)
+            self.emit("d", "ready", req=decode, kind="scheduler", computed_tokens_before_ready=covered,
+                      computed_tokens=computed, recomputed_tail_tokens=covered - computed,
+                      recompute_span=[computed, covered] if computed < covered else None,
+                      recompute_reason="last_token_recompute" if computed < covered else None,
+                      prompt_tokens=prompt_length, request_tokens=prompt_length)
 
-    def transfer(self, turn, op, fetched):
-        self.emit("d", "submit", req=f"d{turn}", op=op, path="NIXL", remote=f"remote{turn}",
-                  remote_blocks=[fetched], descriptor_count=len(fetched), remote_rank=0, local_rank=0,
-                  remote_registration_generation=turn, remote_engine_id="prefill-engine")
+    def transfer(self, turn, op, fetched, *, destination=None, decode=None):
+        decode = decode or f"d{turn}"
+        destination = destination if destination is not None else [block + 64 for block in fetched]
+        descriptor_count = 2 * len(fetched)
+        self.emit("d", "submit", req=decode, op=op, path="NIXL", remote=f"remote{turn}",
+                  remote_blocks=[fetched], local_blocks=[destination], descriptor_count=descriptor_count,
+                  remote_rank=0, local_rank=0, remote_registration_generation=turn,
+                  remote_engine_id="prefill-engine", geometry_basis="nixl_native_read_plan",
+                  local_kernel_block_tokens=16, remote_kernel_block_tokens=16,
+                  local_physical_blocks_per_logical=1, remote_physical_blocks_per_logical=1,
+                  block_ids_by_region=False, layout_has_mamba=False, block_size_ratio=1,
+                  tp_ratio=1, local_dcp_size=1, remote_dcp_size=1, block_id_space="worker_kernel",
+                  local_region_ids=[0, 1], remote_region_ids=[0, 1], region_groups=[0, 0],
+                  local_region_num_blocks=[384, 384], remote_region_num_blocks=[256, 256])
         self.emit("d", "descriptor", "descriptors", op=op,
-                  local_descriptor_ids=fetched, remote_descriptor_ids=fetched)
-        self.emit("d", "done", req=f"d{turn}", op=op, ok=True,
-                  bytes=1024 * len(fetched), basis="telemetry")
+                  local_descriptor_ids=[*destination, *(384 + block for block in destination)],
+                  remote_descriptor_ids=[*fetched, *(256 + block for block in fetched)],
+                  local_descriptor_bytes=[BLOCK_BYTES // 2] * descriptor_count,
+                  remote_descriptor_bytes=[BLOCK_BYTES // 2] * descriptor_count,
+                  payload_bytes=BLOCK_BYTES * len(fetched))
+        self.emit("d", "done", req=decode, op=op, ok=True, descriptor_count=descriptor_count,
+                  bytes=BLOCK_BYTES * len(fetched), basis="telemetry")
 
     def remove_transfer(self, operation):
         for key, rows in self.files.items():
@@ -68,10 +99,9 @@ class Fixture:
                    if row["event"] == "local_prefix" and row["req"] == f"d{turn}")
         if local:
             row.update(local_tokens=768, connector_local_tokens=768)
-        self.emit("d", "nixl_receive_plan", req=f"d{turn}", remote=f"remote{turn}",
-                  kind="scheduled_receive", external_tokens=0, local_computed_block_counts=[48],
-                  remote_num_tokens=768, remote_tp_size=1, remote_pp_size=1, remote_dcp_size=1,
-                  remote_registration_generation=turn, remote_engine_id="prefill-engine")
+        plan = next(row for row in self.files["d", "events"]
+                    if row["event"] == "nixl_receive_plan" and row["req"] == f"d{turn}")
+        plan.update(external_tokens=0, awaiting_kvs=False, local_blocks=[], local_computed_block_counts=[48])
         self.emit("d", "nixl_notification", req=f"d{turn}", remote=f"remote{turn}", remote_rank=0,
                   no_payload_posted_for_read=True, ok=True)
 
@@ -80,6 +110,7 @@ class Fixture:
         (self.raw / "health").mkdir()
         (self.raw / "manifest.json").write_text(json.dumps({
             "schema": "1.0", "run": "test", "case": case, "expected_roles": self.expected_roles,
+            "model": "Qwen/Qwen3-4B-Instruct-2507", "kv_format": "BF16", "gpu_block_tokens": 16,
         }))
         for (src, stream), rows in self.files.items():
             parent = self.raw / "streams" / src
@@ -103,7 +134,7 @@ class AnalyzerTests(unittest.TestCase):
     def results(self, case="synthetic"):
         self.fixture.write(case)
         manifest, _, rows, coverage = load_run(self.fixture.raw)
-        metrics, timelines = analyze(rows, coverage, 16)
+        metrics, timelines = analyze(rows, coverage, 16, manifest=manifest)
         return manifest, coverage, metrics, timelines
 
     def test_complete_partial_handoff(self):
@@ -114,17 +145,123 @@ class AnalyzerTests(unittest.TestCase):
             {"source_req": "p1", "source_span": [256, 512], "target_span": [264, 520], "shifted": True},
         ])
         self.assertEqual(metrics["paired_input_count"], 2)
-        self.assertEqual(metrics["nixl"]["exact_completed_payload_bytes"], 81920)
+        self.assertEqual(metrics["nixl"]["exact_completed_payload_bytes"], 80 * BLOCK_BYTES)
         self.assertFalse(metrics["nixl"]["requests"][0]["partial_native_blocks"])
         self.assertTrue(metrics["nixl"]["requests"][1]["partial_native_blocks"])
         self.assertEqual(acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]), [])
+
+    def test_cold_seed_cannot_pass_with_one_received_block(self):
+        self.fixture.remove_transfer("copy1")
+        self.fixture.transfer(1, "copy1", [0])
+        manifest, coverage, metrics, timelines = self.results()
+        self.assertEqual(metrics["nixl"]["requests"][0]["source_block_state"], "partial_transfer")
+        self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+        self.assertIn(
+            "The synthetic R1 requires a cold decoder and all 48 ordered NIXL blocks totaling 108 MiB.",
+            acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]),
+        )
+
+    def test_natural_prompt_lengths_reconcile_partial_pages_and_final_token(self):
+        prompts = tuple(list(range(turn * 1000, turn * 1000 + length))
+                        for turn, length in enumerate((520, 571, 734, 749, 829), 1))
+        self.fixture = Fixture(self.path / "raw")
+        self.fixture.populate(prompts, all_cold=True, prefill_recompute_tail=True)
+        manifest, coverage, metrics, timelines = self.results("mtrag")
+        self.assertEqual(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]), [])
+        for tokens, row in zip(prompts, timelines):
+            accounting = row["nixl_handoff"]["prompt_accounting"]
+            self.assertEqual(accounting["unaccounted_prompt_tokens"], 0)
+            self.assertEqual(accounting["received_prompt_tokens"], len(tokens) - 1)
+            self.assertEqual(accounting["final_prompt_positions_to_compute"], 1)
+            self.assertEqual(accounting["transport_padding_tokens"], (1 - len(tokens)) % 16)
+
+    def test_five_natural_requests_do_not_pass_on_one_block_each(self):
+        prompts = tuple(list(range(turn * 1000, turn * 1000 + length))
+                        for turn, length in enumerate((520, 571, 734, 749, 829), 1))
+        self.fixture = Fixture(self.path / "raw")
+        self.fixture.populate(prompts, all_cold=True)
+        for turn in range(1, 6):
+            self.fixture.remove_transfer(f"copy{turn}")
+            self.fixture.transfer(turn, f"copy{turn}", [0])
+        manifest, coverage, metrics, timelines = self.results("mtrag")
+        self.assertEqual(metrics["nixl"]["unreconciled_requests"], 5)
+        self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+        self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]))
+
+    def test_source_order_and_destination_are_both_bound_to_schedule(self):
+        for failure in ("wrong-destination", "reverse-source"):
+            with self.subTest(failure=failure):
+                self.fixture = Fixture(self.path / failure)
+                self.fixture.populate()
+                self.fixture.remove_transfer("copy2")
+                ordered = list(range(16, 48))
+                self.fixture.transfer(
+                    2, "copy2", ordered if failure == "wrong-destination" else ordered[::-1],
+                    destination=list(range(160, 192)) if failure == "wrong-destination" else None,
+                )
+                manifest, coverage, metrics, timelines = self.results()
+                target = metrics["nixl"]["requests"][1]
+                self.assertEqual(target["completed_remote_block_groups"], [ordered])
+                self.assertEqual(target["accounting_reason"],
+                                 "ordered_source_to_destination_blocks_disagree_with_receive_plan")
+                self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+                self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]))
+
+    def test_completion_bytes_and_descriptor_count_must_match_positive_geometry(self):
+        for field, value in (("bytes", 0), ("descriptor_count", 1)):
+            with self.subTest(field=field):
+                self.fixture = Fixture(self.path / field)
+                self.fixture.populate()
+                done = next(row for row in self.fixture.files["d", "events"]
+                            if row.get("op") == "copy2" and row["event"] == "done")
+                done[field] = value
+                manifest, coverage, metrics, timelines = self.results()
+                self.assertEqual(metrics["nixl"]["requests"][1]["accounting_reason"],
+                                 "completed_telemetry_disagrees_with_descriptors")
+                self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+                self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]))
+
+    def test_ambiguous_decoder_attempts_are_not_resolved_by_operation_order(self):
+        for operation in ("before-copy2", "z-after-copy2"):
+            with self.subTest(operation=operation):
+                self.fixture = Fixture(self.path / operation)
+                self.fixture.populate()
+                for stream in ("requests", "events"):
+                    for row in list(self.fixture.files["d", stream]):
+                        if row.get("req") == "d2" and row["event"] in {
+                            "input", "local_prefix", "nixl_receive_plan", "ready",
+                        }:
+                            values = {key: value for key, value in row.items()
+                                      if key not in {"src", "seq", "ns", "event", "req"}}
+                            self.fixture.emit("d", row["event"], stream, req="d2-retry", **values)
+                self.fixture.transfer(2, operation, list(range(16, 48)), decode="d2-retry")
+                manifest, coverage, metrics, timelines = self.results()
+                self.assertEqual(metrics["attempt_coverage"]["ambiguous_prefill_requests"], ["p2"])
+                self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+                self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]))
+
+    def test_total_bytes_unknown_when_a_request_lacks_all_worker_receipts(self):
+        self.fixture.remove_transfer("copy2")
+        manifest, coverage, metrics, timelines = self.results()
+        self.assertEqual(metrics["nixl"]["known_completed_payload_bytes"], 48 * BLOCK_BYTES)
+        self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+        self.assertEqual(metrics["attempt_coverage"]["unpaired_prefill_requests"], ["p2"])
+        self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]))
+
+    def test_total_bytes_unknown_when_a_declared_request_is_missing_entirely(self):
+        self.fixture = Fixture(self.path / "raw")
+        self.fixture.populate((R1,))
+        manifest, coverage, metrics, timelines = self.results()
+        self.assertFalse(metrics["attempt_coverage"]["complete"])
+        self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
 
     def test_two_read_operations_covering_one_request_are_a_full_transfer(self):
         self.fixture.transfer(2, "extra-prefix", list(range(16)))
         manifest, coverage, metrics, timelines = self.results()
         target = metrics["nixl"]["requests"][1]
-        self.assertEqual(target["state"], "full_transfer")
-        self.assertFalse(target["partial_native_blocks"])
+        self.assertEqual(target["source_block_state"], "full_transfer")
+        self.assertEqual(target["state"], "unknown")
+        self.assertIsNone(target["partial_native_blocks"])
         self.assertEqual(target["completed_remote_block_groups"], [list(range(48))])
         self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]))
 
@@ -140,7 +277,7 @@ class AnalyzerTests(unittest.TestCase):
         self.fixture.remove_transfer("copy2")
         self.fixture.transfer(2, "one-block", [3])
         manifest, coverage, metrics, timelines = self.results()
-        self.assertEqual(metrics["nixl"]["requests"][1]["state"], "partial_transfer")
+        self.assertEqual(metrics["nixl"]["requests"][1]["state"], "unknown")
         self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]))
 
     def test_duplicate_block_keeps_the_request_unreconciled(self):
@@ -184,8 +321,19 @@ class AnalyzerTests(unittest.TestCase):
         self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
         self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]))
 
+    def test_last_token_cap_does_not_establish_a_full_local_notification(self):
+        self.fixture.notify_only(2)
+        prefix = next(row for row in self.fixture.files["d", "events"]
+                      if row["event"] == "local_prefix" and row["req"] == "d2")
+        prefix.update(local_tokens=767, connector_local_tokens=752)
+        _, _, metrics, timelines = self.results()
+        target = next(row for row in timelines if row["decode_req"] == "d2")
+        self.assertEqual(target["nixl_handoff"]["state"], "unknown")
+        self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+
     def test_missing_completion_does_not_remove_other_evidence(self):
-        self.fixture.files["d", "events"].pop()
+        rows = self.fixture.files["d", "events"]
+        rows.remove(next(row for row in rows if row.get("op") == "copy2" and row["event"] == "done"))
         manifest, coverage, metrics, timelines = self.results()
         self.assertFalse(coverage["complete"])
         self.assertEqual(coverage["writers"]["d"]["missing_sequences"], 1)
@@ -198,7 +346,8 @@ class AnalyzerTests(unittest.TestCase):
 
     def test_conflicting_sequence_cannot_complete_transfer(self):
         rows = self.fixture.files["d", "events"]
-        rows.append({**rows[-1], "ok": False, "bytes": 0})
+        completed = next(row for row in rows if row.get("op") == "copy2" and row["event"] == "done")
+        rows.append({**completed, "ok": False, "bytes": 0})
         _, coverage, metrics, _ = self.results()
         self.assertIn("conflicting_sequence", {row["kind"] for row in coverage["issues"]})
         self.assertEqual(metrics["nixl"]["transfers"][1]["delivery"], "unknown")
@@ -214,7 +363,7 @@ class AnalyzerTests(unittest.TestCase):
         self.fixture.emit("mp", "provider_drop", provider="lmcache_event_bus", dropped=1)
         manifest, coverage, metrics, timelines = self.results()
         self.assertFalse(coverage["complete"])
-        self.assertEqual(metrics["nixl"]["exact_completed_payload_bytes"], 81920)
+        self.assertEqual(metrics["nixl"]["exact_completed_payload_bytes"], 80 * BLOCK_BYTES)
         self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]))
 
     def test_lookup_is_not_a_transfer_and_input_text_is_not_a_link(self):
@@ -283,7 +432,8 @@ class AnalyzerTests(unittest.TestCase):
         self.fixture.emit("p", "blend_applied", req="p2", sid="blend", matched_spans=spans,
                           source_spans=[[256, 512]], shifted_chunks=1)
         self.fixture.emit("p", "blend_recompute", req="p2", matched_spans=spans, matched_tokens=256,
-                          selected_matched_tokens=38)
+                          selected_matched_tokens=38, prefix_tokens=256, later_layer_rows=294,
+                          ratio=0.15, check_layer=1, layers=36)
         manifest, coverage, metrics, timelines = self.results()
         self.assertEqual(acceptance_errors(manifest, coverage, metrics, timelines, ["blend"]), [])
         self.assertEqual(metrics["blend"]["confirmed_shifted_handoffs"][0]["prefill_req"], "p2")
@@ -291,8 +441,21 @@ class AnalyzerTests(unittest.TestCase):
         for row in rows:
             if row["event"] == "blend_recompute":
                 row["req"] = "p1"
-        altered, altered_timelines = analyze(rows, restored_coverage, 16)
+        altered, altered_timelines = analyze(rows, restored_coverage, 16, manifest=manifest)
         self.assertTrue(acceptance_errors(manifest, restored_coverage, altered, altered_timelines, ["blend"]))
+
+    def test_recomputing_every_matched_row_does_not_pass_the_blend_gate(self):
+        spans = [[264, 520]]
+        self.fixture.emit("p", "session", req="p2", sid="blend", path="blend")
+        self.fixture.emit("mp", "blend_scatter", sid="blend", ok=True)
+        self.fixture.emit("p", "blend_applied", req="p2", sid="blend", matched_spans=spans,
+                          source_spans=[[256, 512]], shifted_chunks=1)
+        self.fixture.emit("p", "blend_recompute", req="p2", matched_spans=spans, matched_tokens=256,
+                          selected_matched_tokens=256, prefix_tokens=256, later_layer_rows=512,
+                          ratio=0.15, check_layer=1, layers=36)
+        manifest, coverage, metrics, timelines = self.results()
+        self.assertEqual(metrics["blend"]["confirmed_shifted_handoffs"], [])
+        self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["blend"]))
 
     def test_expected_writer_role_cannot_be_missing(self):
         manifest, coverage, metrics, timelines = self.results()
@@ -313,13 +476,27 @@ class AnalyzerTests(unittest.TestCase):
                               verdict="unsupported", reason="event_bus_disabled")
         manifest, coverage, metrics, timelines = self.results()
         self.assertTrue(coverage["complete"])
-        self.assertEqual(metrics["nixl"]["exact_completed_payload_bytes"], 81920)
+        self.assertEqual(metrics["nixl"]["exact_completed_payload_bytes"], 80 * BLOCK_BYTES)
         self.assertEqual({role: item["status"] for role, item in coverage["mp_providers"].items()},
                          {role: "unobserved" for role in self.fixture.expected_roles})
         self.assertIn(
             f"No LMCache event-provider activity for: {', '.join(sorted(self.fixture.expected_roles))}.",
             acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]),
         )
+
+    def test_mp_subscriptions_without_native_deliveries_do_not_pass(self):
+        self.fixture.expected_roles = [
+            "lmcache-prefill", "lmcache-decode0", "lmcache-decode1", "lmcache-decode2",
+        ]
+        for count, role in enumerate(self.fixture.expected_roles):
+            source = f"cache{count}"
+            self.fixture.roles[source] = role
+            self.fixture.emit(source, "adapter_status", adapter="lmcache.v1.mp_observability.event_bus",
+                              verdict="subscribed")
+        manifest, coverage, metrics, timelines = self.results()
+        self.assertTrue(all(provider["subscriptions"] and not provider["evidence"]
+                            for provider in coverage["mp_providers"].values()))
+        self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]))
 
     def test_cli_preserves_raw_and_repeats_derived_outputs(self):
         self.fixture.write()

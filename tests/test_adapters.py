@@ -120,6 +120,46 @@ class AdapterReceipts(unittest.TestCase):
         self.assertEqual(done["basis"], "telemetry")
         self.assertIsNone(submit["span"])
 
+    def test_nixl_descriptor_lengths_follow_the_sdk_dlist_order(self):
+        worker = SimpleNamespace(tp_rank=0)
+        records.nixl_register_dlist(worker, 3, [(894, 16, 0, 64, 2), (123, 32, 0, 80, 1)], "VRAM")
+        records.nixl_register_dlist(worker, 4, [(583, 32, 0, 96, 3), (323, 16, 0, 24, 2)], "VRAM")
+        with patch.object(records, "emit") as emit:
+            records.nixl_submission(worker, 18, "d", "p", [[9]], [[41]], 0, [2, 0], [1, 4],
+                                    local_dlist=3, remote_dlist=4, remote_registration_generation=7)
+            records.nixl_done(worker, 18, "d", True, SimpleNamespace(totalBytes=48, descCount=2))
+            records.nixl_forget_dlist(worker, 4)
+            records.nixl_submission(worker, 18, "d", "p", [[9]], [[41]], 0, [2, 0], [1, 4],
+                                    local_dlist=3, remote_dlist=4)
+            records.nixl_done(worker, 18, "d", False)
+        first_submit, first, done, _, without_remote, _ = [call.kwargs for call in emit.call_args_list]
+        self.assertEqual(first_submit["remote_registration_generation"], 7)
+        self.assertEqual(first["local_descriptor_bytes"], [32, 16])
+        self.assertEqual(first["remote_descriptor_bytes"], [32, 16])
+        self.assertEqual(first["basis"], "nixl_registered_strided_descriptors")
+        self.assertEqual(first["payload_bytes"], done["bytes"])
+        self.assertIsNone(without_remote["payload_bytes"])
+        self.assertNotIn(894, first.values())
+
+    def test_nixl_telemetry_failure_preserves_done_with_unknown_transfer_bytes(self):
+        worker = SimpleNamespace(tp_rank=0)
+        with patch.object(records, "emit") as emit:
+            records.nixl_submission(worker, 19, "d", "p", [[9]], [[41]], 0, [2], [3])
+            records.nixl_read_exception(worker, 19, "d", "telemetry")
+        terminal = emit.call_args_list[-1]
+        self.assertEqual(terminal.args, ("done",))
+        self.assertTrue(terminal.kwargs["ok"])
+        self.assertIsNone(terminal.kwargs["bytes"])
+
+    def test_scheduler_ready_records_the_native_last_token_rollback(self):
+        request = SimpleNamespace(request_id="d", num_computed_tokens=767, num_tokens=768,
+                                  num_prompt_tokens=768)
+        with patch.object(records, "emit") as emit:
+            records.scheduler_ready(request, False, before=768, prefix_replay=0)
+        self.assertEqual(emit.call_args.args, ("ready",))
+        self.assertEqual(emit.call_args.kwargs["recompute_span"], [767, 768])
+        self.assertEqual(emit.call_args.kwargs["recompute_reason"], "last_token_recompute")
+
     def test_native_object_key_preserves_identity_and_separates_scatter_completion(self):
         ObjectKey = type("ObjectKey", (), {})
         key = ObjectKey()

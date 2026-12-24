@@ -1,6 +1,6 @@
 """Small in-memory edits checked against the reviewed source digests."""
 
-from adapters.catalog import FS_MODULE, NIXL_MODULE
+from adapters.catalog import FS_MODULE, L2_BASE_MODULE, MP_LOOKUP_MODULE, NIXL_MODULE
 
 
 def replace_once(source, old, new):
@@ -9,19 +9,97 @@ def replace_once(source, old, new):
     return source.replace(old, new, 1)
 
 
+def filesystem(source):
+    source = replace_once(
+        source,
+        "        dst_buf: Union[bytearray, memoryview, bytes],\n    ) -> int:\n"
+        '        """Synchronous O_DIRECT read',
+        "        dst_buf: Union[bytearray, memoryview, bytes],\n"
+        "        kvtrace_opened_files: list | None = None,\n    ) -> int:\n"
+        '        """Synchronous O_DIRECT read',
+    )
+    source = replace_once(
+        source,
+        "                with fdo:\n                    return _readinto_full(fdo, dst_buf)\n",
+        "                with fdo:\n"
+        "                    num_read = _readinto_full(fdo, dst_buf)\n"
+        "                    if kvtrace_opened_files is not None:\n"
+        "                        kvtrace_opened_files.append(_kvtrace.filesystem_file_identity(fdo))\n"
+        "                    return num_read\n",
+    )
+    source = replace_once(
+        source,
+        '        with open(file_path, "rb") as f:\n            return _readinto_full(f, dst_buf)\n',
+        '        with open(file_path, "rb") as f:\n'
+        "            num_read = _readinto_full(f, dst_buf)\n"
+        "            if kvtrace_opened_files is not None:\n"
+        "                kvtrace_opened_files.append(_kvtrace.filesystem_file_identity(f))\n"
+        "            return num_read\n",
+    )
+    source = replace_once(
+        source,
+        "                if self._use_odirect:\n                    num_read = await self._loop.run_in_executor(\n"
+        "                        None,\n                        self._read_with_odirect,\n"
+        "                        file_path,\n                        dst_buf,\n                    )\n",
+        "                if self._use_odirect:\n                    kvtrace_opened_files = []\n"
+        "                    num_read = await self._loop.run_in_executor(\n"
+        "                        None,\n                        self._read_with_odirect,\n"
+        "                        file_path,\n                        dst_buf,\n                        kvtrace_opened_files,\n"
+        "                    )\n",
+    )
+    for indent, opened_file in (
+        ("                        ", "kvtrace_opened_files[0] if kvtrace_opened_files else None"),
+        ("                    ", "_kvtrace.filesystem_file_identity(f)"),
+    ):
+        anchor = (
+            f"{indent}bitmap.set(i)\n"
+            f'{indent}logger.debug(\n{indent}    "FSL2Adapter loaded key '
+        )
+        source = replace_once(
+            source, "\n" + anchor,
+            f"\n{indent}_kvtrace.filesystem_read(\n"
+            f"{indent}    key, task_id, file_path, num_read, adapter=self,\n"
+            f"{indent}    opened_file={opened_file},\n"
+            f"{indent})\n" + anchor,
+        )
+    return source
+
+
 def transform(module, source):
     if module == FS_MODULE:
-        for indent in ("                        ", "                    "):
-            anchor = (
-                f"{indent}bitmap.set(i)\n"
-                f'{indent}logger.debug(\n{indent}    "FSL2Adapter loaded key '
-            )
-            source = replace_once(
-                source, "\n" + anchor,
-                f"\n{indent}_kvtrace.filesystem_read(key, task_id, file_path, num_read)\n" + anchor,
-            )
-        return source
+        return filesystem(source)
+    if module == L2_BASE_MODULE:
+        return replace_once(
+            source,
+            "        self._notify_keys_accessed(keys)\n\n    def _notify_keys_stored(",
+            "        self._notify_keys_accessed(keys)\n"
+            "        _kvtrace.l2_metadata_touch(self, keys)\n\n    def _notify_keys_stored(",
+        )
+    if module == MP_LOOKUP_MODULE:
+        source = replace_once(
+            source,
+            "            self._ctx.storage_manager.touch_cached_keys(\n"
+            "                _chunk_major_object_keys(",
+            "            _kvtrace.touch_cached_keys(\n"
+            "                self._ctx.storage_manager, key.request_id, 'apc_covered_prefix',\n"
+            "                _chunk_major_object_keys(",
+        )
+        return replace_once(
+            source,
+            "        self._ctx.storage_manager.touch_cached_keys(obj_keys)\n",
+            "        _kvtrace.touch_cached_keys(\n"
+            "            self._ctx.storage_manager, request_id, 'end_session', obj_keys)\n",
+        )
     if module == "lmcache.v1.distributed.storage_controllers.prefetch_controller":
+        source = replace_once(
+            source,
+            "            request.load_bytes_by_adapter.pop(adapter_idx, None)\n\n"
+            "            self._event_bus.publish(",
+            "            request.load_bytes_by_adapter.pop(adapter_idx, None)\n"
+            "            _kvtrace.l2_load_completed(\n"
+            "                self, request.request_id, self._l2_adapters[adapter_idx], task_id, loaded_keys)\n\n"
+            "            self._event_bus.publish(",
+        )
         return replace_once(
             source,
             "        if abandoned and request.lock_mode == PrefetchLockMode.LOCK:\n"
@@ -85,7 +163,11 @@ def transform(module, source):
             "                local_block_ids, remote_block_ids, remote_rank,\n"
             "                local_block_descs_ids, remote_block_descs_ids,\n"
             "                remote_registration_generation=kvtrace_remote_generation,\n"
-            "                remote_engine_id=dst_engine_id,\n"
+            "                remote_engine_id=dst_engine_id, local_dlist=local_xfer_side_handle,\n"
+            "                remote_dlist=remote_xfer_side_handle,\n"
+            "                geometry=_kvtrace.nixl_geometry(\n"
+            "                    self, remote_info, pairs, read_spec, remote_region_num_blocks, block_size_ratio,\n"
+            "                ),\n"
             "            )\n"
             "            # Use handle to check completion in future step().",
         )
@@ -121,6 +203,42 @@ def transform(module, source):
             '                self._read_blocks_mixed(',
         )
     if module == NIXL_MODULE + "base_worker":
+        source = replace_once(
+            source,
+            '        # NIXL_INIT_AGENT to be used for preparations of local descs.\n'
+            '        handle = self.nixl_wrapper.prep_xfer_dlist(\n'
+            '            "NIXL_INIT_AGENT", blocks_data, mem_type=self.region_mem_types[0]\n'
+            '        )\n        return handle, blocks_data\n',
+            '        # NIXL_INIT_AGENT to be used for preparations of local descs.\n'
+            '        handle = self.nixl_wrapper.prep_xfer_dlist(\n'
+            '            "NIXL_INIT_AGENT", blocks_data, mem_type=self.region_mem_types[0]\n'
+            '        )\n'
+            '        _kvtrace.nixl_register_dlist(self, handle, blocks_data, self.region_mem_types[0])\n'
+            '        return handle, blocks_data\n',
+        )
+        source = replace_once(
+            source,
+            '        stage.xfer_side_handles[remote_tp_rank] = self.nixl_wrapper.prep_xfer_dlist(\n'
+            '            remote_agent_name, blocks_data, mem_type=remote_mem_types.pop()\n'
+            '        )\n',
+            '        remote_memory_type = remote_mem_types.pop()\n'
+            '        stage.xfer_side_handles[remote_tp_rank] = self.nixl_wrapper.prep_xfer_dlist(\n'
+            '            remote_agent_name, blocks_data, mem_type=remote_memory_type\n'
+            '        )\n'
+            '        _kvtrace.nixl_register_dlist(\n'
+            '            self, stage.xfer_side_handles[remote_tp_rank], blocks_data, remote_memory_type,\n'
+            '        )\n',
+        )
+        source = replace_once(
+            source,
+            '        for stage in self._remote_stages.pop(engine_id, {}).values():\n'
+            '            for handle in stage.xfer_side_handles.values():\n'
+            '                self.nixl_wrapper.release_dlist_handle(handle)\n',
+            '        for stage in self._remote_stages.pop(engine_id, {}).values():\n'
+            '            for handle in stage.xfer_side_handles.values():\n'
+            '                self.nixl_wrapper.release_dlist_handle(handle)\n'
+            '                _kvtrace.nixl_forget_dlist(self, handle)\n',
+        )
         source = replace_once(
             source,
             "            for handle in handles:\n                try:\n"

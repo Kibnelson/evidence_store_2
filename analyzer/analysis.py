@@ -2,11 +2,22 @@
 
 from collections import defaultdict
 import json
+import math
 
-from schema.storage import native_storage_records
+from schema.storage import link_filesystem_reads, native_storage_records
 
 from .content import History
 from .reader import is_count, role_name
+
+
+QWEN_KV_BLOCK_BYTES = 2_359_296
+NIXL_GEOMETRY_FIELDS = (
+    "geometry_basis", "local_kernel_block_tokens", "remote_kernel_block_tokens",
+    "local_physical_blocks_per_logical", "remote_physical_blocks_per_logical",
+    "block_ids_by_region", "block_size_ratio", "layout_has_mamba", "tp_ratio",
+    "local_dcp_size", "remote_dcp_size", "local_region_ids", "remote_region_ids",
+    "local_region_num_blocks", "remote_region_num_blocks", "region_groups", "block_id_space",
+)
 
 
 def identifier(value):
@@ -124,6 +135,9 @@ def descriptor_receipt(row, records):
     return {
         "evidence": reference(row), "pairs": len(local),
         "local_descriptor_ids": local, "remote_descriptor_ids": remote,
+        "local_descriptor_bytes": row.get("local_descriptor_bytes"),
+        "remote_descriptor_bytes": row.get("remote_descriptor_bytes"),
+        "payload_bytes": row.get("payload_bytes"),
         "local_memory": row.get("local_memory"), "remote_memory": row.get("remote_memory"),
     }
 
@@ -306,8 +320,138 @@ def verified_zero_payload(notifications, plans, publication, local, offered, nix
     )
 
 
+def region_descriptors(blocks, regions, sizes):
+    if (
+        not blocks or not isinstance(regions, list) or not regions or not all(map(is_count, regions))
+        or len(regions) != len(set(regions))
+        or not isinstance(sizes, list) or not sizes or not all(map(positive_count, sizes))
+        or max(regions) >= len(sizes) or any(max(blocks) >= sizes[region] for region in regions)
+    ):
+        return None
+    return [sum(sizes[:region]) + block for region in regions for block in blocks]
+
+
+def verify_operation_geometry(row, block_size, source, destination):
+    geometry = row["geometry"]
+    if (
+        geometry["geometry_basis"] != "nixl_native_read_plan"
+        or geometry["block_id_space"] != "worker_kernel"
+        or geometry["block_ids_by_region"] is not False or geometry["layout_has_mamba"] is not False
+        or row["remote_rank"] != 0 or row["local_rank"] != 0
+        or any(geometry[field] != 1 for field in (
+            "block_size_ratio", "tp_ratio", "local_dcp_size", "remote_dcp_size",
+            "local_physical_blocks_per_logical", "remote_physical_blocks_per_logical",
+        ))
+        or any(geometry[field] != block_size
+               for field in ("local_kernel_block_tokens", "remote_kernel_block_tokens"))
+    ):
+        return "unsupported_or_missing_native_descriptor_geometry"
+    descriptors = row["descriptors"]
+    local_regions = geometry["local_region_ids"]
+    remote_regions = geometry["remote_region_ids"]
+    local = region_descriptors(destination, local_regions, geometry["local_region_num_blocks"])
+    remote = region_descriptors(source, remote_regions, geometry["remote_region_num_blocks"])
+    if (
+        local is None or remote is None or len(local_regions) != len(remote_regions)
+        or geometry["region_groups"] != [0] * len(local_regions)
+        or local != descriptors["local_descriptor_ids"] or remote != descriptors["remote_descriptor_ids"]
+    ):
+        return "descriptor_ids_do_not_reproduce_ordered_native_pairs"
+    lengths = descriptors["local_descriptor_bytes"]
+    if (
+        not isinstance(lengths, list) or len(lengths) != len(local)
+        or not all(map(positive_count, lengths)) or lengths != descriptors["remote_descriptor_bytes"]
+        or descriptors["payload_bytes"] != sum(lengths)
+        or any(len(set(lengths[offset:offset + len(source)])) != 1
+               for offset in range(0, len(lengths), len(source)))
+    ):
+        return "descriptor_byte_geometry_missing_or_inconsistent"
+    if row["telemetry_descriptor_count"] != len(local) or row["bytes"] != sum(lengths):
+        return "completed_telemetry_disagrees_with_descriptors"
+    return None
+
+
+def verify_prompt_accounting(handoff, publication, local, plans, ready, transport):
+    """Reconcile the pinned singleton attention-group source, destination and prompt geometry."""
+    plan = unique(plans)
+    offered = transport["published_block_groups"]
+    supplied = transport["completed_remote_block_groups"]
+    if local is None or plan is None or plan.get("kind") != "scheduled_receive" or publication is None:
+        return None, "missing_unique_native_prefix_or_receive_plan"
+    block_size, length = local["block_size"], local["prompt_tokens"]
+    local_tokens = local["connector_local_tokens"]
+    covered = publication.get("computed_tokens")
+    external = plan.get("external_tokens")
+    if (
+        local.get("hit_diverged") is True or not is_count(covered) or covered not in {length, length - 1}
+        or publication.get("block_id_space") != "scheduler_logical"
+        or plan.get("block_id_space") != "scheduler_logical"
+        or plan.get("remote_num_tokens") != covered or not is_count(external)
+        or any(plan.get(f"remote_{mesh}_size") != 1 for mesh in ("tp", "pp", "dcp"))
+        or not offered or len(offered) != 1 or len(offered[0]) != (covered + block_size - 1) // block_size
+        or any(plan.get(f"remote_{field}") != publication.get(field)
+               for field in ("engine_id", "registration_generation"))
+    ):
+        return None, "unsupported_or_inconsistent_prompt_geometry"
+    if transport["state"] == "zero_payload":
+        # The notify-only path is measured independently of scheduler-ready rollback.
+        return {
+            "local_prefix_tokens": local["local_tokens"], "received_prompt_tokens": 0,
+            "published_tokens": covered, "transport_block_tokens": block_size,
+            "transport_blocks": 0, "transport_padding_tokens": 0,
+            "final_prompt_positions_to_compute": max(1, length - local["local_tokens"]),
+            "unaccounted_prompt_tokens": 0,
+        }, None
+    if transport["state"] not in {"full_transfer", "partial_transfer"}:
+        return None, "unreconciled_nixl_transfer"
+    local_blocks = local_tokens // block_size
+    source = offered[0][local_blocks:]
+    destination = block_groups(plan.get("local_blocks"))
+    if (
+        plan.get("awaiting_kvs") is not True or local_tokens + external != covered
+        or external <= 0 or plan.get("local_computed_block_counts") != [local_blocks]
+        or not source or supplied != [source]
+        or destination is None or len(destination) != 1 or len(destination[0]) != len(source)
+    ):
+        return None, "transferred_blocks_do_not_cover_the_scheduled_suffix"
+    destination = destination[0]
+    position = {block: index for index, block in enumerate(source)}
+    for row in handoff["operations"]:
+        remote_groups = block_groups(row["remote_blocks"])
+        local_groups = block_groups(row["local_blocks"])
+        if remote_groups is None or local_groups is None or len(remote_groups) != 1 or len(local_groups) != 1:
+            return None, "invalid_native_source_or_destination_blocks"
+        indices = [position[block] for block in remote_groups[0]]
+        if indices != sorted(indices) or local_groups[0] != [destination[i] for i in indices]:
+            return None, "ordered_source_to_destination_blocks_disagree_with_receive_plan"
+        failure = verify_operation_geometry(row, block_size, remote_groups[0], local_groups[0])
+        if failure:
+            return None, failure
+    ready = unique([row for row in ready if row.get("kind") == "scheduler"])
+    computed = min(covered, length - 1)
+    rollback = covered - computed
+    if (
+        not ready or ready.get("computed_tokens_before_ready") != covered
+        or ready.get("computed_tokens") != computed or ready.get("recomputed_tail_tokens") != rollback
+        or ready.get("prompt_tokens") != length or ready.get("request_tokens") != length
+        or (rollback and (
+            ready.get("recompute_span") != [computed, covered]
+            or ready.get("recompute_reason") != "last_token_recompute"
+        ))
+    ):
+        return None, "missing_or_inconsistent_decoder_final_prompt_boundary"
+    return {
+        "local_prefix_tokens": local_tokens, "received_prompt_tokens": external,
+        "published_tokens": covered, "transport_block_tokens": block_size,
+        "transport_blocks": len(source), "transport_padding_tokens": len(source) * block_size - external,
+        "final_prompt_positions_to_compute": length - computed,
+        "unaccounted_prompt_tokens": 0,
+        "receive_plan": reference(plan), "scheduler_ready": reference(ready),
+    }, None
+
+
 def request_handoff(handoff, publication, local, plans, nixl_complete, conflicting_remote,
-                    submission_seen):
+                    submission_seen, ready):
     operations = handoff["operations"]
     notifications = handoff["notifications"]
     offered = block_groups(publication.get("physical_blocks")) if publication else None
@@ -329,7 +473,7 @@ def request_handoff(handoff, publication, local, plans, nixl_complete, conflicti
         payload = 0
     else:
         reason = "notification_does_not_prove_zero_payload" if notifications else "no_linked_nixl_receipt"
-    return {
+    transport = {
         "state": state,
         "reason": reason,
         "payload_bytes": payload,
@@ -339,6 +483,19 @@ def request_handoff(handoff, publication, local, plans, nixl_complete, conflicti
         "published_tokens": publication.get("computed_tokens") if publication else None,
         "publication": reference(publication) if publication else None,
         "receive_plans": [{"evidence": reference(row), **details(row)} for row in plans],
+    }
+    accounting, accounting_reason = verify_prompt_accounting(
+        handoff, publication, local, plans, ready, transport,
+    )
+    return {
+        **transport,
+        "source_block_state": state,
+        "state": state if accounting else "unknown",
+        "partial_native_blocks": transport["partial_native_blocks"] if accounting else None,
+        "observed_completed_payload_bytes": payload,
+        "payload_bytes": payload if accounting else None,
+        "prompt_accounting": accounting,
+        "accounting_reason": accounting_reason,
     }
 
 
@@ -396,6 +553,8 @@ def transfers_and_timelines(events, inputs, coverage, nixl_complete):
             "reason": "missing_or_conflicting_completion" if ok is None else None,
             "bytes": payload if ok is True and basis == "telemetry" and is_count(payload) else None,
             "reported_basis": basis,
+            "telemetry_descriptor_count": completion.get("descriptor_count") if completion else None,
+            "geometry": {key: submission.get(key) for key in NIXL_GEOMETRY_FIELDS},
             "publication": {
                 "engine_id": publication.get("engine_id"),
                 "registration_generation": publication.get("registration_generation"),
@@ -454,7 +613,7 @@ def transfers_and_timelines(events, inputs, coverage, nixl_complete):
         ]
         transport = request_handoff(
             handoff, publication, local, plans, nixl_complete, destinations[req] > 1,
-            bool(submitted_by_req[req]),
+            bool(submitted_by_req[req]), readiness[req],
         )
         timelines.append({
             "decode_req": req, "prefill_req": prefill,
@@ -469,7 +628,7 @@ def transfers_and_timelines(events, inputs, coverage, nixl_complete):
                 "prefill": request_lookups(sessions, lookups, prefill),
                 "decode": request_lookups(sessions, lookups, req),
             },
-            "ready": [{"evidence": reference(ready), "kind": ready.get("kind")}
+            "ready": [{"evidence": reference(ready), **details(ready)}
                       for ready in readiness[req]],
             "operations": [row["op"] for row in handoff["operations"]],
             "notifications": [{"evidence": reference(row), **details(row)}
@@ -483,13 +642,37 @@ def positive_count(value):
     return is_count(value) and value > 0
 
 
-def confirmed_blend(events, timelines):
+def recomputation_matches(recompute, prompt_tokens, configured_ratio):
+    prefix = recompute.get("prefix_tokens")
+    spans = recompute.get("matched_spans")
+    layers = recompute.get("layers")
+    ratio = recompute.get("ratio")
+    if (
+        not positive_count(prompt_tokens) or not is_count(prefix) or prefix >= prompt_tokens
+        or not isinstance(spans, list) or not spans
+        or not is_count(layers) or layers <= 2 or recompute.get("check_layer") != 1
+        or type(ratio) not in (int, float) or not math.isfinite(ratio)
+        or not 0 < ratio <= 1 or ratio != configured_ratio
+        or not all(valid_span(span) and prefix <= span[0] < span[1] <= prompt_tokens for span in spans)
+    ):
+        return False
+    candidates = {index for start, end in spans for index in range(start, min(end, prompt_tokens - 1))}
+    count = len(candidates)
+    selected = min(count, max(1, int(count * ratio)))
+    return (
+        count > 0 and recompute.get("matched_tokens") == count
+        and recompute.get("selected_matched_tokens") == selected
+        and recompute.get("later_layer_rows") == prompt_tokens - prefix - count + selected
+    )
+
+
+def confirmed_blend(events, timelines, configured_ratio):
     """Tie scatter and model application to P and its completed handoff."""
     sessions = index(events["session"], "sid")
     scatters = index(events["blend_scatter"], "sid")
     recomputes = index(events["blend_recompute"], "req")
     delivered = {
-        row["prefill_req"] for row in timelines if row["input_arrays_match"] is True
+        row["prefill_req"]: row["prefill_prompt_tokens"] for row in timelines if row["input_arrays_match"] is True
         and row["nixl_handoff"]["state"] in {"partial_transfer", "full_transfer"}
     }
     confirmed = []
@@ -503,14 +686,17 @@ def confirmed_blend(events, timelines):
         if (
             req in delivered and session and session.get("req") == req
             and scatter and scatter.get("ok") is True and recompute
-            and positive_count(recompute.get("matched_tokens"))
-            and positive_count(recompute.get("selected_matched_tokens"))
             and recompute.get("matched_spans") == applied.get("matched_spans")
+            and recomputation_matches(recompute, delivered[req], configured_ratio)
         ):
             confirmed.append({
                 "prefill_req": req, "session_id": sid, "shifted_chunks": applied["shifted_chunks"],
                 "matched_spans": applied["matched_spans"],
                 "source_spans": applied.get("source_spans"),
+                "ratio": recompute["ratio"],
+                "matched_tokens": recompute["matched_tokens"],
+                "selected_matched_tokens": recompute["selected_matched_tokens"],
+                "later_layer_rows": recompute["later_layer_rows"],
                 "session": reference(session), "scatter": reference(scatter),
                 "applied": reference(applied), "recompute": reference(recompute),
             })
@@ -547,22 +733,84 @@ def mp_provider_coverage(events, coverage):
         if role == "mp" or role.startswith("lmcache")
     )
     writers = coverage["writers"]
-    evidence = defaultdict(list)
+    subscriptions = defaultdict(list)
+    deliveries = defaultdict(list)
     for row in events["adapter_status"]:
         if row.get("adapter") == provider and row.get("verdict") == "subscribed":
-            evidence[writers[row["src"]]["role"]].append(reference(row))
+            subscriptions[writers[row["src"]]["role"]].append(reference(row))
     for row in events["native_event"]:
-        if isinstance(row.get("native_type"), str) and row["native_type"].startswith(
-            ("mp.", "cb.", "l1.", "l2.", "sm.")
+        if (
+            isinstance(row.get("native_type"), str)
+            and row["native_type"].startswith(("mp.", "cb.", "l1.", "l2.", "sm."))
+            and isinstance(row.get("payload"), dict)
         ):
-            evidence[writers[row["src"]]["role"]].append(reference(row))
+            deliveries[writers[row["src"]]["role"]].append(reference(row))
     return {
-        role: {"status": "observed" if evidence[role] else "unobserved", "evidence": evidence[role]}
+        role: {
+            "status": "observed" if deliveries[role] else "unobserved",
+            "evidence": deliveries[role],
+            "subscriptions": subscriptions[role],
+        }
         for role in expected
     }
 
 
-def analyze(rows, coverage, minimum):
+def expected_request_count(manifest):
+    declared = manifest.get("expected_request_count")
+    if positive_count(declared):
+        return declared
+    return {"synthetic": 2, "mtrag": 5}.get(manifest.get("case"))
+
+
+def attempt_coverage(inputs, timelines, manifest):
+    prefills = {req for role, req in inputs if role == "prefill"}
+    decodes = {req for role, req in inputs if role == "decode"}
+    linked_prefills = defaultdict(list)
+    linked_decodes = defaultdict(list)
+    for row in timelines:
+        if identifier(row["prefill_req"]):
+            linked_prefills[row["prefill_req"]].append(row)
+        if identifier(row["decode_req"]):
+            linked_decodes[row["decode_req"]].append(row)
+    ambiguous_prefills = sorted(req for req, linked in linked_prefills.items() if len(linked) != 1)
+    ambiguous_decodes = sorted(req for req, linked in linked_decodes.items() if len(linked) != 1)
+    unpaired_prefills = sorted(prefills - linked_prefills.keys())
+    unpaired_decodes = sorted(decodes - linked_decodes.keys())
+    expected = expected_request_count(manifest)
+    complete = (
+        bool(timelines) and not (ambiguous_prefills or ambiguous_decodes or unpaired_prefills or unpaired_decodes)
+        and len(timelines) == len(prefills) == len(decodes)
+        and (expected is None or len(timelines) == expected)
+        and all(row["input_arrays_match"] is True for row in timelines)
+    )
+    return {
+        "complete": complete, "expected": expected,
+        "ambiguous_prefill_requests": ambiguous_prefills, "ambiguous_decode_requests": ambiguous_decodes,
+        "unpaired_prefill_requests": unpaired_prefills, "unpaired_decode_requests": unpaired_decodes,
+    }
+
+
+def apply_manifest_geometry(timelines, manifest):
+    expected_block = manifest.get("gpu_block_tokens")
+    is_qwen_bf16 = manifest.get("model") == "Qwen/Qwen3-4B-Instruct-2507" and manifest.get("kv_format") == "BF16"
+    for row in timelines:
+        handoff = row["nixl_handoff"]
+        accounting = handoff["prompt_accounting"]
+        if accounting is None:
+            continue
+        if (
+            (expected_block is not None and accounting["transport_block_tokens"] != expected_block)
+            or (is_qwen_bf16 and (
+                accounting["transport_block_tokens"] != 16
+                or handoff["payload_bytes"] != accounting["transport_blocks"] * QWEN_KV_BLOCK_BYTES
+            ))
+        ):
+            handoff.update(state="unknown", partial_native_blocks=None, payload_bytes=None,
+                           prompt_accounting=None, accounting_reason="capture_manifest_descriptor_geometry_mismatch")
+
+
+def analyze(rows, coverage, minimum, *, manifest=None):
+    manifest = manifest if manifest is not None else {}
     events = defaultdict(list)
     for row in rows:
         events[row["event"]].append(row)
@@ -571,6 +819,9 @@ def analyze(rows, coverage, minimum):
     for row in derived_storage:
         events[row["event"]].append(row)
     events["lookup"] = join_prefetch_lookups(events)
+    events["read"] = list(link_filesystem_reads(
+        events["read"], events["l2_load_completed"], events["prefetch_submission"],
+    ))
     inputs, recurrence = request_tokens(events, coverage, minimum)
     provider_losses = [
         {"evidence": reference(row), **details(row)} for row in events["provider_drop"]
@@ -582,6 +833,8 @@ def analyze(rows, coverage, minimum):
     coverage["complete"] = coverage["complete"] and not provider_losses and not adapter_errors
     nixl_capture_complete = nixl_writers_complete(events, coverage)
     transfers, timelines, issues = transfers_and_timelines(events, inputs, coverage, nixl_capture_complete)
+    apply_manifest_geometry(timelines, manifest)
+    attempt_status = attempt_coverage(inputs, timelines, manifest)
     issues.extend(
         {"kind": f"invalid_{kind}_identity", "evidence": reference(row)}
         for kind in ("submit", "done", "descriptor") for row in events[kind]
@@ -597,7 +850,12 @@ def analyze(rows, coverage, minimum):
     ]
     nixl = [row for row in transfers if isinstance(row["path"], str) and row["path"].lower() == "nixl"]
     completed = [row for row in nixl if row["delivery"] == "completed"]
-    blend = confirmed_blend(events, timelines)
+    unambiguous = [
+        row for row in timelines
+        if row["prefill_req"] not in attempt_status["ambiguous_prefill_requests"]
+        and row["decode_req"] not in attempt_status["ambiguous_decode_requests"]
+    ]
+    blend = confirmed_blend(events, unambiguous, manifest.get("blend_recompute_ratio", 0.15))
     known_bytes = [row["bytes"] for row in completed if row["bytes"] is not None]
     unknown_notifications = any(
         row["notifications"] and not row["operations"] and row["nixl_handoff"]["state"] != "zero_payload"
@@ -619,7 +877,10 @@ def analyze(rows, coverage, minimum):
             "known_completed_payload_bytes": sum(known_bytes),
             "exact_completed_payload_bytes": (
                 sum(known_bytes) if (nixl or events["nixl_notification"]) and len(known_bytes) == len(nixl)
-                and nixl_capture_complete and not issues and not unknown_notifications else None
+                and nixl_capture_complete and not issues and not unknown_notifications
+                and attempt_status["complete"]
+                and all(row["nixl_handoff"]["prompt_accounting"] is not None for row in timelines)
+                else None
             ),
             "transfers": nixl,
             "requests": [
@@ -629,6 +890,7 @@ def analyze(rows, coverage, minimum):
             ],
         },
         "paired_input_count": pair_count,
+        "attempt_coverage": attempt_status,
         "placement_records": [
             {"evidence": reference(row), **details(row)}
             for kind in ("allocator_pool", "map", "assign", "release", "slot_ref", "slot_index",
@@ -679,18 +941,22 @@ def analyze(rows, coverage, minimum):
     return metrics, timelines
 
 
-def synthetic_partial(row):
+def synthetic_transfer(row, local_hit):
     local = row["local_prefix"]
     handoff = row["nixl_handoff"]
     offered = handoff["published_block_groups"]
     supplied = handoff["completed_remote_block_groups"]
+    accounting = handoff["prompt_accounting"]
+    blocks = 48 - local_hit // 16
     return (
-        local is not None and local["local_tokens"] == local["connector_local_tokens"] == 256
+        local is not None and local["local_tokens"] == local["connector_local_tokens"] == local_hit
         and local["block_size"] == 16 and local.get("hit_diverged") is not True
-        and handoff["state"] == "partial_transfer"
+        and handoff["state"] == ("partial_transfer" if local_hit else "full_transfer")
         and handoff["published_tokens"] == 768 and offered is not None
         and len(offered) == 1 and len(offered[0]) == 48
-        and supplied == [offered[0][16:]]
+        and supplied == [offered[0][local_hit // 16:]]
+        and handoff["payload_bytes"] == blocks * QWEN_KV_BLOCK_BYTES
+        and accounting is not None and accounting["unaccounted_prompt_tokens"] == 0
     )
 
 
@@ -708,11 +974,16 @@ def acceptance_errors(manifest, coverage, metrics, timelines, requirements):
         errors.append(f"No LMCache event-provider activity for: {', '.join(inactive_mp)}.")
     if coverage["link_issues"]:
         errors.append("A captured transfer operation could not be joined without ambiguity.")
-    pairs = {row["prefill_req"]: row for row in timelines if row["input_arrays_match"] is True}
+    attempt_status = metrics["attempt_coverage"]
+    if attempt_status["ambiguous_prefill_requests"] or attempt_status["ambiguous_decode_requests"]:
+        errors.append("At least one engine request is linked to multiple possible P/D attempts.")
+    pairs = {
+        row["prefill_req"]: row for row in timelines if row["input_arrays_match"] is True
+        and row["prefill_req"] not in attempt_status["ambiguous_prefill_requests"]
+        and row["decode_req"] not in attempt_status["ambiguous_decode_requests"]
+    }
     observed = metrics["content"]["recurrence"]
-    expected = manifest.get("expected_request_count")
-    if not positive_count(expected):
-        expected = {"synthetic": 2, "mtrag": 5}.get(manifest.get("case"))
+    expected = expected_request_count(manifest)
     if expected and (len(observed) != expected or len(pairs) != expected):
         errors.append(f"Expected {expected} prefill inputs with paired, identical decode inputs.")
     if not observed or any(row["req"] not in pairs for row in observed):
@@ -725,7 +996,7 @@ def acceptance_errors(manifest, coverage, metrics, timelines, requirements):
     ):
         errors.append("Expected successful NIXL handoffs and no failed or unknown operations.")
     if any(row["input_arrays_match"] is not True or row["nixl_handoff"]["state"] == "unknown" for row in timelines):
-        errors.append("Some requests lack complete descriptor-backed NIXL or verified zero-payload evidence.")
+        errors.append("Some requests lack ordered source-to-destination, prompt, and payload accounting.")
     if "partial-nixl" in requirements:
         candidate = observed[1] if len(observed) == 2 else None
         if not candidate or (
@@ -737,9 +1008,11 @@ def acceptance_errors(manifest, coverage, metrics, timelines, requirements):
                 for span in candidate["spans"]
             )
             or candidate["req"] not in pairs
-            or not synthetic_partial(pairs[candidate["req"]])
+            or not synthetic_transfer(pairs[candidate["req"]], 256)
         ):
-            errors.append("The synthetic R2 requires 16 proven local prefix blocks and a completed NIXL union covering exactly the remaining 32 blocks.")
+            errors.append("The synthetic R2 requires 16 local prefix blocks and exactly 32 ordered NIXL blocks totaling 72 MiB.")
+        if not observed or observed[0]["req"] not in pairs or not synthetic_transfer(pairs[observed[0]["req"]], 0):
+            errors.append("The synthetic R1 requires a cold decoder and all 48 ordered NIXL blocks totaling 108 MiB.")
     if "blend" in requirements:
         confirmed = metrics["blend"]["confirmed_shifted_handoffs"]
         if manifest.get("case") == "synthetic":

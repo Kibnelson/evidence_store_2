@@ -7,6 +7,7 @@ import math
 import os
 import uuid
 from collections.abc import Mapping
+from contextvars import ContextVar
 from enum import Enum
 from functools import wraps
 from weakref import WeakKeyDictionary
@@ -18,6 +19,8 @@ _OPERATION_IDS = itertools.count(1)
 _INSTANCE = uuid.uuid4().hex
 _PENDING_READS = {}
 _PREFETCH_CONTROLLERS = WeakKeyDictionary()
+_L2_ADAPTERS = WeakKeyDictionary()
+_L2_TOUCH = ContextVar("kvtrace_l2_touch", default=(None, None))
 
 
 def best_effort(callback):
@@ -87,7 +90,10 @@ def nixl_publish(request, metadata):
              engine_id=metadata["remote_engine_id"],
              computed_tokens=metadata["remote_num_tokens"],
              physical_blocks=normalize(metadata["remote_block_ids"]),
-             registration_generation=metadata["remote_registration_generation"])
+             block_id_space="scheduler_logical",
+             registration_generation=metadata["remote_registration_generation"],
+             remote_tp_size=metadata.get("tp_size"), remote_pp_size=metadata.get("pp_size"),
+             remote_dcp_size=metadata.get("dcp_size"))
 
 
 def _physical_groups(groups):
@@ -95,9 +101,70 @@ def _physical_groups(groups):
 
 
 @best_effort
+def nixl_register_dlist(worker, dlist, strided_descriptors, memory_type):
+    """Retain lengths and counts from the native prep call without device addresses."""
+    layouts = worker.__dict__.setdefault("_kvtrace_dlists", {})
+    layouts.pop(dlist, None)
+    ends, lengths = [], []
+    for row in strided_descriptors:
+        length, count = int(row[1]), int(row[4])
+        if length <= 0 or count <= 0:
+            return
+        end = (ends[-1] if ends else 0) + count
+        if lengths and lengths[-1] == length:
+            ends[-1] = end
+        else:
+            ends.append(end)
+            lengths.append(length)
+    layouts[dlist] = tuple(ends), tuple(lengths), memory_type
+
+
+@best_effort
+def nixl_forget_dlist(worker, dlist):
+    getattr(worker, "_kvtrace_dlists", {}).pop(dlist, None)
+
+
+def _descriptor_sizes(worker, dlist, ids):
+    from bisect import bisect_right
+
+    layout = getattr(worker, "_kvtrace_dlists", {}).get(dlist)
+    if layout is None:
+        return None, None
+    ends, lengths, memory_type = layout
+    if not ends or any(descriptor < 0 or descriptor >= ends[-1] for descriptor in ids):
+        return None, memory_type
+    return [lengths[bisect_right(ends, descriptor)] for descriptor in ids], memory_type
+
+
+@best_effort
+def nixl_geometry(worker, remote_info, pairs, read_spec, region_num_blocks, block_size_ratio):
+    local_region_counts = worker.region_num_blocks or [worker.dst_num_blocks[worker.engine_id]] * (
+        worker.num_regions or len(worker.block_len_per_layer)
+    )
+    return {
+        "geometry_basis": "nixl_native_read_plan",
+        "local_kernel_block_tokens": int(worker.block_size),
+        "remote_kernel_block_tokens": int(remote_info.remote_block_size),
+        "local_physical_blocks_per_logical": int(worker._physical_blocks_per_logical_kv_block),
+        "remote_physical_blocks_per_logical": int(remote_info.remote_physical_blocks_per_logical),
+        "block_ids_by_region": bool(read_spec.block_ids_by_region),
+        "layout_has_mamba": bool(worker._has_mamba),
+        "tp_ratio": int(worker.transfer_topo.tp_ratio(remote_info.remote_tp_size)),
+        "local_dcp_size": int(worker.dcp_size), "remote_dcp_size": int(remote_info.remote_dcp_size),
+        "block_size_ratio": int(block_size_ratio),
+        "local_region_ids": [int(region) for region in pairs.local],
+        "remote_region_ids": [int(region) for region in pairs.remote],
+        "region_groups": [int(group) for group in pairs.group],
+        "local_region_num_blocks": [int(count) for count in local_region_counts],
+        "remote_region_num_blocks": [int(count) for count in region_num_blocks],
+    }
+
+
+@best_effort
 def nixl_submission(worker, handle, req, remote, local_blocks, remote_blocks,
                     remote_rank, local_descriptor_ids, remote_descriptor_ids, *,
-                    remote_registration_generation=None, remote_engine_id=None):
+                    remote_registration_generation=None, remote_engine_id=None,
+                    local_dlist=None, remote_dlist=None, geometry=None):
     operation = f"nixl-{_INSTANCE}-{os.getpid()}-{next(_OPERATION_IDS)}"
     _PENDING_READS[os.getpid(), id(worker), handle] = operation
     local_ids = [int(descriptor) for descriptor in local_descriptor_ids]
@@ -106,12 +173,21 @@ def nixl_submission(worker, handle, req, remote, local_blocks, remote_blocks,
          span=None, **{"from": None, "to": None},
          reason="logical_slot_generation_unavailable",
          local_blocks=_physical_groups(local_blocks), remote_blocks=_physical_groups(remote_blocks),
+         block_id_space="worker_kernel",
          remote_registration_generation=remote_registration_generation,
          remote_engine_id=remote_engine_id,
-         local_rank=int(worker.tp_rank), remote_rank=int(remote_rank), descriptor_count=len(local_ids))
+         local_rank=int(worker.tp_rank), remote_rank=int(remote_rank), descriptor_count=len(local_ids),
+         **(geometry or {}))
+    local_bytes, local_memory = _descriptor_sizes(worker, local_dlist, local_ids)
+    remote_bytes, remote_memory = _descriptor_sizes(worker, remote_dlist, remote_ids)
+    exact_pairs = local_bytes is not None and local_bytes == remote_bytes
     emit("descriptor", stream="descriptors", op=operation,
          local_descriptor_ids=local_ids, remote_descriptor_ids=remote_ids,
-         local_memory=None, remote_memory=None, reason="memory_geometry_not_observed")
+         local_descriptor_bytes=local_bytes, remote_descriptor_bytes=remote_bytes,
+         local_memory=local_memory, remote_memory=remote_memory,
+         payload_bytes=sum(local_bytes) if exact_pairs else None,
+         basis="nixl_registered_strided_descriptors" if exact_pairs else None,
+         **({} if exact_pairs else {"reason": "missing_or_inconsistent_dlist_geometry"}))
 
 
 @best_effort
@@ -156,13 +232,21 @@ def nixl_unsupported(req, remote, reason):
 
 
 @best_effort
-def scheduler_ready(request, load_failed):
+def scheduler_ready(request, load_failed, *, before=None, prefix_replay=None):
     if load_failed:
         emit("kv_wait_cleared", req=request.request_id, ok=False,
              reason="scheduler_remote_load_failed", computed_tokens=request.num_computed_tokens)
     else:
-        emit("ready", req=request.request_id, kind="scheduler",
-             computed_tokens=request.num_computed_tokens)
+        after = request.num_computed_tokens
+        tail = before - after if before is not None and before >= after else None
+        reason = None
+        if tail:
+            reason = ("last_token_recompute" if tail == 1 and before == request.num_tokens
+                      and prefix_replay == 0 else "scheduler_prefix_replay")
+        emit("ready", req=request.request_id, kind="scheduler", computed_tokens=after,
+             computed_tokens_before_ready=before, recomputed_tail_tokens=tail,
+             recompute_span=[after, before] if tail else None, recompute_reason=reason,
+             request_tokens=request.num_tokens, prompt_tokens=request.num_prompt_tokens)
 
 
 @best_effort
@@ -236,14 +320,58 @@ def blend_recompute(plan, candidates, chosen, active, layers, check_layer):
          ratio=plan["recompute_ratio"])
 
 
+def _l2_adapter_id(adapter):
+    adapter_id = _L2_ADAPTERS.get(adapter)
+    if adapter_id is None:
+        adapter_id = _L2_ADAPTERS.setdefault(adapter, uuid.uuid4().hex)
+    return adapter_id
+
+
 @best_effort
-def filesystem_read(key, task_id, file_path, num_read):
+def l2_load_completed(controller, prefetch_id, adapter, task_id, loaded_keys):
+    if loaded_keys:
+        emit("l2_load_completed", controller=_prefetch_controller_id(controller),
+             prefetch_id=prefetch_id, adapter=_l2_adapter_id(adapter), adapter_task=str(task_id),
+             keys=normalize(loaded_keys), basis="prefetch_controller_adapter_result")
+
+
+def touch_cached_keys(storage, sid, phase, keys):
+    """Expose the caller's session during the synchronous recency update."""
+    token = _L2_TOUCH.set((sid, phase))
+    try:
+        return storage.touch_cached_keys(keys)
+    finally:
+        _L2_TOUCH.reset(token)
+
+
+@best_effort
+def l2_metadata_touch(adapter, keys):
+    if keys:
+        sid, phase = _L2_TOUCH.get()
+        emit("access", status="metadata_only", tier="l2", backend=adapter._backend_name,
+             keys=normalize(keys), adapter=_l2_adapter_id(adapter), access_kind="metadata_touch",
+             bytes=0, sid=sid, phase=phase, basis="l2_adapter_submit_touch")
+
+
+@best_effort
+def filesystem_file_identity(file):
+    """Snapshot the exact open file without claiming its residency generation."""
+    metadata = os.fstat(file.fileno())
+    return {"device": metadata.st_dev, "inode": metadata.st_ino, "size_bytes": metadata.st_size,
+            "mtime_ns": metadata.st_mtime_ns, "ctime_ns": metadata.st_ctime_ns}
+
+
+@best_effort
+def filesystem_read(key, task_id, file_path, num_read, *, adapter=None, opened_file=None):
     operation = f"fs-read-{_INSTANCE}-{os.getpid()}-{next(_OPERATION_IDS)}"
     emit(
-        "read", key=normalize(key), tier="l2", backend="fs", ok=True,
-        copy={"path": str(file_path), "generation": None},
+        "read", key=normalize(key), tier="l2", backend="fs", ok=True, status="completed",
+        access_kind="payload_read", copy={"path": str(file_path), "generation": None,
+                                          "opened_file": opened_file},
         op=operation, adapter_task=str(task_id), bytes=int(num_read),
-        basis="accepted_userspace_read", sid=None, request_binding="unknown",
+        adapter=_l2_adapter_id(adapter) if adapter is not None else None,
+        basis="accepted_userspace_read", sid=None,
+        request_binding="requires_l2_load_completion" if adapter is not None else "unknown",
     )
 
 

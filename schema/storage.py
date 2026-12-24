@@ -4,6 +4,8 @@ Derived records keep the original collector envelope so evidence references
 point to the native receipt. The collector writes only the native record.
 """
 
+from collections import defaultdict
+
 
 _L1_EVENTS = {
     "l1.write.finished": ("store", "published"),
@@ -16,7 +18,7 @@ _L1_EVENTS = {
 _L2_EVENTS = {
     "l2.keys.stored": ("store", "published"),
     "l2.keys.deleted": ("evict", "removed"),
-    "l2.keys.accessed": ("access", "touched"),
+    "l2.keys.accessed": ("access", "observed"),
 }
 _LOOKUP_RESULTS = {
     "mp.lookup_prefetch.end": (
@@ -62,6 +64,11 @@ def _lifecycle(name, payload, tier, event, status):
         "shared": _native_flag(payload.get("shared")) if tier == "L2" else None,
         "bytes": None, "object_bytes": None, "objects": None,
     }
+    if name == "l2.keys.accessed":
+        # The same notification is sent by explicit LRU touches and by loads.
+        fields.update(access_kind=None, reason="native_l2_access_kind_unreported")
+    elif name == "l1.keys.accessed":
+        fields["access_kind"] = "cache_touch"
     if keys is None:
         fields["reason"] = "native_object_keys_missing"
         return fields
@@ -145,6 +152,8 @@ def _read(name, payload):
             "retrieved_count": keys, "num_tokens": tokens,
             "transfer_key": _text(payload.get("transfer_key")),
             "device": _text(payload.get("device")),
+            "engine_id": _count(payload.get("engine_id")),
+            "cache_salt": _text(payload.get("cache_salt")),
             "reason": ("native_read_has_no_key_or_backend_detail" if completed
                        else "native_read_end_has_no_confirmed_delivery"),
         }
@@ -177,3 +186,75 @@ def native_storage_records(rows):
             continue
         if fields is not None:
             yield {**{key: value for key, value in row.items() if key != "payload"}, **fields}
+
+
+def _adapter_task(row):
+    fields = (row.get("src"), row.get("adapter"), row.get("adapter_task"))
+    return fields if all(_text(value) for value in fields) else None
+
+
+def _prefetch_task(row):
+    source, controller, task = row.get("src"), row.get("controller"), row.get("prefetch_id")
+    return (source, controller, task) if _text(source) and _text(controller) and _count(task) is not None else None
+
+
+def _evidence(row):
+    return {key: row[key] for key in ("src", "seq", "ns")}
+
+
+def _full_object_key(key):
+    return (
+        isinstance(key, dict)
+        and all(_text(key.get(field)) for field in ("chunk_hash_hex", "model_name", "cache_salt"))
+        and _count(key.get("kv_rank")) is not None and _count(key.get("object_group_id")) is not None
+        and isinstance(key.get("tags"), dict)
+    )
+
+
+def link_filesystem_reads(reads, l2_load_completions, prefetch_submissions):
+    """Attach exact prefetch session evidence to completed direct-filesystem reads."""
+    completions = defaultdict(list)
+    for row in l2_load_completions:
+        task = _adapter_task(row)
+        if task is not None:
+            completions[task].append(row)
+    submissions = defaultdict(list)
+    for row in prefetch_submissions:
+        task = _prefetch_task(row)
+        if task is not None:
+            submissions[task].append(row)
+    for row in reads:
+        yield _link_filesystem_read(row, completions, submissions)
+
+
+def _link_filesystem_read(row, completions, submissions):
+    key = row.get("key")
+    if not (
+        row.get("basis") == "accepted_userspace_read" and row.get("backend") == "fs"
+        and row.get("ok") is True and _full_object_key(key)
+    ):
+        return row
+    completed = completions.get(_adapter_task(row), ())
+    if len(completed) != 1:
+        return row
+    (completion,) = completed
+    if not (
+        _count(row.get("seq")) is not None and _count(completion.get("seq")) is not None
+        and row["seq"] < completion["seq"]
+        and isinstance(completion.get("keys"), list) and key in completion["keys"]
+    ):
+        return row
+    submitted = submissions.get(_prefetch_task(completion), ())
+    if len(submitted) != 1 or not _text(submitted[0].get("sid")):
+        return row
+    (submission,) = submitted
+    if row.get("sid") not in (None, submission["sid"]):
+        return row
+    # The controller and filesystem threads may complete before the manager
+    # returns the handle to its caller. The submission's sequence is immaterial.
+    return {
+        **row, "sid": submission["sid"], "controller": completion["controller"],
+        "prefetch_id": completion["prefetch_id"],
+        "request_binding": "controller_load_task_and_prefetch_submission",
+        "l2_load_completion": _evidence(completion), "prefetch_submission": _evidence(submission),
+    }

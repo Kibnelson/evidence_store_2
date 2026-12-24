@@ -21,6 +21,8 @@ LMCACHE = "third_party/checkouts/lmcache/lmcache/"
 NIXL = "distributed/kv_transfer/kv_connector/v1/nixl/"
 NIXL_MODULE = "vllm.distributed.kv_transfer.kv_connector.v1.nixl."
 FS_MODULE = "lmcache.v1.distributed.l2_adapters.fs_l2_adapter"
+L2_BASE_MODULE = "lmcache.v1.distributed.l2_adapters.base"
+MP_LOOKUP_MODULE = "lmcache.v1.multiprocess.modules.lookup"
 
 UPSTREAM = {
     "vllm": {"commit": "b24eda7127a9c5c317f699db3f580135eec7322b",
@@ -65,10 +67,16 @@ CATALOG = (
     Adapter("lmcache.v1.distributed.storage_controllers.prefetch_controller",
             LMCACHE + "v1/distributed/storage_controllers/prefetch_controller.py",
             "d4131e02b185ae0a35724fe4818bf99fc555499d70bb20495e2cab27d6b3efd7",
-            ("lmcache",), "overlay", "PrefetchController._publish_result"),
+            ("lmcache",), "overlay", "PrefetchController._poll_load_results and _publish_result"),
     Adapter(FS_MODULE, LMCACHE + "v1/distributed/l2_adapters/fs_l2_adapter.py",
             "f23eba86b818a83a7d445e49f19565d6a54a356a5ce840eb85ad7421f27a618e",
             ("lmcache",), "overlay", "FSL2Adapter._execute_load successful buffer reads"),
+    Adapter(L2_BASE_MODULE, LMCACHE + "v1/distributed/l2_adapters/base.py",
+            "11d1721a503481f7bf44bbcc51c4bce5d1c197021261cd058105ee8dfe4b306f",
+            ("lmcache",), "overlay", "L2AdapterInterface.submit_touch"),
+    Adapter(MP_LOOKUP_MODULE, LMCACHE + "v1/multiprocess/modules/lookup.py",
+            "37662acab242bf6a84db2e039d2773b3074c17751007985a8eda6d4aa66fbfac",
+            ("lmcache",), "overlay", "MP lookup APC-covered prefix and end_session metadata touches"),
     Adapter("es2_mp_blend.model", "es2_mp_blend/model.py",
             "e455d643a577d3d649615afca86e42ebed9988653b791ffffdc6522ae8e176f7",
             ("prefill",), "attach", "_record_blend"),
@@ -82,7 +90,7 @@ UNSUPPORTED = {
     "gpu_device_residency": "Scheduler allocation generations and cache-index lifetimes do not establish device write, byte residency or device readiness.",
     "gpu_kv_cross_rank_identity": "Scheduler slot generations are not projected into worker physical descriptor IDs across ranks or layouts.",
     "nixl_mixed_memory": "This slice covers the ordinary pull descriptor path only.",
-    "nixl_descriptor_geometry": "Descriptor IDs are captured. Byte offsets, lengths, and memory types are unavailable.",
+    "nixl_descriptor_geometry": "Ordinary paths with both registered lists expose lengths and memory types. Split or unobserved lists have unknown payload geometry. Device addresses are omitted.",
     "tensor_samples": "No tensor sample provider is installed by this adapter set.",
     "blend_recomputed_row_ids": "The model receipt provides counts and ranges, without every selected row ID.",
     "mp_physical_disk_traffic": "Accepted filesystem payload can be served from host page cache.",

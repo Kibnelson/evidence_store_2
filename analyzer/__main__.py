@@ -9,7 +9,8 @@ import sys
 import uuid
 
 from .analysis import acceptance_errors, analyze
-from .reader import load_run
+from .controls import REQUIREMENTS as CONTROL_REQUIREMENTS, check_control
+from .reader import load_run, read_object
 from .tensors import validate_samples
 
 
@@ -40,6 +41,7 @@ def write_report(path, manifest, coverage, metrics, tensors, errors):
         f"| Submitted NIXL operations with unknown completion | {nixl['unknown_completions']} |",
         f"| Verified notification-only NIXL requests | {nixl['verified_zero_payload_requests']} |",
         f"| NIXL requests with unknown coverage | {nixl['unreconciled_requests']} |",
+        f"| Observed completion telemetry subtotal in bytes | {nixl['known_completed_payload_bytes']} |",
         f"| Exact completed NIXL bytes | {payload if payload is not None else 'Unknown'} |",
         f"| Observed LMCache lookup records | {len(metrics['cache_lookup_records'])} |",
         f"| Observed LMCache storage records | {len(metrics['storage_records'])} |",
@@ -69,24 +71,43 @@ def main():
     parser.add_argument("raw", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--min-match-tokens", type=int, default=16)
-    parser.add_argument("--require", action="append", choices=("trace", "partial-nixl", "blend"), default=[])
+    parser.add_argument(
+        "--require", action="append",
+        choices=("trace", "partial-nixl", "blend", *sorted(CONTROL_REQUIREMENTS)), default=[],
+    )
+    parser.add_argument("--probe-receipt", type=Path, help="Serving receipt for direct shared-MP controls")
     args = parser.parse_args()
     if args.min_match_tokens <= 0:
         parser.error("--min-match-tokens must be positive")
     raw, output = args.raw.resolve(), args.output.resolve()
     if output == raw or raw in output.parents:
         parser.error("--output must be outside the immutable raw run")
+    control_requirements = CONTROL_REQUIREMENTS.intersection(args.require)
+    handoff_requirements = [item for item in args.require if item not in CONTROL_REQUIREMENTS]
+    if control_requirements and handoff_requirements:
+        parser.error("Check direct MP controls separately from routed NIXL runs")
+    if args.probe_receipt and not control_requirements:
+        parser.error("--probe-receipt applies to direct MP controls")
     try:
         manifest, digest, rows, coverage = load_run(raw)
-        metrics, timelines = analyze(rows, coverage, args.min_match_tokens)
+        metrics, timelines = analyze(rows, coverage, args.min_match_tokens, manifest=manifest)
         tensors = validate_samples(raw, rows, coverage)
-        errors = acceptance_errors(manifest, coverage, metrics, timelines, args.require)
+        errors = acceptance_errors(manifest, coverage, metrics, timelines, handoff_requirements)
+        receipt_digest = None
+        if control_requirements:
+            receipt = read_object(args.probe_receipt) if args.probe_receipt else None
+            if args.probe_receipt:
+                receipt_digest = hashlib.sha256(args.probe_receipt.read_bytes()).hexdigest()
+            errors, metrics["control"] = check_control(
+                manifest, coverage, metrics, rows, receipt, control_requirements,
+            )
         output.mkdir(parents=True, exist_ok=False)
         write_json(output / "analysis.json", {
             "analysis": uuid.uuid4().hex, "run": manifest["run"],
             "created_utc": datetime.now(timezone.utc).isoformat(),
             "manifest_sha256": digest, "analyzer_sha256": analyzer_digest(),
             "min_match_tokens": args.min_match_tokens, "requirements": args.require,
+            "probe_receipt_sha256": receipt_digest,
             "acceptance_errors": errors,
         })
         write_json(output / "coverage.json", coverage)
