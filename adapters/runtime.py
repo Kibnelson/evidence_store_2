@@ -5,14 +5,111 @@ import importlib.abc
 import importlib.machinery
 import os
 import sys
+import uuid
 from functools import wraps
 from pathlib import Path
 
 from adapters import patches, records
 from adapters.catalog import NIXL_MODULE, role_family
 
+
 def status(adapter, verdict, **details):
     records.emit("adapter_status", adapter=adapter, verdict=verdict, **details)
+
+
+@records.best_effort
+def observe_local_prefix(scheduler, request, result, hit_cap):
+    _, local_tokens, shared_boundary, hit_diverged = result
+    block_size = scheduler.block_size
+    records.emit(
+        "local_prefix", req=request.request_id, local_tokens=local_tokens,
+        source="scheduler_native_prefix", unit="tokens", block_size=block_size,
+        connector_local_tokens=local_tokens - local_tokens % block_size,
+        prompt_tokens=request.num_prompt_tokens, request_computed_tokens=request.num_computed_tokens,
+        shared_prefix_boundary=shared_boundary, hit_diverged=hit_diverged,
+        max_cache_hit_length=hit_cap, phase="before_connector_lookup",
+    )
+
+
+@records.best_effort
+def observe_receive_plan(request, entry, kind, external_tokens):
+    params = request.kv_transfer_params
+    if not entry or not params:
+        return
+    _, local_blocks, computed_blocks, awaiting = entry
+    records.emit(
+        "nixl_receive_plan", req=request.request_id, kind=kind,
+        remote=params.get("remote_request_id"), remote_engine_id=params.get("remote_engine_id"),
+        remote_registration_generation=params.get("remote_registration_generation"),
+        remote_num_tokens=params.get("remote_num_tokens"), remote_tp_size=params.get("tp_size"),
+        remote_pp_size=params.get("pp_size"), remote_dcp_size=params.get("dcp_size"),
+        external_tokens=external_tokens, awaiting_kvs=awaiting,
+        local_blocks=records.normalize(local_blocks),
+        local_computed_block_counts=records.normalize(computed_blocks),
+        local_computed_block_unit="logical_blocks_by_cache_group",
+    )
+
+
+@records.best_effort
+def pool_created(pool):
+    pool._kvtrace_identity = f"pool-{uuid.uuid4().hex}"
+    pool._kvtrace_generations = {}
+    records.emit("allocator_pool", stream="placements", pool=pool._kvtrace_identity,
+                 medium=pool.medium, slot_capacity=pool.num_gpu_blocks,
+                 reserved_null_slot=pool.null_block.block_id,
+                 hash_block_size=pool.hash_block_size, scope="scheduler")
+
+
+def slot_reference(pool, block):
+    owner = block.pool() if block.pool is not None else pool
+    if owner is None or not hasattr(owner, "_kvtrace_generations"):
+        return None
+    generation = owner._kvtrace_generations.get(block.block_id)
+    return None if generation is None else [owner._kvtrace_identity, block.block_id, generation]
+
+
+@records.best_effort
+def pool_assigned(pool, blocks):
+    if not hasattr(pool, "_kvtrace_generations"):
+        return
+    for block in blocks:
+        generations = pool._kvtrace_generations
+        generations[block.block_id] = generations.get(block.block_id, 0) + 1
+        records.emit("assign", stream="placements", slot=slot_reference(pool, block),
+                     refs=block.ref_cnt, scope="scheduler_allocation")
+
+
+@records.best_effort
+def pool_reference(pool, block, action, req=None):
+    slot = slot_reference(pool, block)
+    if slot is not None:
+        records.emit("slot_ref", stream="placements", slot=slot, refs=block.ref_cnt,
+                     action=action, req=req, scope="scheduler_reference")
+
+
+@records.best_effort
+def pool_index_change(pool, block, keys, action):
+    slot = slot_reference(pool, block)
+    if slot is not None and keys:
+        records.emit("slot_index", stream="placements", slot=slot, action=action,
+                     keys_with_group=records.normalize(keys), scope="scheduler_prefix_index")
+
+
+@records.best_effort
+def pool_index_reset(pool):
+    identity = getattr(pool, "_kvtrace_identity", None)
+    if identity is not None:
+        records.emit("slot_index_reset", stream="placements", pool=identity,
+                     scope="scheduler_prefix_index")
+
+
+@records.best_effort
+def cache_block_indexed(pool, block, request, group, start, end, key):
+    slot = slot_reference(pool, block)
+    if slot is not None:
+        records.emit("scheduler_indexed_span", stream="placements", req=request.request_id,
+                     slot=slot, group=group, span=[start, end], key_with_group=records.normalize(key),
+                     scope="scheduler_prefix_index")
 
 
 def attach(module):
@@ -28,27 +125,50 @@ def attach(module):
 
         module.EngineCore.preprocess_add_request = preprocess
     elif name == NIXL_MODULE + "pull_scheduler":
-        original = module.NixlPullConnectorScheduler.request_finished
+        original_finish = module.NixlPullConnectorScheduler.request_finished
+        original_allocate = module.NixlPullConnectorScheduler.update_state_after_alloc
 
-        @wraps(original)
+        @wraps(original_finish)
         def finish(scheduler, request, block_ids):
-            result = original(scheduler, request, block_ids)
+            previous = scheduler._reqs_need_recv.get(request.request_id)
+            result = original_finish(scheduler, request, block_ids)
             records.nixl_publish(request, result[1])
+            entry = scheduler._reqs_need_recv.get(request.request_id)
+            if entry is not previous:
+                observe_receive_plan(request, entry, "abort_cleanup", None)
+            return result
+
+        @wraps(original_allocate)
+        def allocate(scheduler, request, blocks, num_external_tokens):
+            previous = scheduler._reqs_need_recv.get(request.request_id)
+            result = original_allocate(scheduler, request, blocks, num_external_tokens)
+            entry = scheduler._reqs_need_recv.get(request.request_id)
+            if entry is not previous:
+                observe_receive_plan(request, entry, "scheduled_receive", num_external_tokens)
             return result
 
         module.NixlPullConnectorScheduler.request_finished = finish
+        module.NixlPullConnectorScheduler.update_state_after_alloc = allocate
     elif name == "vllm.v1.core.sched.scheduler":
-        original = module.Scheduler._handle_blocked_waiting_request
+        original_wait = module.Scheduler._handle_blocked_waiting_request
+        original_prefix = module.Scheduler._get_local_prefix_cache_hit
 
-        @wraps(original)
+        @wraps(original_prefix)
+        def local_prefix(scheduler, request, max_cache_hit_length=None):
+            result = original_prefix(scheduler, request, max_cache_hit_length)
+            observe_local_prefix(scheduler, request, result, max_cache_hit_length)
+            return result
+
+        @wraps(original_wait)
         def handle_wait(scheduler, request):
             waiting = request.status == module.RequestStatus.WAITING_FOR_REMOTE_KVS
             failed = waiting and request.request_id in scheduler.failed_recving_kv_req_ids
-            result = original(scheduler, request)
+            result = original_wait(scheduler, request)
             if waiting and result:
                 records.scheduler_ready(request, failed)
             return result
 
+        module.Scheduler._get_local_prefix_cache_hit = local_prefix
         module.Scheduler._handle_blocked_waiting_request = handle_wait
     elif name == "es2_mp_blend.model":
         original = module._record_blend
@@ -62,6 +182,27 @@ def attach(module):
         module._record_blend = record_model
     elif name == "lmcache.v1.mp_observability.event_bus":
         attach_bus(module)
+    elif name == "lmcache.integration.vllm.vllm_multi_process_adapter":
+        original = module.LMCacheMPSchedulerAdapter.maybe_submit_lookup_request
+
+        @wraps(original)
+        def lookup(scheduler, request_id, *args, **kwargs):
+            result = original(scheduler, request_id, *args, **kwargs)
+            if result is True:
+                records.mp_session(request_id)
+            return result
+
+        module.LMCacheMPSchedulerAdapter.maybe_submit_lookup_request = lookup
+    elif name == "lmcache.v1.distributed.storage_manager":
+        original = module.StorageManager.submit_prefetch_task
+
+        @wraps(original)
+        def prefetch(storage, spec, external_request_id=""):
+            handle = original(storage, spec, external_request_id)
+            records.prefetch_submission(storage._prefetch_controller, handle)
+            return handle
+
+        module.StorageManager.submit_prefetch_task = prefetch
     else:
         raise ValueError(f"No reviewed attachment for {name}")
 
@@ -134,6 +275,7 @@ class VerifiedLoader(importlib.abc.Loader):
 
         if method == "overlay":
             module.__dict__["_kvtrace"] = records
+            module.__dict__["_kvtrace_runtime"] = sys.modules[__name__]
         exec(code, module.__dict__)
         if method != "overlay":
             try:

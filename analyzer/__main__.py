@@ -10,6 +10,7 @@ import uuid
 
 from .analysis import acceptance_errors, analyze
 from .reader import load_run
+from .tensors import validate_samples
 
 
 def write_json(path, value):
@@ -24,7 +25,7 @@ def analyzer_digest():
     return digest.hexdigest()
 
 
-def write_report(path, manifest, coverage, metrics, errors):
+def write_report(path, manifest, coverage, metrics, tensors, errors):
     nixl = metrics["nixl"]
     blend = metrics["blend"]
     payload = nixl["exact_completed_payload_bytes"]
@@ -37,8 +38,13 @@ def write_report(path, manifest, coverage, metrics, errors):
         f"| Completed NIXL operations | {nixl['observed_completions']} |",
         f"| Failed NIXL operations | {nixl['observed_failures']} |",
         f"| Submitted NIXL operations with unknown completion | {nixl['unknown_completions']} |",
+        f"| Verified notification-only NIXL requests | {nixl['verified_zero_payload_requests']} |",
+        f"| NIXL requests with unknown coverage | {nixl['unreconciled_requests']} |",
         f"| Exact completed NIXL bytes | {payload if payload is not None else 'Unknown'} |",
+        f"| Observed LMCache lookup records | {len(metrics['cache_lookup_records'])} |",
+        f"| Observed LMCache storage records | {len(metrics['storage_records'])} |",
         f"| Shifted Blend applications linked to completed handoffs | {len(blend['confirmed_shifted_handoffs'])} |",
+        f"| Captured K/V sample groups | {len(tensors['comparisons'])} |",
         "", "## Exact content recurrence", "",
         "Matches compare earlier inputs from the same prefill writer. Matching token spans describe content recurrence. Storage hits, tensor equality, and completed movement require their own records.",
         "", "| Prefill input | Prompt tokens | Longest earlier prefix | Repeated suffix tokens | Shifted suffix tokens |",
@@ -51,7 +57,7 @@ def write_report(path, manifest, coverage, metrics, errors):
         )
     lines += [
         "", "[Metrics and exact ranges](metrics.json) · [Request timelines](timelines.jsonl) · "
-        "[Trace coverage](coverage.json)",
+        "[Trace coverage](coverage.json) · [Tensor validation](tensor-validation.json)",
     ]
     if errors:
         lines += ["", "## Acceptance failures", "", *(f"- {error}" for error in errors)]
@@ -73,6 +79,7 @@ def main():
     try:
         manifest, digest, rows, coverage = load_run(raw)
         metrics, timelines = analyze(rows, coverage, args.min_match_tokens)
+        tensors = validate_samples(raw, rows, coverage)
         errors = acceptance_errors(manifest, coverage, metrics, timelines, args.require)
         output.mkdir(parents=True, exist_ok=False)
         write_json(output / "analysis.json", {
@@ -84,10 +91,11 @@ def main():
         })
         write_json(output / "coverage.json", coverage)
         write_json(output / "metrics.json", metrics)
+        write_json(output / "tensor-validation.json", tensors)
         with (output / "timelines.jsonl").open("w", encoding="utf-8") as stream:
             for row in timelines:
                 stream.write(json.dumps(row, sort_keys=True) + "\n")
-        write_report(output / "README.md", manifest, coverage, metrics, errors)
+        write_report(output / "README.md", manifest, coverage, metrics, tensors, errors)
     except (OSError, ValueError) as error:
         parser.exit(2, f"Trace analysis failed: {error}\n")
     print(f"Trace analysis written to {output}")

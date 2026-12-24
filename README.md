@@ -23,10 +23,12 @@ python3 -m analyzer "$raw" --output "$analysis"
 python3 -B -m unittest discover -s tests -v
 ```
 
-Use `--require partial-nixl --require blend` for the A4-derived synthetic fixture. Use `--require trace` for the frozen MT-RAG case. The analyzer writes coverage, metrics, timelines and an analysis receipt outside the raw capture. A submitted handle with no verified completion has unknown delivery.
+Use `--require partial-nixl --require blend` for the Blend-on A4-derived synthetic fixture. Use `--require partial-nixl` for the prefix control and `--require trace` for the frozen MT-RAG case. The analyzer reconciles completed reads across each request. A notification qualifies as zero NIXL payload only with a compatible native receive plan, observed local coverage and complete evidence. A submitted handle with no verified completion has unknown delivery.
+
+The analyzer writes coverage, metrics, timelines, a tensor validation report, and an analysis receipt outside the raw capture. Native LMCache records retain candidate hashes, completed lookup coverage, and evidenced storage events. The report distinguishes a cache access from a data copy.
 
 ## First adapter coverage
 
-The reviewed deployment pins vLLM `b24eda7127a9`, LMCache `bb3d7b6e935a`, and the EvidenceStore MP Blend connector and model. The adapters observe P and D engine inputs, native MP events, the private Blend session, scatter completion and model recomputation, NIXL publication and completed pull descriptors, and D scheduler readiness. The install plan lists unsupported paths including outbound router legs, GPU slot generations and device readiness, per-key file bytes, and tensor samples. These gaps constrain the conclusions of the first report.
+The reviewed deployment pins vLLM `b24eda7127a9`, LMCache `bb3d7b6e935a`, and the EvidenceStore MP Blend connector and model. The adapters observe P and D engine inputs, native MP events, the private Blend session, scatter completion and model recomputation, NIXL publication and completed pull descriptors, and D scheduler readiness. The scheduler ledger tracks block allocation generations, sharing references, and hash-index changes. The install plan lists unsupported paths including outbound router legs, actual device residency and readiness, physical filesystem traffic, and live tensor sampling.
 
 [Trace schema](schema/README.md)

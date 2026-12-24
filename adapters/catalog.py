@@ -20,6 +20,7 @@ VLLM = "third_party/checkouts/vllm/vllm/"
 LMCACHE = "third_party/checkouts/lmcache/lmcache/"
 NIXL = "distributed/kv_transfer/kv_connector/v1/nixl/"
 NIXL_MODULE = "vllm.distributed.kv_transfer.kv_connector.v1.nixl."
+FS_MODULE = "lmcache.v1.distributed.l2_adapters.fs_l2_adapter"
 
 UPSTREAM = {
     "vllm": {"commit": "b24eda7127a9c5c317f699db3f580135eec7322b",
@@ -34,7 +35,7 @@ CATALOG = (
             ("prefill", "decode"), "attach", "EngineCore.preprocess_add_request"),
     Adapter(NIXL_MODULE + "pull_scheduler", VLLM + NIXL + "pull_scheduler.py",
             "71c24c5d03b97baca11ca21fc94d0ca7ac3ea352c0cb67c9bda71478475606b0",
-            ("prefill",), "attach", "NixlPullConnectorScheduler.request_finished"),
+            ("prefill", "decode"), "attach", "NixlPullConnectorScheduler.request_finished and update_state_after_alloc"),
     Adapter(NIXL_MODULE + "pull_worker", VLLM + NIXL + "pull_worker.py",
             "2398e58ad54508465464d61a16a21056a485b7cabfadaa514186911f9be08b7a",
             ("decode",), "overlay", "NixlPullConnectorWorker._read_blocks"),
@@ -43,11 +44,31 @@ CATALOG = (
             ("decode",), "overlay", "NixlBaseConnectorWorker._pop_done_transfers"),
     Adapter("vllm.v1.core.sched.scheduler", VLLM + "v1/core/sched/scheduler.py",
             "d26621c690ed924d5da286b022ac0f0d7d44d3caa2b5add73fb4743b25de3295",
-            ("decode",), "attach", "Scheduler._handle_blocked_waiting_request"),
+            ("decode",), "attach", "Scheduler._get_local_prefix_cache_hit and _handle_blocked_waiting_request"),
+    Adapter("vllm.v1.core.block_pool", VLLM + "v1/core/block_pool.py",
+            "30d66bd2ee5c79974e17e883aeaddb19fdc66137d7deddd68211b9ef782ab8f1",
+            ("prefill", "decode"), "overlay", "BlockPool allocation, references and cache index"),
+    Adapter("vllm.v1.core.single_type_kv_cache_manager", VLLM + "v1/core/single_type_kv_cache_manager.py",
+            "7463f295d7c66cacb79e0e2bd09c132eb9a322fe69e83f7c9f5c021b6830c4f9",
+            ("prefill", "decode"), "overlay", "Single-type cache copy-on-write reference changes"),
     Adapter("lmcache.v1.mp_observability.event_bus",
             LMCACHE + "v1/mp_observability/event_bus.py",
             "763a4b701c92c90e3d5ca823009ca4bfba6cb384c1247b0631a180bf56b127b9",
             ("lmcache",), "native", "init_event_bus register_subscriber/subscribe_drops"),
+    Adapter("lmcache.integration.vllm.vllm_multi_process_adapter",
+            LMCACHE + "integration/vllm/vllm_multi_process_adapter.py",
+            "515fc62335a80ec505640b293f20e33ef2fb6befdf098d7d26a1bcdd0f46bd23",
+            ("prefill", "decode"), "attach", "LMCacheMPSchedulerAdapter.maybe_submit_lookup_request"),
+    Adapter("lmcache.v1.distributed.storage_manager", LMCACHE + "v1/distributed/storage_manager.py",
+            "b29fcb5242a2f5613180cf8c2b5794edf8ba663b68d1d6ba64728436ddfc5542",
+            ("lmcache",), "attach", "StorageManager.submit_prefetch_task"),
+    Adapter("lmcache.v1.distributed.storage_controllers.prefetch_controller",
+            LMCACHE + "v1/distributed/storage_controllers/prefetch_controller.py",
+            "d4131e02b185ae0a35724fe4818bf99fc555499d70bb20495e2cab27d6b3efd7",
+            ("lmcache",), "overlay", "PrefetchController._publish_result"),
+    Adapter(FS_MODULE, LMCACHE + "v1/distributed/l2_adapters/fs_l2_adapter.py",
+            "f23eba86b818a83a7d445e49f19565d6a54a356a5ce840eb85ad7421f27a618e",
+            ("lmcache",), "overlay", "FSL2Adapter._execute_load successful buffer reads"),
     Adapter("es2_mp_blend.model", "es2_mp_blend/model.py",
             "e455d643a577d3d649615afca86e42ebed9988653b791ffffdc6522ae8e176f7",
             ("prefill",), "attach", "_record_blend"),
@@ -58,13 +79,14 @@ CATALOG = (
 
 UNSUPPORTED = {
     "router_dispatch": "The standalone router wheel has no reviewed dispatch adapter.",
-    "gpu_slots": "GPU slot generation, lifetime, and actual device readiness are not captured.",
+    "gpu_device_residency": "Scheduler allocation generations and cache-index lifetimes do not establish device write, byte residency or device readiness.",
+    "gpu_kv_cross_rank_identity": "Scheduler slot generations are not projected into worker physical descriptor IDs across ranks or layouts.",
     "nixl_mixed_memory": "This slice covers the ordinary pull descriptor path only.",
     "nixl_descriptor_geometry": "Descriptor IDs are captured. Byte offsets, lengths, and memory types are unavailable.",
     "tensor_samples": "No tensor sample provider is installed by this adapter set.",
     "blend_recomputed_row_ids": "The model receipt provides counts and ranges, without every selected row ID.",
-    "mp_filesystem_bytes": "Native storage events alone cannot prove per-key file payload bytes.",
-    "mp_key_request_binding": "Native sessions and object payloads are retained without an inferred engine join.",
+    "mp_physical_disk_traffic": "Accepted filesystem payload can be served from host page cache.",
+    "mp_store_only_binding": "An MP operation without an observed lookup/session binding remains unjoined.",
 }
 
 

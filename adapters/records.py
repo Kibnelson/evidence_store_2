@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Mapping
 from enum import Enum
 from functools import wraps
+from weakref import WeakKeyDictionary
 
 from collector import emit
 
@@ -16,6 +17,7 @@ LOGGER = logging.getLogger("kvtrace.adapters")
 _OPERATION_IDS = itertools.count(1)
 _INSTANCE = uuid.uuid4().hex
 _PENDING_READS = {}
+_PREFETCH_CONTROLLERS = WeakKeyDictionary()
 
 
 def best_effort(callback):
@@ -63,6 +65,8 @@ def normalize(value):
             "kv_rank": identity.kv_rank, "object_group_id": identity.object_group_id,
             "cache_salt": _namespace(identity.cache_salt), "tags": normalize(identity.tags),
         }
+    if type(value).__name__ == "L1ObjectMeta":
+        return {"size_bytes": value.size_bytes, "backend": normalize(value.backend)}
     return {"unsupported_type": type(value).__name__}
 
 
@@ -92,7 +96,8 @@ def _physical_groups(groups):
 
 @best_effort
 def nixl_submission(worker, handle, req, remote, local_blocks, remote_blocks,
-                    remote_rank, local_descriptor_ids, remote_descriptor_ids):
+                    remote_rank, local_descriptor_ids, remote_descriptor_ids, *,
+                    remote_registration_generation=None, remote_engine_id=None):
     operation = f"nixl-{_INSTANCE}-{os.getpid()}-{next(_OPERATION_IDS)}"
     _PENDING_READS[os.getpid(), id(worker), handle] = operation
     local_ids = [int(descriptor) for descriptor in local_descriptor_ids]
@@ -101,6 +106,8 @@ def nixl_submission(worker, handle, req, remote, local_blocks, remote_blocks,
          span=None, **{"from": None, "to": None},
          reason="logical_slot_generation_unavailable",
          local_blocks=_physical_groups(local_blocks), remote_blocks=_physical_groups(remote_blocks),
+         remote_registration_generation=remote_registration_generation,
+         remote_engine_id=remote_engine_id,
          local_rank=int(worker.tp_rank), remote_rank=int(remote_rank), descriptor_count=len(local_ids))
     emit("descriptor", stream="descriptors", op=operation,
          local_descriptor_ids=local_ids, remote_descriptor_ids=remote_ids,
@@ -122,8 +129,25 @@ def nixl_done(worker, handle, req, ok, telemetry=None):
 
 
 @best_effort
-def nixl_notification(req, remote, rank, ok):
-    emit("nixl_notification", req=req, remote=remote, remote_rank=int(rank), ok=ok)
+def nixl_read_exception(worker, handle, req, failure_phase):
+    if failure_phase == "telemetry":
+        nixl_done(worker, handle, req, True)
+        return
+    operation = _PENDING_READS.pop((os.getpid(), id(worker), handle), None)
+    if operation is not None:
+        emit("nixl_observation_error", req=req, op=operation, phase=failure_phase,
+             reason="native_completion_status_unavailable")
+
+
+@best_effort
+def nixl_notification(req, remote, rank, ok, *, remote_registration_generation=None,
+                      remote_engine_id=None, reason=None, no_payload_posted_for_read=None,
+                      local_rank=None, awaiting_kvs=None):
+    emit("nixl_notification", req=req, remote=remote, remote_rank=int(rank), ok=ok,
+         remote_registration_generation=remote_registration_generation,
+         remote_engine_id=remote_engine_id, reason=reason,
+         no_payload_posted_for_read=no_payload_posted_for_read,
+         local_rank=local_rank, awaiting_kvs=awaiting_kvs)
 
 
 @best_effort
@@ -147,6 +171,56 @@ def blend_session(req, sid):
 
 
 @best_effort
+def mp_session(req):
+    emit("session", req=req, sid=req, path="mp", basis="submitted_lookup_ipc_key")
+
+
+def _prefetch_controller_id(controller):
+    controller_id = _PREFETCH_CONTROLLERS.get(controller)
+    if controller_id is None:
+        # Weak keys preserve identity for the controller's lifetime, even if
+        # Python later reuses its address for another storage controller.
+        controller_id = _PREFETCH_CONTROLLERS.setdefault(controller, uuid.uuid4().hex)
+    return controller_id
+
+
+@best_effort
+def prefetch_submission(controller, handle):
+    if handle.prefetch_request_id >= 0:
+        emit("prefetch_submission", controller=_prefetch_controller_id(controller),
+             prefetch_id=handle.prefetch_request_id, sid=handle.external_request_id or None,
+             requested_keys=handle.total_requested_keys, basis="storage_manager_prefetch_handle")
+
+
+@best_effort
+def prefetch_result(controller, request, result, *, published):
+    if not published:
+        return
+    masks = (result.hit_cells, result.l1_hit_cells, result.l2_hit_cells)
+    if result.found_cells is not None:
+        masks += (result.found_cells,)
+    if any(len(plane) != len(request.key_groups) for plane in masks):
+        raise ValueError("Prefetch receipt has an unexpected number of key groups")
+    outcomes = []
+    for group, row in enumerate(request.key_groups):
+        if any(len(plane[group]) != len(row.keys) for plane in masks):
+            raise ValueError("Prefetch receipt bitmap does not match the key group width")
+        for column, key in enumerate(row.keys):
+            hit, l1, l2 = (plane[group].test(column) for plane in masks[:3])
+            found = masks[3][group].test(column) if len(masks) == 4 else None
+            if (l1 and l2) or (hit != (l1 or l2)) or (hit and found is False):
+                raise ValueError("Prefetch receipt reports inconsistent tier outcomes")
+            outcomes.append({
+                "key": normalize(key), "group": group, "column": column,
+                "found": found, "hit": hit, "source_tier": "L1" if l1 else "L2" if l2 else None,
+                "bytes": None, "backend": None,
+            })
+    emit("lookup", controller=_prefetch_controller_id(controller), prefetch_id=request.request_id,
+         sid=None, path=None, phase="tier_result", status="per_key_result", key_outcomes=outcomes,
+         basis="prefetch_controller_result")
+
+
+@best_effort
 def blend_applied(req, sid, matches):
     emit("blend_applied", req=req, sid=sid,
          matched_spans=[[row.cur_st, row.cur_ed] for row in matches],
@@ -160,6 +234,17 @@ def blend_recompute(plan, candidates, chosen, active, layers, check_layer):
          matched_tokens=candidates, selected_matched_tokens=chosen, later_layer_rows=active,
          prefix_tokens=plan["prefix_tokens"], check_layer=check_layer, layers=layers,
          ratio=plan["recompute_ratio"])
+
+
+@best_effort
+def filesystem_read(key, task_id, file_path, num_read):
+    operation = f"fs-read-{_INSTANCE}-{os.getpid()}-{next(_OPERATION_IDS)}"
+    emit(
+        "read", key=normalize(key), tier="l2", backend="fs", ok=True,
+        copy={"path": str(file_path), "generation": None},
+        op=operation, adapter_task=str(task_id), bytes=int(num_read),
+        basis="accepted_userspace_read", sid=None, request_binding="unknown",
+    )
 
 
 @best_effort

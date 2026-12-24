@@ -9,12 +9,102 @@ import unittest
 from unittest.mock import patch
 
 from adapters import records
-from adapters.catalog import CATALOG, UPSTREAM
-from adapters.runtime import VerifiedLoader
+from adapters.catalog import CATALOG, NIXL_MODULE, UPSTREAM
+from adapters.runtime import VerifiedLoader, attach, pool_assigned, pool_created, pool_index_reset, pool_reference
 from installer.__main__ import stage
 
 
 class AdapterReceipts(unittest.TestCase):
+    def test_filesystem_success_labels_userspace_bytes(self):
+        with patch.object(records, "emit") as emit:
+            records.filesystem_read(b"object", 7, Path("/fixture/file"), 1024)
+        self.assertEqual(emit.call_args.args, ("read",))
+        self.assertEqual(emit.call_args.kwargs["bytes"], 1024)
+        self.assertEqual(emit.call_args.kwargs["basis"], "accepted_userspace_read")
+        self.assertIsNone(emit.call_args.kwargs["sid"])
+
+    def test_decoder_prefix_uses_native_result_before_external_lookup(self):
+        native = (object(), 263, 128, False)
+
+        class Scheduler:
+            block_size = 16
+
+            def _get_local_prefix_cache_hit(self, request, max_cache_hit_length=None):
+                return native
+
+            def _handle_blocked_waiting_request(self, request):
+                return False
+
+        attach(SimpleNamespace(__name__="vllm.v1.core.sched.scheduler", Scheduler=Scheduler))
+        request = SimpleNamespace(request_id="d", num_prompt_tokens=768, num_computed_tokens=0)
+        with patch.object(records, "emit") as emit:
+            self.assertIs(Scheduler()._get_local_prefix_cache_hit(request, 767), native)
+        self.assertEqual(emit.call_args.args, ("local_prefix",))
+        self.assertEqual(emit.call_args.kwargs["local_tokens"], 263)
+        self.assertEqual(emit.call_args.kwargs["connector_local_tokens"], 256)
+        self.assertEqual(emit.call_args.kwargs["phase"], "before_connector_lookup")
+
+    def test_native_receive_plan_distinguishes_scheduled_notify_only_from_abort_cleanup(self):
+        class PullScheduler:
+            def __init__(self):
+                self._reqs_need_recv = {}
+
+            def update_state_after_alloc(self, request, blocks, num_external_tokens):
+                self._reqs_need_recv[request.request_id] = (request, (), (16,), False)
+
+            def request_finished(self, request, block_ids):
+                self._reqs_need_recv[request.request_id] = (request, [], (), False)
+                return False, None
+
+        attach(SimpleNamespace(__name__=NIXL_MODULE + "pull_scheduler",
+                               NixlPullConnectorScheduler=PullScheduler))
+        scheduler = PullScheduler()
+        request = SimpleNamespace(request_id="d", kv_transfer_params={
+            "remote_request_id": "p", "remote_registration_generation": 5,
+            "remote_num_tokens": 256, "tp_size": 1, "pp_size": 1,
+        })
+        with patch.object(records, "emit") as emit:
+            scheduler.update_state_after_alloc(request, (), num_external_tokens=0)
+            scheduler.request_finished(request, ())
+        scheduled, aborted = [call.kwargs for call in emit.call_args_list]
+        self.assertEqual((scheduled["kind"], aborted["kind"]), ("scheduled_receive", "abort_cleanup"))
+        self.assertEqual(scheduled["external_tokens"], 0)
+        self.assertIsNone(aborted["external_tokens"])
+        self.assertEqual(scheduled["local_computed_block_counts"], [16])
+        self.assertEqual(scheduled["remote_registration_generation"], 5)
+
+    def test_mp_session_attaches_only_to_a_submitted_lookup(self):
+        class SchedulerAdapter:
+            def maybe_submit_lookup_request(self, request_id, packed_token_ids):
+                return bool(packed_token_ids)
+
+        attach(SimpleNamespace(__name__="lmcache.integration.vllm.vllm_multi_process_adapter",
+                               LMCacheMPSchedulerAdapter=SchedulerAdapter))
+        with patch.object(records, "mp_session") as binding:
+            self.assertFalse(SchedulerAdapter().maybe_submit_lookup_request("skipped", b""))
+            self.assertTrue(SchedulerAdapter().maybe_submit_lookup_request("issued", b"ids"))
+        binding.assert_called_once_with("issued")
+
+    def test_scheduler_slot_generation_changes_only_when_reassigned(self):
+        pool = SimpleNamespace(medium="GPU", num_gpu_blocks=8, hash_block_size=16,
+                               null_block=SimpleNamespace(block_id=0))
+        block = SimpleNamespace(pool=lambda: pool, block_id=3, ref_cnt=1)
+        with patch.object(records, "emit") as emit:
+            pool_created(pool)
+            pool_assigned(pool, [block])
+            block.ref_cnt = 0
+            pool_reference(pool, block, "release")
+            pool_index_reset(pool)
+            block.ref_cnt = 1
+            pool_assigned(pool, [block])
+        created, first, released, reset, second = emit.call_args_list
+        self.assertEqual(created.kwargs["reserved_null_slot"], 0)
+        self.assertEqual(first.kwargs["slot"], [created.kwargs["pool"], 3, 1])
+        self.assertEqual(released.kwargs["slot"], first.kwargs["slot"])
+        self.assertEqual(released.kwargs["refs"], 0)
+        self.assertEqual(reset.args, ("slot_index_reset",))
+        self.assertEqual(second.kwargs["slot"], [created.kwargs["pool"], 3, 2])
+
     def test_nixl_completions_use_exact_operation_and_native_telemetry(self):
         worker = SimpleNamespace(tp_rank=0)
         with patch.object(records, "emit") as emit:
