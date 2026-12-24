@@ -1,6 +1,6 @@
 # TokenDance with GenerativeAgents on one RTX A5000
 
-This runbook uses the frozen **GenerativeAgents Smallville** workload. Starting memories from the public Smallville dataset supply five 512-token prompts. One request seeds KV and four siblings reuse the same 416 tokens at different offsets. Start the allocation from the login node, then complete the remaining steps inside it. [Original Smallville memories](https://github.com/joonspk-research/generative_agents/blob/fe05a71d3e4ed7d10bf68aa4eda6dd995ec070f4/environment/frontend_server/static_dirs/assets/the_ville/agent_history_init_n25.csv) · [Fixture provenance](../workloads/tokendance-generative-agents/provenance.json)
+This runbook uses the frozen **GenerativeAgents Smallville** workload. Starting memories from the public Smallville dataset supply five 512-token prompts. One request seeds KV and four siblings reuse the same 416 tokens at different offsets. Start the allocation from the login node, then complete the remaining steps inside it. [Original Smallville memories](https://github.com/joonspk-research/generative_agents/blob/fe05a71d3e4ed7d10bf68aa4eda6dd995ec070f4/environment/frontend_server/static_dirs/assets/the_ville/agent_history_init_n25.csv) · [Fixture provenance](../workloads/tokendance-generative-agents/provenance.json) · [How shared KV and Master–Mirror storage work](#how-shared-kv-and-mastermirror-storage-work)
 
 ## 1. Allocate one RTX A5000 on gpu-grad-01
 
@@ -107,6 +107,24 @@ Use the attempt from Step 4. The independent comparison verifies the four comple
 ```
 
 Read `recovery_comparison_pass` for the comparison of the four completed cases. The `master_mirror` section reports dense and encoded family bytes, per-Mirror storage, and the number of aligned 32-token shared blocks with changes. The replay exit status appears in Step 4. This report covers the completed recovery cases and offline storage.
+
+## How shared KV and Master–Mirror storage work
+
+1. **Compute and cache cold content.** The engine prefills text that has no cached KV and can save the computed KV for later lookup. This cached content can supply reuse before a Master–Mirror family is formed.
+2. **Find shared segments in new requests.** In the paper, the application inserts `<TTSEP>` between logical segments such as an agent's private history, each prior-round update, and the current task. TokenDance hashes each segment's token sequence, so identical updates can hit the cache at different prompt offsets. [Paper §4.1](https://arxiv.org/html/2604.03143v1#S4.SS1)
+3. **Recover KV with CacheBlend.** CacheBlend provides position-independent recovery. It corrects cached keys for the new positions with RoPE and selects tokens to recompute. TokenDance batches this work for compatible requests. The segment boundaries come from the application. [Paper §4.2](https://arxiv.org/html/2604.03143v1#S4.SS2)
+4. **Choose the Master and store the Mirrors.** The recovery plan typically chooses the request with the lowest total deviation from the shared content. Storage keeps that request's full KV and records the blocks where each Mirror differs. The paper uses 32-token blocks for its storage analysis. A logical segment can span several such blocks. [Paper §4.3](https://arxiv.org/html/2604.03143v1#S4.SS3) · [Figure 12](https://arxiv.org/html/2604.03143v1#S6.SS4)
+
+**Example** Two agents receive the same updates after different private histories.
+
+```text
+Agent A history <TTSEP> Update X <TTSEP> Update Y <TTSEP> Task
+Agent B history <TTSEP> Update X <TTSEP> Update Y <TTSEP> Task
+```
+
+The two copies of `Update X` have the same token hash. If its KV is already cached, both requests can reuse it, with recovery accounting for their respective offsets.
+
+**Smallville fixture** The seed warms KV for four shared segments totaling 416 tokens. Each sibling carries segment start and end positions in request metadata. Step 5 tries each recovered sibling as Master on the saved tensors. Its offline codec stores changed key and value rows and summarizes them in 32-token windows. [Frozen trace and provenance](../workloads/tokendance-generative-agents/provenance.json)
 
 ## Observed GenerativeAgents results
 
