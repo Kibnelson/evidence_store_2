@@ -1,0 +1,100 @@
+"""Analyze a closed KV trace without the serving environment."""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import sys
+import uuid
+
+from .analysis import acceptance_errors, analyze
+from .reader import load_run
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def analyzer_digest():
+    digest = hashlib.sha256()
+    for source in sorted(Path(__file__).parent.glob("*.py")):
+        digest.update(source.name.encode())
+        digest.update(source.read_bytes())
+    return digest.hexdigest()
+
+
+def write_report(path, manifest, coverage, metrics, errors):
+    nixl = metrics["nixl"]
+    blend = metrics["blend"]
+    payload = nixl["exact_completed_payload_bytes"]
+    lines = [
+        "# Offline KV trace", "",
+        f"Run `{manifest['run']}` used schema `{manifest['schema']}`.", "",
+        "| Evidence | Observed |", "| --- | ---: |",
+        f"| Writers with complete, closed streams | {sum(row['complete'] for row in coverage['writers'].values())} / {len(coverage['writers'])} |",
+        f"| Matching P and D input arrays linked by NIXL publication | {metrics['paired_input_count']} |",
+        f"| Completed NIXL operations | {nixl['observed_completions']} |",
+        f"| Failed NIXL operations | {nixl['observed_failures']} |",
+        f"| Submitted NIXL operations with unknown completion | {nixl['unknown_completions']} |",
+        f"| Exact completed NIXL bytes | {payload if payload is not None else 'Unknown'} |",
+        f"| Shifted Blend applications linked to completed handoffs | {len(blend['confirmed_shifted_handoffs'])} |",
+        "", "## Exact content recurrence", "",
+        "Matches compare earlier inputs from the same prefill writer. Matching token spans describe content recurrence. Storage hits, tensor equality, and completed movement require their own records.",
+        "", "| Prefill input | Prompt tokens | Longest earlier prefix | Repeated suffix tokens | Shifted suffix tokens |",
+        "| --- | ---: | ---: | ---: | ---: |",
+    ]
+    for row in metrics["content"]["recurrence"]:
+        lines.append(
+            f"| {row['req']} | {row['prompt_tokens']} | {row['longest_earlier_prefix']} | "
+            f"{row['repeated_suffix_tokens']} | {row['shifted_suffix_tokens']} |"
+        )
+    lines += [
+        "", "[Metrics and exact ranges](metrics.json) · [Request timelines](timelines.jsonl) · "
+        "[Trace coverage](coverage.json)",
+    ]
+    if errors:
+        lines += ["", "## Acceptance failures", "", *(f"- {error}" for error in errors)]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("raw", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--min-match-tokens", type=int, default=16)
+    parser.add_argument("--require", action="append", choices=("trace", "partial-nixl", "blend"), default=[])
+    args = parser.parse_args()
+    if args.min_match_tokens <= 0:
+        parser.error("--min-match-tokens must be positive")
+    raw, output = args.raw.resolve(), args.output.resolve()
+    if output == raw or raw in output.parents:
+        parser.error("--output must be outside the immutable raw run")
+    try:
+        manifest, digest, rows, coverage = load_run(raw)
+        metrics, timelines = analyze(rows, coverage, args.min_match_tokens)
+        errors = acceptance_errors(manifest, coverage, metrics, timelines, args.require)
+        output.mkdir(parents=True, exist_ok=False)
+        write_json(output / "analysis.json", {
+            "analysis": uuid.uuid4().hex, "run": manifest["run"],
+            "created_utc": datetime.now(timezone.utc).isoformat(),
+            "manifest_sha256": digest, "analyzer_sha256": analyzer_digest(),
+            "min_match_tokens": args.min_match_tokens, "requirements": args.require,
+            "acceptance_errors": errors,
+        })
+        write_json(output / "coverage.json", coverage)
+        write_json(output / "metrics.json", metrics)
+        with (output / "timelines.jsonl").open("w", encoding="utf-8") as stream:
+            for row in timelines:
+                stream.write(json.dumps(row, sort_keys=True) + "\n")
+        write_report(output / "README.md", manifest, coverage, metrics, errors)
+    except (OSError, ValueError) as error:
+        parser.exit(2, f"Trace analysis failed: {error}\n")
+    print(f"Trace analysis written to {output}")
+    for error in errors:
+        print(error, file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
