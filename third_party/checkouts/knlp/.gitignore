@@ -1,0 +1,285 @@
+# Python cache
+.cache/google-muvera/
+.cache/io-uring-dmabuf/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+
+# Training outputs
+*.log
+train.log
+results/
+*/results/
+
+# Model checkpoints - exclude all model files
+*.pth
+*.pt
+*.patch
+!research/agent_baselines/efficientagent_stats_instances.patch
+# ...but vendored patches under tools/reproduce are part of the
+# reproduce pipeline (kvtide-fetch applies them) and must ship.
+!tools/reproduce/**/patches/*.patch
+# ...and so are the game patches the rl/ lane builds against
+!rl/etr/patches/*.patch
+/data
+
+# Large checkpoint directories
+checkpoints_ra_mla/
+gpt2/checkpoints_ra_mla/
+gpt2/gpt2/
+
+# Training metrics and test results
+training_metrics.json
+test_matrix_results_*/
+# But keep key_results archived test runs
+!key_results/test_matrix_results_*/
+model_*_metrics.json
+
+# Keep configuration and important JSONs
+!test-*.yaml
+!defconfigs/
+!*/defconfigs/
+
+# Images are tracked for README display
+# Run 'make update-graphs' to regenerate from test results
+
+# Model-specific data directories
+gpt2/data/
+lenet5/data/
+lenet5/*.png
+resnet18/*.png
+resnet18/data/
+resnet50/*.png
+resnet50/data/
+
+# AI task instruction / conversation files
+bp-*.txt
+bpa-*.txt
+bpa_*.txt
+BPA-*.txt
+adam-lr-*.txt
+rgsa-*.txt
+rgsa.txt
+QK-router-*.txt
+chatgpt-*.txt
+claude-*.txt
+gnn-ra.txt
+
+# Temporary and backup files
+*_backup.py
+*.tmp
+*.swp
+*~
+
+# Temporary files and old hacks
+*.tmp
+temp_*.sh
+hack_*.sh
+TODO.txt
+notes.txt
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Kconfig auto-generated files
+.config
+.config.*
+config.py
+include/
+
+# W&B tracking directories
+wandb/
+gpt2/wandb/
+gpt2/outputs/
+adamw_*.png
+
+# BPA artifacts (migrated to /data/results-archive/bpa/)
+bpa_v*_results*/
+bpa_v*_final_report.md
+bpa_v*_scoreboard.json
+bpa_v*_branch_tree.md
+artifacts/
+kvsplice_trained/
+plots/
+runs/
+
+# Misc BPA / research artifacts
+key_results/
+FINDINGS_*.md
+HF_LATENT_*.md
+PCA_*.md
+PHASE*_SUMMARY.md
+TODO_PHASE*.md
+Readme.md
+
+# BPA benchmark scripts (v30+)
+scripts/v[0-9]*_*.py
+
+# BPA docs reports (generated per-version)
+docs/bpa_v*_*.md
+docs/TODO_*.md
+docs/kv/
+docs/kvsplice/
+
+# Compression research artifacts
+compressed_*/
+compression_research/
+compression_results*/
+qwen25_*/
+fim_quant_*/
+fim_validation_*/
+
+# Debug and one-off scripts
+debug_*.py
+step[0-9]_*.py
+step[0-9]_*.json
+step[0-9]_*.png
+fix_*.py
+create_visualization.py
+run_chatgpt_experiments.py
+per_layer_rank_allocation.py
+rank_sweep_analysis.py
+phase6_reproduction_wrapper.py
+
+# One-off test scripts (not in tests/)
+test_*.py
+validate_*.py
+# ...but real test suites under any tests/ dir ARE tracked (the rule above
+# is for repo-root scratch only)
+!**/tests/
+!**/tests/test_*.py
+!**/tests/validate_*.py
+!**/tests/**/test_*.py
+!**/tests/**/validate_*.py
+
+# Research data files
+*.npz
+*.zip
+dgraphfin.npz
+ieee-cis.npz
+layout_*.npz
+stuff
+tfinance
+tsocial
+
+# Result JSON/PNG at top level
+*_results.json
+*_results.png
+*.html
+!docs/*.html
+!docs/**/*.html
+/kv_*.json
+kv_*.png
+mla_*.json
+per_layer_*.json
+per_layer_*.png
+ppl_vs_rank.png
+rank_sweep_results.json
+robustness_quick_test.json
+vonly_ablation_quick.json
+hidden_distortion_per_layer.png
+z_distortion_per_layer.png
+test_spline_smoother_viz.png
+test_fim_guided_config.json
+
+# RGSA compare directories
+rgsa_compare_*/
+rgsa_analysis*/
+
+# BPA text files with .text extension
+BPA-*.text
+
+# Claude analysis files
+claude-*.md
+
+# BPA v2/v13 result directories (old naming)
+bpa_v2_*/
+bpa_v13_*/
+
+# KV/kvsplice research artifacts at top level
+kvsplice_*.png
+layer_sensitivity_heatmap.png
+qwen25_*.png
+qwen25_*.md
+qwen25_*.json
+scaling_law.json
+
+# KV research docs
+docs/kv_*.md
+
+# GNN build artifacts
+gnn/cpp_extension/build/
+gnn/cpp_extension/*.egg-info/
+
+# Old results directories
+results-v*/
+
+# RGSA reports
+rgsa_v*_final_report.md
+
+# KV research scripts
+scripts/kv_*.py
+scripts/mla_*.py
+scripts/benchmark_*.py
+scripts/check_*.py
+# the RA documentation-claim guard is tracked (tests depend on it)
+!scripts/check_ra_claims.py
+scripts/compare_*.py
+scripts/egg_*.py
+scripts/extract_*.py
+scripts/generate_fim_*.py
+scripts/plot_*.py
+scripts/query_*.py
+scripts/analyze_fim_*.py
+
+# Test result directories at top level
+test_pca_*/
+test_results/
+
+# GPT2 compression experiments
+gpt2/compression/
+gpt2/mla.py.orig
+
+# KVSplice visualization script (one-off)
+scripts/visualize_kvsplice_strategy.py
+
+# Claude Code / agent tool state — per-checkout, never shared
+.claude/
+.flash/
+.runpod/
+
+# GNN force-ssd feature store (real-IO read-amplification harness)
+gnn_ssd_store/
+**/gnn_ssd_store/
+
+# Code Reasoning R&D generated artifacts (config.json, manifests, runs)
+build/code_reason/
+
+# Build / venv / cache junk — per-checkout artifacts, never shared
+.venv/
+.venv_temp/
+build/
+checkpoints/
+.pytest_cache/
+**/.pytest_cache/
+gpt2/output/
+research/linear_attention/config.json
+
+# Experiment downloads and captured inputs belong in the external archive.
+/docs/**/*.json
+/docs/**/*.jsonl
+/docs/**/*.ndjson
+/docs/**/*.csv
+/docs/**/*.tsv
+/docs/**/*.json.gz
+/tools/kv/native/fixtures/**/*.json
+/tools/kv/native/fixtures/**/*.jsonl
+/tools/kv/native/fixtures/**/*.gz
+/rgsa_*results*/
+/rgsa_compare_*/
+/fim_traces_marin8b_wikitext.json
+/gnn/canonical_results_*.json

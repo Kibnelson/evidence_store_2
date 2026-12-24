@@ -1,0 +1,17 @@
+tree 6712036a58a4597bd0c1ad0d16bf3291b429d702
+parent a3a13e62e8ae8c401dae908bcce94d048eb5042e
+author Luis Chamberlain <mcgrof@do-not-panic.com> 1792197329 -0700
+committer Luis Chamberlain <mcgrof@do-not-panic.com> 1792200385 -0700
+
+docs: describe the shared-update recovery and ownership contracts
+
+Explain how explicit spans, request-owned blend sessions and cleanup
+receipts support the TokenDance-style baseline. Identify the paired vLLM
+branch and the exact supported model and execution envelope.
+
+Distinguish serial, lockstep and batched operations, per-member counter
+semantics and the content-aligned artifact codec. State the CPU test and
+inherited GPU evidence boundaries, including the external eight-arm
+experiment driver and the lack of a performance claim.
+
+Signed-off-by: Luis Chamberlain <mcgrof@do-not-panic.com>

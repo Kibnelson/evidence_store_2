@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="LMCache ReadPlan L2 measured what work a KV-cache offload read does before and while its bytes move. A read-plan cache is not needed; keeping read descriptors open removes the remaining NFS and pNFS metadata work.">
+<title>LMCache ReadPlan L2: what a KV-cache offload read does before its bytes move</title>
+<link rel="canonical" href="https://knlp.io/lmcache-readplan-l2.html">
+<link rel="stylesheet" href="kmesh.css">
+<script src="lmcache-readplan-l2-navigation.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header>
+  <nav aria-label="ReadPlan navigation">
+    <a class="logo" href="https://knlp.io/">knlp</a>
+    <span class="spacer"></span>
+    <a href="lmcache-readplan-l2.html" aria-current="page">overview</a>
+    <a href="lmcache-readplan-l2-results.html">results</a>
+    <a href="lmcache-nfs-held-descriptors.html">NFS and pNFS</a>
+    <a href="lmcache-readplan-l2-reproduce.html">reproduce</a>
+    <a href="lmcache-readplan-l2-analysis.html">findings</a>
+  </nav>
+</header>
+<main id="content">
+<div class="hero">
+<span class="eyebrow">Inference systems · KV-cache offload reads</span>
+<h1>ReadPlan L2</h1>
+<div class="sub">What does a KV-cache offload read do before its bytes move?</div>
+<p class="lead">Serving engines save the attention state of text they have
+already processed, and LMCache can keep that state on storage for later
+requests. Each read from storage first has to find the object and decide
+how to read it. This project asks how much that lookup work costs on
+network storage, and whether remembering the answer could help.</p>
+<p><a href="#status">Current status</a> &nbsp;&middot;&nbsp;
+<a href="lmcache-readplan-l2-results.html">Results</a> &nbsp;&middot;&nbsp;
+<a href="lmcache-nfs-held-descriptors.html">Held descriptors for NFS users</a></p>
+</div>
+
+<section id="motivation">
+<span class="fragment-alias" id="hypothesis"></span>
+<span class="fragment-alias" id="shape"></span>
+<h2>Motivation</h2>
+<p>KV-cache offloading is usually treated as a bandwidth problem: move
+reusable inference state back to the engine faster than the engine can
+recompute it. Every offload hit also starts with a control-path question.
+Where is the object, which backend holds it, which byte range must be read,
+and is that location still valid? Depending on the backend, the answer can
+take a key lookup, a metadata request, a file open or a location lease
+before the first byte moves. We call the answer a <strong>read
+plan</strong>: what to read and from where, not the bytes themselves.</p>
+<p>Sidharth Bajaj and Venkatraghavan Srinivasan describe one large-scale
+answer in <a href="https://engineering.fb.com/2026/07/01/data-infrastructure/metas-ai-storage-blueprint-at-scale/">Meta's
+AI storage blueprint at scale</a> (Engineering at Meta, July 1, 2026).
+Meta describes separating object-location metadata from data transfer
+and caching read plans in its AI storage stack. That motivates a question
+here: could a metadata plan adapter help pNFS-backed KV-cache workflows?</p>
+<p>Meta's article concerns its own storage system and training workloads;
+it does not establish a benefit for pNFS or KV-cache serving. Its metadata
+read-plan cache is also separate from the data cache it describes, and the
+article lists inference challenges as future work. Existing client caching
+may already remove much of the work. The task is to measure what remains,
+and to preserve correctness when locations change.</p>
+</section>
+
+<section id="status">
+<h2>Current status</h2>
+<p><strong>The read-plan cache is not needed, and one simpler change
+is.</strong> On local XFS, NFS loopback and NFS over a 1 Gb/s link, the
+per-object control work added at most 14.8% to an 8 MiB request, and
+LMCache's native connector already removes most of it. On pNFS the
+kernel client keeps file layouts across close, so the only metadata work
+left on a repeated read is an open and a close: four metadata-server
+operations per object read on the Lattice server. Keeping read
+descriptors open (<code>held_fd_capacity</code>) removes them. In our
+one-host pNFS lab that made one 8 MiB read 22.4% faster and let 16 clients
+reach 140,427 reads per second against 37,926 with open per read. The
+<a href="lmcache-nfs-held-descriptors.html">held descriptors page</a> is
+written for NFS and pNFS users who want to check this on their own
+deployment.</p>
+<p>Profiling the native read path then showed where a page-cache hit
+spends CPU: the copy itself and the read pool's thread handoff, not
+metadata. A new <code>read_mode</code> setting with three values,
+<code>pool</code>, <code>inline</code> and <code>adaptive</code>, trades
+that handoff against latency. Reading into GPU memory with DMA-BUF costs
+almost no host CPU and is bounded by the drives, and a projection onto
+datacenter GPUs shows that the NVMe bandwidth needed is cheap against the
+GPU. The <a href="lmcache-readplan-l2-results.html">results page</a> has
+the measurements. A Linux NFS client change gives each open file's
+state its own lock, so threads opening different files under one
+credential, as LMCache's reader pool does, no longer share one; it raised
+opens per second 64% at 8 threads on a virtual machine. The
+<a href="lmcache-nfs-held-descriptors.html">NFS and pNFS page</a> has the
+branches and one make target to test both changes on your own mount.</p>
+<p>Seven defconfigs reproduce the work: the CPU-only
+<code>rpl2-smoke</code>, the mounted-filesystem baseline
+<code>rpl2-mounted-fs</code>, the three pNFS lab profiles
+<code>rpl2-pnfs-lab</code>, <code>rpl2-pnfs-sweep</code> and
+<code>rpl2-pnfs-remote</code>, and two that run on a filesystem you
+already have as an ordinary user: <code>rpl2-closure</code>, the
+read-plan closing measurement at one position, and
+<code>rpl2-site</code>, which adds the many-reader sweep and the read
+modes. See the <a href="lmcache-readplan-l2-reproduce.html">reproduction
+page</a>.</p>
+</section>
+
+<section id="glossary">
+<h2>Terms used on these pages</h2>
+<div class="table-wrap"><table>
+<caption>Glossary</caption>
+<tr><th scope="col">Term</th><th scope="col">Meaning here</th></tr>
+<tr><td class="hi">KV cache</td><td>The key and value tensors a transformer saves for tokens it has processed, so later tokens need not recompute them.</td></tr>
+<tr><td class="hi">Offload read</td><td>Loading saved KV objects from a storage tier back into the serving engine. LMCache calls its storage tiers secondary or L2 storage.</td></tr>
+<tr><td class="hi">Read plan</td><td>The answer to "how do I read this object": which backend, path or server, byte range and validity token.</td></tr>
+<tr><td class="hi">Metadata work</td><td>Lookups, opens, attribute checks and location requests that run before or alongside the data transfer.</td></tr>
+<tr><td class="hi">pNFS</td><td>Parallel NFS, part of NFS version 4.1 and later. A metadata server hands the client a <em>layout</em> describing where file data lives, and the client then reads the data servers directly.</td></tr>
+<tr><td class="hi">Page cache and O_DIRECT</td><td>Linux keeps recently read file data in memory, the page cache. Opening a file with <code>O_DIRECT</code> asks the kernel to bypass it, where the filesystem supports that.</td></tr>
+</table></div>
+</section>
+
+<section id="pages">
+<h2>Where to go next</h2>
+<div class="page-links">
+<article class="question-group">
+<span class="range">Results</span>
+<h3><a href="lmcache-readplan-l2-results.html">What a read costs, and what to change</a></h3>
+<p>The closing measurement, held descriptors, the read-path profile, the
+read pool, the three read modes, DMA-BUF into GPU memory and the NVMe
+value projection.</p>
+<ol>
+<li><a href="lmcache-readplan-l2-results.html#closure">Why the read-plan cache closed</a></li>
+<li><a href="lmcache-readplan-l2-results.html#pool">The read pool and its size</a></li>
+<li><a href="lmcache-readplan-l2-results.html#projection">What NVMe bandwidth is worth to a GPU</a></li>
+</ol></article>
+<article class="question-group">
+<span class="range">For NFS users</span>
+<h3><a href="lmcache-nfs-held-descriptors.html">Held descriptors</a></h3>
+<p>What the option does, its safety rules, our measurements, and one
+make target to check it and the read modes on your own deployment.</p>
+<ol>
+<li><a href="lmcache-nfs-held-descriptors.html#when">When it helps</a></li>
+<li><a href="lmcache-nfs-held-descriptors.html#validate">Check it on your deployment</a></li>
+<li><a href="lmcache-nfs-held-descriptors.html#read-mode">Compare the three read modes</a></li>
+</ol></article>
+<article class="question-group">
+<span class="range">Reproduce</span>
+<h3><a href="lmcache-readplan-l2-reproduce.html">Run the profiles</a></h3>
+<p>Prerequisites, the seven defconfigs, what each record means and how
+to fix the common failures.</p>
+<ol>
+<li><a href="lmcache-readplan-l2-reproduce.html#smoke">Run the CPU-only smoke tests</a></li>
+<li><a href="lmcache-readplan-l2-reproduce.html#site">Measure your own filesystem</a></li>
+<li><a href="lmcache-readplan-l2-reproduce.html#pnfs-lab">Build a pNFS lab</a></li>
+</ol></article>
+<article class="question-group">
+<span class="range">Findings</span>
+<h3><a href="lmcache-readplan-l2-analysis.html">What the questions turned out to be</a></h3>
+<p>The four questions a metadata adapter had to answer, what we found
+for each and what remains open.</p>
+<ol>
+<li><a href="lmcache-readplan-l2-analysis.html#remaining-work">What metadata work remains after normal client caching?</a></li>
+<li><a href="lmcache-readplan-l2-analysis.html#location-changes">How can reuse stay valid when a location changes?</a></li>
+<li><a href="lmcache-readplan-l2-analysis.html#serving-effect">Does a storage-level change affect a serving request?</a></li>
+</ol></article>
+</div>
+</section>
+
+<footer>
+<a href="lmcache-readplan-l2.html">ReadPlan overview</a>
+&nbsp;&middot;&nbsp; <a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/rpl2">Reproduction scripts</a>
+&nbsp;&middot;&nbsp; <a href="kmesh.html">KMesh</a>
+&nbsp;&middot;&nbsp; <a href="learned_prefix_caches.html">Learned Prefix Caches</a>
+</footer>
+</main>
+</body>
+</html>

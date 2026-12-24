@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asymmetric KV Cache Quantization — knlp</title>
+<meta name="description" content="Choose native, asymmetric or symmetric KV by model and quality objective. Complete precision/scaling references, physical memory and measured serving limits.">
+<link rel="canonical" href="https://knlp.io/asymmetric-quantization.html">
+<link rel="stylesheet" href="assets/asymmetric-guide.css?v=20261020b">
+<script src="assets/asymmetric-guide.js?v=20261019b" defer></script>
+</head><body>
+<a class="skip" href="#main">Skip to content</a>
+<header><a class="brand" href="./">knlp<span> / inference</span></a><nav aria-label="Page navigation"><a href="#decision">Choose a format</a><a href="#results">Results</a><a href="#recent-models">Recent models</a><a href="#models">Compatibility</a><a href="#install">Install</a><a href="#upstream">Upstream</a></nav></header>
+<main id="main">
+<section class="hero" aria-labelledby="page-title">
+<p class="eyebrow">Inference · memory, quality and speed</p>
+<h1 id="page-title">Asymmetric KV<br>Cache Quantization</h1>
+<p class="lead">Use 16-bit keys and 8-bit values to shrink the KV cache. Keeping keys precise helps in some model recipes. Symmetric FP8 is a better memory choice when it passes the required quality objective. Serving speed needs its own measurement.</p>
+<div class="hero-actions"><a class="button" href="#install">Install the tested recipe <span aria-hidden="true">↗</span></a><a href="#decision">Compare cache formats ↓</a></div>
+<div class="overview-grid" aria-label="What to expect">
+<div><span class="overview-label">Memory</span><strong>25% less payload</strong><p>At equal token slots, with equally sized key and value tensors.</p></div>
+<div><span class="overview-label">Performance</span><strong>Workload dependent</strong><p>Batch gains are measured. HTTP serving has latency and reliability tradeoffs. <a href="decode-saturation.html">When does more capacity help? See the decode saturation law →</a></p></div>
+<div><span class="overview-label">Availability</span><strong>Public forks</strong><p>Try the pinned Qwen3 recipe. <a href="#upstream">Upstream integration is pending.</a></p></div>
+</div>
+<p class="scope"><strong>When to choose it:</strong> choose K16/V8 when it passes your quality checks and K8/V8 does not. When symmetric FP8 also passes, it can save more memory—as the <a href="#recent-models">Qwen3.8 reference comparison</a> shows.</p>
+</section>
+<aside class="callout" aria-label="December TurboQuant comparison" style="margin:28px 0">
+<strong>December 8 update: TurboQuant, symmetric FP8 and asymmetric KV</strong>
+<p>The new comparison covers three models, seven quality tasks, measured GPU memory and contexts through 128K. The repaired Qwen3-8B prefix-cached serving comparison completed 24 new processes with controlled cache-state checks and measured latency and GPU memory. Results depend on workload and cache budget. The original strict-output failures remain documented; these timings do not certify quality equivalence. These conditions differ from the earlier results below. <a href="turboquant-comparison.html">Read the full comparison and serving analysis →</a></p>
+</aside>
+<section id="decision" aria-labelledby="decision-title">
+<p class="eyebrow">Precision and scaling · two Qwen checkpoints</p>
+<h2 id="decision-title">Precise keys matter for Qwen2.5. Qwen3 has more options.</h2>
+<p><strong>Asymmetric KV is useful when compressing keys damages quality.</strong> On Qwen2.5-7B-Instruct, keeping keys precise avoids a severe math and retrieval failure under both tested scaling policies. On Qwen3-8B, symmetric FP8 remains a credible alternative: it saves more memory and passes the reference test for average math accuracy. These results do not establish a general asymmetric quality or speed advantage across models.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Cache-format decisions by model and objective"><table>
+<caption>What the matched comparisons establish · GSM8K counts are out of 1,319</caption>
+<thead><tr><th scope="col">Model / execution</th><th scope="col">Observed result</th><th scope="col">Practical interpretation</th></tr></thead><tbody>
+<tr><th scope="row">Qwen2.5-7B-Instruct BF16 · reference</th><td>Native: 1,211 correct. K16/V8: 1,207–1,208. K8/V8: 6–11. Key-quantized recipes also fail 8K retrieval.</td><td><strong>Strong reason to retain precise keys in these recipes.</strong> K16/V8 stays close to native, but its uncertainty bounds miss the full quality limits. It is a promising candidate, not a fully qualified deployment.<p class="scope"><strong>Qwen2.5-7B-Instruct has not appeared in OpenRouter’s daily text top 50 since November 10, 2025.</strong> We checked through October 22, 2026. It may still receive traffic below the top 50. <a href="qwen2.5-use-openrouter.html">See the Qwen2.5 usage analysis →</a></p></td></tr>
+<tr><th scope="row">Qwen3-8B FP16 · reference · dynamic scales</th><td>K16/V8 and K8/V8 both pass the average-accuracy, prediction-loss and retrieval limits. Cache backing falls 24.22% and 48.44%, respectively.</td><td><strong>Symmetric FP8 is the better memory option under that objective.</strong> Asymmetric meets the separate answer-preservation requirement; symmetric is not qualified under that requirement. No direct math-accuracy advantage is established.</td></tr>
+<tr><th scope="row">Qwen3-8B FP16 · actual serving workers</th><td>Fixed K16/V8 passes answer preservation against both native backends and saves 25% of cache backing. Dynamic K8/V8 works and saves 48.43%.</td><td><strong>Asymmetric is qualified for answer preservation.</strong> Neither compressed worker clears the average-accuracy bound against both controls. The new serving-speed comparison did not run.</td></tr>
+</tbody></table></div>
+<p><strong>Why the quality verdict depends on the objective:</strong> answer preservation bounds how many previously correct answers become wrong (at most 2% of all questions). Average accuracy allows gains to offset losses and must rule out a drop larger than one percentage point. Both include prediction-loss and retrieval checks. These are different requirements; neither is always stricter. Missing a confidence bound does not by itself prove worse quality.</p>
+<p class="scope"><strong>Coverage:</strong> seven cache/scaling configurations ran on each of two checkpoints from the Qwen family. Only Qwen3-8B received the new actual-worker comparison. These panels do not establish a ranking across model families or a serving-speed winner. <a href="asymmetric-results.html#coverage">Exact coverage and remaining comparisons</a> · <a href="asymmetric-results.html#decision-worker">Worker counts and memory</a> · <a href="asymmetric-results.html#decision-reference">Reference results →</a></p>
+</section>
+<section id="results" aria-labelledby="results-title">
+<p class="eyebrow">Measured inference value</p><h2 id="results-title">Cache savings and speed are separate results.</h2>
+<p>The key/value (KV) cache stores information from previous tokens. Keys determine what attention selects; values supply the selected information. <strong>K16/V8</strong> keeps keys at 16 bits and stores values at 8 bits. Model weights are separate: INT4 weights do not imply an INT4 KV cache.</p>
+<div class="chart-grid">
+<figure class="metric-chart" aria-labelledby="storage-title" aria-describedby="storage-caption">
+<h3 id="storage-title">Three cache formats</h3>
+<p class="chart-subtitle">Payload only · equal token slots · lower is smaller</p>
+<div class="storage-row"><div class="bar-label"><span>Native K16/V16</span><strong>100%</strong></div><div class="payload-track"><span class="key" style="width:50%">K · 16 bit</span><span class="value" style="width:50%">V · 16 bit</span></div></div>
+<div class="storage-row"><div class="bar-label"><span>Asymmetric K16/V8</span><strong>75%</strong></div><div class="payload-track"><span class="key" style="width:50%">K · 16 bit</span><span class="value" style="width:25%">V · 8 bit</span><span class="saved" style="width:25%">saved</span></div></div>
+<div class="storage-row"><div class="bar-label"><span>Symmetric K8/V8</span><strong>50%</strong></div><div class="payload-track"><span class="key" style="width:25%">K · 8 bit</span><span class="value" style="width:25%">V · 8 bit</span><span class="saved" style="width:50%">saved</span></div></div>
+<figcaption id="storage-caption">Equal-sized K/V tensors: 4, 3 or 2 bytes per element pair. This illustration excludes scales, recurrent state, weights and temporary buffers. Quality must be checked for each format. <a href="#recent-models">Measured state sizes ↓</a></figcaption>
+</figure>
+<figure class="metric-chart" aria-labelledby="batch-title" aria-describedby="batch-caption">
+<h3 id="batch-title">In-process batch throughput</h3>
+<p class="chart-subtitle">Qwen3-8B · 8K input · batch 32 · 128 output tokens</p>
+<div class="gain-row"><div class="bar-label"><span>INT4 AWQ weights</span><strong>+3.45%</strong></div><div class="gain-track" aria-hidden="true"><span style="width:86.2066%"></span></div></div>
+<div class="gain-row"><div class="bar-label"><span>Dense FP16 weights</span><strong>+3.55%</strong></div><div class="gain-track" aria-hidden="true"><span class="blue" style="width:88.6442%"></span></div></div>
+<div class="chart-axis" aria-hidden="true"><span>0%</span><span>1%</span><span>2%</span><span>3%</span><span>4%</span></div>
+<p class="chart-note">Both pass the tested quality gates. AWQ is activation-aware weight quantization; this checkpoint stores packed INT4 weights.</p>
+<figcaption id="batch-caption">One H100, FP16 compute. Gain versus each weight format’s native FP16 K/V FlashInfer control. These are complete-request batch measurements, separate from HTTP serving. <a href="asymmetric-results.html#throughput">Exact results and controls →</a></figcaption>
+</figure>
+</div>
+<h3 id="serving-chart-title">HTTP serving: a smaller gain, with limits</h3>
+<p>Dense Qwen3-8B passes the HTTP worker’s quality checks at 1K and 8K input. At <strong>1K with 32 requests in flight</strong>, throughput improves <strong>1.01% versus native FlashInfer</strong>. A gain versus native FlashAttention 3 (FA3) is not established. Request concurrency is not the GPU batch size.</p>
+<p>At 8K, observed throughput increases do not qualify as a confirmed serving gain: <strong>12 requests failed across the three arms</strong>. At the shared 2.9 requests/s offered load, p95 request latency is 4.34% higher than FlashInfer and 12.65% higher than FA3. Higher latency is slower; p95 is the 95th percentile.</p>
+<p class="scope"><strong>Against value amortisation:</strong> LowRAM rebuilds values from keys at test time instead of storing them. At half the value bytes, K16/V8 stays within 0.0006 nat/token of bf16 on Qwen3-8B, Qwen2.5-7B and Llama-3.1-8B-Instruct, while our LowRAM-style predictor adds 0.067 to 0.168 nat/token and needs fitting. FP8 corrections improve the predictor at fixed bytes; rounding its rebuilt values through FP8 changes loss by less than 0.002 nat/token. These are quality checks, not decode-speed measurements. <a href="asymmetric-lowram.html">Full comparison →</a></p>
+<p class="scope" id="serving-chart-caption">HTTP tests use equal cache byte budgets, giving K16/V8 more token slots. They do not demonstrate a 25% reduction in whole-GPU memory or a general latency improvement. <a href="asymmetric-serving-methods.html">Throughput, time to first token, time per output token, failures and reproduction →</a></p>
+</section>
+<section id="recent-models" aria-labelledby="recent-models-title">
+<p class="eyebrow">Choosing the precision · Qwen3.8 and Gemma 4</p>
+<h2 id="recent-models-title">Symmetric FP8 is the stronger memory candidate for Qwen3.8.</h2>
+<p>Both K16/V8 and K8/V8 pass Qwen3.8-27B’s quality checks, while K8/V8 saves twice as many state bytes. Gemma 4 26B-A4B passes math and retrieval with both formats, but neither meets every prediction-loss limit. These are <strong>quality and physical-storage results</strong>; serving speed was not tested.</p>
+<div class="chart-grid state-comparison" id="recent-state-title">
+<figure class="metric-chart" aria-labelledby="qwen-state-title" aria-describedby="qwen-state-caption">
+<h3 id="qwen-state-title">Qwen3.8-27B</h3>
+<p class="quality-label status-pass">Both compressed formats pass all quality gates</p>
+<div class="state-row"><div class="state-label"><span>Native BF16 K/V</span><strong>595.75 MiB</strong></div><div class="state-track" aria-hidden="true"><span class="native" style="width:100%"></span></div><div class="state-saving">Reference size</div></div>
+<div class="state-row"><div class="state-label"><span>K16/V8</span><strong>467.78 MiB</strong></div><div class="state-track" aria-hidden="true"><span class="asymmetric" style="width:78.519723%"></span></div><div class="state-saving">21.48% less persistent state</div></div>
+<div class="state-row"><div class="state-label"><span>K8/V8</span><strong>339.81 MiB</strong></div><div class="state-track" aria-hidden="true"><span class="symmetric" style="width:57.039446%"></span></div><div class="state-saving">42.96% less persistent state</div></div>
+<figcaption id="qwen-state-caption">Scales and unchanged recurrent state are included. Recurrent state reduces the percentage saving: K16/V8 saves 11.99% at 1K input and 21.48% at 8K.</figcaption>
+</figure>
+<figure class="metric-chart" aria-labelledby="gemma-state-title" aria-describedby="gemma-state-caption">
+<h3 id="gemma-state-title">Gemma 4 26B-A4B</h3>
+<p class="quality-label status-limited">Neither compressed format passes all quality gates</p>
+<div class="state-row"><div class="state-label"><span>Native BF16 K/V</span><strong>362.30 MiB</strong></div><div class="state-track" aria-hidden="true"><span class="native" style="width:100%"></span></div><div class="state-saving">Reference size</div></div>
+<div class="state-row"><div class="state-label"><span>K16/V8</span><strong>272.83 MiB</strong></div><div class="state-track" aria-hidden="true"><span class="asymmetric" style="width:75.303024%"></span></div><div class="state-saving">24.70% less persistent state</div></div>
+<div class="state-row"><div class="state-label"><span>K8/V8</span><strong>183.35 MiB</strong></div><div class="state-track" aria-hidden="true"><span class="symmetric" style="width:50.606048%"></span></div><div class="state-saving">49.39% less persistent state</div></div>
+<figcaption id="gemma-state-caption">K16/V8 misses the 1K prediction-loss bound; K8/V8 misses the 1K and 8K bounds. This does not prove general quality harm or a difference between candidates.</figcaption>
+</figure>
+</div>
+<p class="scope" id="recent-state-caption">Measured after 8,192 input + 128 continuation tokens, with original BF16 weights and compute. Here K16 means BF16; the optimized Qwen3 recipe uses FP16. Each model’s bars are scaled to its own native state size. Sizes include FP32 scales; weights, temporary reconstruction and allocator reservations are separate.</p>
+<p>Every arm ran all <strong>1,319 GSM8K math questions</strong>, retrieval at 1K and 8K, and prediction-loss checks. The direct math comparison does not establish an accuracy advantage for either compressed format. Passing these tests is not a guarantee for every task.</p>
+<div class="callout"><strong>Why this does not transfer automatically to the optimized stack</strong><p>The reference uses a separate dynamic scale for each token and attention head. It stores real FP8 tensors, then temporarily reconstructs BF16 inputs for attention. The optimized Qwen3 asymmetric recipe uses calibrated fixed scales and direct mixed-precision decode. Dynamic symmetric FP8 also has <a href="asymmetric-results.html#decision-worker">verified Qwen3 worker support</a>, with its own quality results. The <a href="#decision">precision/scaling experiment</a> controls these choices within Qwen3-8B and Qwen2.5. Reference results alone do not establish serving performance or transfer support to another model.</p></div>
+<p><a href="asymmetric-results.html#recent-reference">Full quality results, state breakdown and reproduction →</a></p>
+</section>
+<section id="models" aria-labelledby="models-title">
+<p class="eyebrow">Optimized stack compatibility</p><h2 id="models-title">Start with the qualified Qwen3 recipe.</h2>
+<p>A quality pass covers the tested prediction-loss, retrieval and full GSM8K math checks. It does not establish universal accuracy.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Optimized implementation model qualification"><table>
+<caption>Qualification belongs to a model, precision and execution path</caption>
+<thead><tr><th scope="col">Model / weights</th><th scope="col">Quality</th><th scope="col">Performance</th></tr></thead><tbody>
+<tr><th scope="row">Qwen3-8B · dense FP16</th><td><span class="status-pass">Batch and HTTP pass</span></td><td>Batch gain; HTTP tradeoffs described above</td></tr>
+<tr><th scope="row">Qwen3-8B · INT4 AWQ</th><td>Batch passes; HTTP preservation not established</td><td>Batch gain; no HTTP confirmation</td></tr>
+<tr><th scope="row"><a href="asymmetric-phi4-quality.html">Phi-4 · FP16</a></th><td><span class="status-pass">Model-transfer checks pass</span></td><td>No confirmed speed gain</td></tr>
+<tr><th scope="row"><a href="asymmetric-ministral-quality.html">Ministral 3 8B · FP16</a></th><td>Primary preservation not established</td><td>No performance confirmation</td></tr>
+<tr><th scope="row"><a href="asymmetric-recent-models.html">Qwen3.5-9B / Gemma 4 12B</a></th><td>Asymmetric layout unsupported in the tested stack</td><td>Native capability checks only</td></tr>
+</tbody></table></div>
+<p class="scope">The Qwen3.8-27B and Gemma 4 26B-A4B reference results above do not qualify these models for the fused stack. Unsupported layouts are not measured quality failures. <a href="asymmetric-results.html#quality">Quality counts, limits and model details →</a></p>
+</section>
+<section id="operation" aria-labelledby="operation-title">
+<p class="eyebrow">How it works</p><h2 id="operation-title">Keep the compressed cache through decode.</h2>
+<figure aria-labelledby="flow-title" aria-describedby="flow-caption">
+<h3 id="flow-title">Optimized Qwen3 path · FP16 K / FP8 V</h3>
+<div class="cache-bar"><span>Keys · FP16</span><span>Values · FP8</span></div>
+<div class="flow"><div><span aria-hidden="true">↓</span><h4>Fresh prefill</h4><p>Gather eligible pages into bounded FP16 staging.<br>Run native FA3 prefill.</p></div><div><span aria-hidden="true">↓</span><h4>Decode</h4><p>Read FP16 keys and FP8 values directly.<br>Apply frozen value scales.</p></div></div>
+<figcaption id="flow-caption">Staging is reused across layers. Casting values back to FP16 preserves quantization error; it does not recover discarded precision.</figcaption>
+</figure>
+<p>The optimized vLLM route also handles fresh whole prompts when other requests are decoding. The measured 8K batch improvement comes from the complete request path, including prefill routing; it does not establish a faster decode kernel. <a href="asymmetric-history.html#prefill-routing">Routing diagram and fallback details →</a></p>
+</section>
+<section id="install" aria-labelledby="install-title">
+<p class="eyebrow">Install and run</p><h2 id="install-title">Install the tested batch recipe.</h2>
+<aside class="support"><strong>Validated in-process scope</strong><p>H100 / SM90, FP16 compute, one worker (TP1),
+Qwen3-8B geometry and fresh whole prompts. Automatic prefix caching and chunked prefill
+are disabled. The Phi-4 transfer and HTTP experiments have separate qualification; this quick start validates the Qwen3 batch recipe.</p></aside>
+<p>Use Linux x86-64, a CUDA 12.9 development environment, at least 100 GB system RAM
+and 100 GB free disk. Install Git, a C/C++ compiler and <code>uv</code> 0.8.17 using
+the <a href="asymmetric-install.html">complete setup instructions</a>. The installer selects
+exact fork commits, checks the base wheel and records a package lock. No LMCache or
+private inputs are required.</p>
+<pre><code>git clone https://github.com/mcgrof/knlp.git
+cd knlp
+git switch main
+export FLASHINFER_WORKSPACE_BASE="$PWD/stack/jit"
+uv run --python 3.12.11 --no-project \
+  -m tools.kv.native.october_setup "$PWD/stack" --recipe current
+export KNLP_KV_FIXTURES=/path/to/experiment-inputs
+stack/env/bin/python -m tools.kv.native.current download \
+  --format awq --output awq-download.json
+stack/env/bin/python -m tools.kv.native.current smoke \
+  --install "$PWD/stack" --format awq --output awq-smoke</code></pre>
+<p id="install-status"><strong>Fresh H100 installation passed for AWQ and dense FP16.</strong>
+Both selections passed sequentially on October 19, 2026, using installer
+<code>5a3d9d74</code>. <a href="asymmetric-install.html#verified-installation">See the receipt and setup/check times</a>.</p>
+<p>The check loads the supplied calibrated scales before graph capture, generates
+a finite answer and verifies mixed prefill/decode admission, physical storage, changing
+graph inputs and memory accounting. A successful run writes <code>receipt.json</code>
+with <code>"passed": true</code>. Use <code>--format fp16</code> in both commands for the
+dense selection, after the first process exits.</p>
+<pre class="expected"><code>PASS: physical K16/V8; calibrated scales; mixed fresh-prefill route; changing decode graphs; clean memory; finite deterministic generation</code></pre>
+<p>This tries and validates the feature. To reproduce the numbers, use the
+<a href="asymmetric-methods.html#reproduction">frozen inputs, measured harness revisions and full protocol</a>.
+The quick-start check is not a benchmark. Public model downloads need no token;
+optional authentication uses <code>hf auth login</code>.</p>
+</section>
+<section id="upstream" aria-labelledby="upstream-title">
+<p class="eyebrow">Integration status</p><h2 id="upstream-title">FlashInfer first, then vLLM integration.</h2>
+<p>vLLM upstreaming waits for the FlashInfer asymmetric K/V capabilities it uses to merge. The tested recipe is available now through pinned public forks. LMCache storage work can proceed in parallel. Status checked October 19, 2026.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Upstream component status"><table>
+<caption>Serving dependencies and the separate LMCache storage series</caption>
+<thead><tr><th scope="col">Component</th><th scope="col">Status / next dependency</th><th scope="col">Code and tracking</th></tr></thead>
+<tbody>
+<tr><th scope="row">FlashInfer attention kernels</th><td>Asymmetric K/V support is under review. The open decode PR covers part of the required support.</td><td><a href="https://github.com/flashinfer-ai/flashinfer/pull/3812">PR #3812</a> · <a href="https://github.com/mcgrof/flashinfer/commit/800a550f8b736e49f8cfa136b82bfaf6d9d32711">tested fork</a></td></tr>
+<tr><th scope="row">vLLM serving integration</th><td>Waiting for the required FlashInfer support to merge before upstream integration.</td><td><a href="https://github.com/mcgrof/vllm/commit/276305b29e0d11f95ada503ba76323ab24992e59">Tested fork · 276305b</a></td></tr>
+<tr><th scope="row">LMCache split K/V SerDes</th><td>Merged June 16: separate key/value serialization and deserialization. This is the foundation, not full MP-mode placement.</td><td><a href="https://github.com/LMCache/LMCache/pull/3277">PR #3277</a></td></tr>
+<tr><th scope="row">LMCache multi-process (MP) support</th><td>Prerequisite fixes, then typed dispatch, split-tier placement and FP8 byte-through storage.</td><td><a href="https://github.com/LMCache/LMCache/issues/3710">Issue #3710</a> · <a href="https://github.com/LMCache/LMCache/pull/5502">fixes PR #5502</a></td></tr>
+</tbody></table></div>
+<p><a href="asymmetric-upstream.html">See the itemized PR series, seven fixes, branch links and dependencies →</a></p>
+<p class="scope">LMCache is optional for the current resident-GPU batch recipe. Full FP8 byte-through serving requires a matching vLLM/FlashInfer producer; the storage code can be reviewed independently.</p>
+</section>
+<section id="details" aria-labelledby="details-title">
+<p class="eyebrow">Inspect and reproduce</p><h2 id="details-title">The evidence, one level deeper.</h2>
+<p><a href="#recent-models">Reference model comparison: Qwen3.8-27B and Gemma 4 26B-A4B →</a></p>
+<div class="detail-links"><a href="asymmetric-results.html#recent-reference">Symmetric versus asymmetric: quality and measured state sizes <span>→</span></a><a href="asymmetric-serving-methods.html">HTTP latency, throughput, reliability and exact reproduction <span>→</span></a><a href="asymmetric-results.html">Results by model, full data and comparison limits <span>→</span></a><a href="asymmetric-methods.html">Methods, quality gates and source identities <span>→</span></a><a href="asymmetric-install.html">Full installation and compatibility <span>→</span></a><a href="asymmetric-upstream.html">Upstream dependencies, LMCache PR series and fixes <span>→</span></a><a href="bias-aware-kv-quantization.html">Bias-aware symmetric KV: repair and negative serving result <span>→</span></a><a href="asymmetric-lowram.html">LowRAM vs K16/V8: the measured comparison <span>→</span></a><a href="asymmetric-history.html">Historical measurements and paper references <span>→</span></a></div>
+</section>
+<noscript><p>Earlier section links are preserved in the <a href="asymmetric-history.html">historical reference</a>.</p></noscript>
+</main><footer>knlp · Open research, measured claims · <a href="https://github.com/mcgrof/knlp">Source</a></footer>
+</body></html>
+
+

@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>knlp — Kernel-Style Machine Learning</title>
+  <meta name="description" content="Open-source AI systems and research: LMCache, KV-cache precision, GPU-direct storage, learned prefixes, and reproducible experiments. Explore the ecosystem, the research, and the concepts behind them.">
+  <link rel="stylesheet" href="assets/knlp.css">
+</head>
+<body class="site-page">
+  <a class="site-skip" href="#main">Skip to content</a>
+  <header class="site-nav">
+    <a class="site-brand" href="index.html" aria-label="knlp home">knlp</a>
+    <nav class="site-nav-links" aria-label="Main navigation">
+      <a href="#ecosystem">AI Ecosystem</a>
+      <a href="#research">AI R&amp;D</a>
+      <a href="concepts.html">Concepts</a>
+      <a href="https://github.com/mcgrof/knlp">GitHub ↗</a>
+    </nav>
+  </header>
+  <main id="main" class="site-wrap">
+    <section class="site-hero split" aria-labelledby="intro-title">
+      <div>
+        <p class="site-eyebrow">Kernel-Style Machine Learning</p>
+        <h1 id="intro-title">Reproducible,<br><span class="site-gradient">open AI R&amp;D.</span></h1>
+        <p class="site-lead">We develop and test AI algorithms and systems across models, memory and storage, with open code, measured results and experiments others can repeat.</p>
+        <div class="site-actions">
+          <a class="site-button primary" href="#ecosystem">Explore the ecosystem <span aria-hidden="true">↓</span></a>
+          <a class="site-button" href="#research">Follow the research <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+      <div class="site-art"><img src="images/knlp-logo.png" width="1254" height="1254" alt="knlp logo: bridge, surfboard and waves"></div>
+    </section>
+
+    <section id="ecosystem" class="site-section" aria-labelledby="ecosystem-title">
+      <div class="site-section-head">
+        <div><span class="site-section-label">Build · integrate · reproduce</span><h2 id="ecosystem-title">AI Ecosystem</h2></div>
+        <p>Follow each topic from research to ecosystem integration: its current stage, the next work, and the upstream dependencies.</p>
+      </div>
+      <div class="site-grid">
+        <article class="site-card">
+          <div class="site-card-kicker">LMCache · vLLM · FlashInfer</div>
+          <h3><a href="asymmetric-quantization.html">Asymmetric quantization</a></h3>
+          <div class="site-stage"><span class="site-stage-badge upstream">Upstreaming</span><span>KV precision · serving &amp; storage</span></div>
+          <p>Separate key and value precision across serving and cache storage. Protect sensitive keys, compress values, and qualify each model.</p>
+          <p class="site-card-progress"><strong>Current focus</strong>25% less persistent KV payload and qualified Qwen3 batch-throughput gains. The tested installation uses pinned public forks; vLLM upstreaming waits for the required FlashInfer support to merge.</p>
+          <div class="site-card-links"><a href="asymmetric-quantization.html#results">Results &amp; graphs</a><a href="asymmetric-install.html">Install</a><a href="asymmetric-quantization.html#upstream">Upstream status</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">LMCache · vLLM</div>
+          <h3><a href="learned_prefix_caches.html">Learned Prefix Caches</a></h3>
+          <div class="site-stage"><span class="site-stage-badge design">Upper-layer design</span><span>Prefix reuse · orchestration</span></div>
+          <p>Reusable learned state for documents, reasoning and skills. One architecture connects Cartridges, ReasonCACHE and prefix induction.</p>
+          <p class="site-card-progress"><strong>Next evaluations</strong>Explore upper-layer prefix-cache handling with LangChain, KVCR and vLLM Semantic Router.</p>
+          <div class="site-card-links"><a href="cartridges.html">Cartridges</a><a href="reasoncache.html">ReasonCACHE</a><a href="context-artifacts.html">Context artifacts &amp; Memorilla</a><a href="memorilla-vs-cartridges.html">Memorilla vs Cartridges</a></div>
+        </article>
+        <article class="site-card featured">
+          <div class="site-card-kicker">Linux · LMCache · NIXL</div>
+          <h3><a href="io-uring-dmabuf.html">DMA-BUF + io_uring</a></h3>
+          <div class="site-stage"><span class="site-stage-badge rfc">Early RFC</span><span>GPU storage · disaggregation</span></div>
+          <p>Evaluate GPU memory to NVMe through a common Linux interface. Filesystem and raw-device paths lead into storage-mediated prefill/decode.</p>
+          <p class="site-card-progress"><strong>Relationship</strong>Linux I/O enablement underpins LMCache and NIXL storage paths; direct LMCache prefill/decode makes NIXL optional.</p>
+          <div class="site-card-links"><a href="https://github.com/LMCache/LMCache/issues/5816">LMCache RFC #5816</a><a href="pd-disaggregation.html">PD disaggregation</a><a href="io-uring-dmabuf.html#reproduce">Reproduce</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Memory · storage · reproducibility</div>
+          <h3><a href="kvtide.html">KVTide</a></h3>
+          <div class="site-stage"><span class="site-stage-badge tooling">Benchmark tooling</span><span>Memory &amp; storage tiering · comparison</span></div>
+          <p>A reproducible I/O harness for tiered KV caches. Compare software NVMe-KV, physical storage and GPU transfer paths.</p>
+          <p class="site-card-progress"><strong>Direction</strong>Bring emerging memory and storage tiering ideas from SPDK, DMA-BUF and AISIO into a common framework for evaluation.</p>
+          <div class="site-card-links"><a href="kvtide.html">Bench harness</a><a href="https://spdk.io/">SPDK</a><a href="io-uring-dmabuf.html">DMA-BUF + io_uring</a><a href="https://xnvme.io/aisio/">AISIO upstream</a><a href="kdevops.html">Run with kdevops</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">LMCache · vLLM · storage</div>
+          <h3><a href="spf.html">Speculative prefetching</a></h3>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Re-evaluating</span><span>GPU ↔ NVMe · prefetch policy</span></div>
+          <p>DMA-BUF + io_uring lets the experimental LMCache GPU-direct path disable the CPU cache tier. That changes the case for prefetching KV state from NVMe into GPU memory.</p>
+          <p class="site-card-progress"><strong>Why revisit</strong>The earlier retention study did not clear its gate. The direct-storage path creates a new evaluation question; a prefetch benefit is not yet measured.</p>
+          <div class="site-card-links"><a href="spf.html#gpu-direct">Re-evaluation</a><a href="io-uring-dmabuf.html">DMA-BUF + io_uring</a><a href="spf.html#original-results">Earlier findings</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Shared inference state</div>
+          <h3><a href="kmesh.html">KMesh</a></h3>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Prototype evaluation</span><span>Keyed state · collective reuse</span></div>
+          <p>Builds on the speculative-prefetching work in vLLM. KMesh extends the reuse signal from learned prefix caches toward test-time scaling for agentic workflows and chain-of-thought reasoning.</p>
+          <p class="site-card-progress"><strong>Research direction</strong>Use known context and branch relationships to coordinate state reuse and prefetching across related requests.</p>
+          <div class="site-card-links"><a href="kmesh.html">Architecture</a><a href="spf.html">Speculative Prefetching</a><a href="learned_prefix_caches.html">Learned Prefix Caches</a><a href="prefix-integrity-analysis.html">Reuse contracts</a></div>
+        </article>
+      </div>
+    </section>
+
+    <section id="research" class="site-section research" aria-labelledby="research-title">
+      <div class="site-section-head">
+        <div><span class="site-section-label">Ask · measure · explain</span><h2 id="research-title">AI R&amp;D</h2></div>
+        <p>Mechanisms, measured results and open questions. Each study keeps its controls, limits and negative findings in view.</p>
+      </div>
+      <div class="site-grid">
+        <article class="site-card featured">
+          <div class="site-card-kicker">Quantization · failure mechanisms</div>
+          <h3><a href="fp8-kv-failure-atlas.html">FP8 KV-Cache Failure Atlas</a></h3>
+          <div class="site-stage"><span class="site-stage-badge tooling">R&amp;D complete</span><span>Why symmetric FP8 can fail</span></div>
+          <p>Why does symmetric KV quantization catastrophically break some models? The atlas traces FP8 key failures to learned key bias and incompatible subspace distributions, with controls across model families.</p>
+          <p class="site-card-progress"><strong>Finding</strong>Key and value precision need separate qualification. Retaining BF16 keys is the conservative fallback for fragile models; robust models can still use symmetric FP8.</p>
+          <div class="site-card-links"><a href="fp8-kv-failure-atlas.html">Mechanisms &amp; evidence</a><a href="bias-aware-kv-quantization.html">Bias-aware repair: negative serving result</a></div>
+        </article>
+        <article class="site-card featured">
+          <div class="site-card-kicker">Learned prefixes · asymmetric precision</div>
+          <h3><a href="cartridge-asymmetric-quantization.html">Asymmetric Cartridge KV</a></h3>
+          <div class="site-stage"><span class="site-stage-badge tooling">R&amp;D complete</span><span>Positive finding · shared cartridges</span></div>
+          <p>Keep trained cartridge keys in BF16 and compress values to FP8. On the tested Qwen3-8B cartridges, K16/V8 cuts raw KV bytes by 25% with about 0.03% higher paired evaluation loss.</p>
+          <p class="site-card-progress"><strong>Serving result</strong>The fused shared-cartridge path records modest throughput and latency gains over BF16 injection in the controlled runs. Broader deployment qualification remains open.</p>
+          <div class="site-card-links"><a href="cartridge-asymmetric-quantization.html">Quality &amp; serving results</a><a href="learned_prefix_caches.html">Learned Prefix Caches</a></div>
+        </article>
+        <article class="site-card featured">
+          <div class="site-card-kicker">Decode · composition</div>
+          <h3><a href="fdec.html">fdec: decode optimizations measured together</a></h3>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Experimental R&amp;D</span><span>24 of 24 cells compose · three models</span></div>
+          <p>fdec (fight decode) treats each decode optimization as a brick that reduces one pool of bytes. A brick counts only after it is measured together with every other brick on held-out text.</p>
+          <p class="site-card-progress"><strong>Finding</strong>Int8 weights, a K16/V8 cache and a certified output head compose in every combination on Qwen2.5-7B, Llama-3.2-3B and Qwen3-8B. Together they remove 40% to 46% of the bytes a decode step reads, at a perplexity cost of 0.14% to 0.26%; the 95% intervals of the cost end below 0.5%.</p>
+          <div class="site-card-links"><a href="fdec.html#matrix">Measured matrix</a><a href="fdec.html#rule">What composes means</a><a href="fdec.html#reproduce">Reproduce</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Decode · exact selection</div>
+          <h3><a href="lm_head_decode.html">Certified LM-head decode</a></h3>
+          <div class="site-stage"><span class="site-stage-badge tooling">R&amp;D complete</span><span>Implementation available · not upstreamed</span></div>
+          <p>Use upper bounds to skip vocabulary blocks that cannot win. The token is exact. On held-out text the full-rank certificate reads 51% to 56% of the output head; the earlier quarter-of-the-head and latency figures came from an in-sample shadow.</p>
+          <p class="site-card-progress"><strong>Available to use</strong>Public Triton kernels and artifact-generation tools. Serving-engine integration needs its own numerical and end-to-end qualification.</p>
+          <div class="site-card-links"><a href="lm_head_decode.html#availability">Use the implementation</a><a href="lm_head_decode.html">Certificate &amp; measurements</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Weight loading · DMA-BUF</div>
+          <h3><a href="dmabuf-tensor-alignment.html">Tensor alignment in DMA-BUF loads</a></h3>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Experimental R&amp;D</span><span>Copy out: no move · compute in place: 4096</span></div>
+          <p>NVMe reads straight into GPU memory leave each tensor at its file position within a 4 KiB page. That costs nothing for an engine that copies weights into its own parameters and can halve the speed of a fused kernel that runs on the loaded buffer.</p>
+          <p class="site-card-progress"><strong>Finding</strong>The fastsafetensors DMA-BUF copier now moves nothing by default, 60 to 110 ms faster than nogds on a 25 GB vLLM-style load under Linux's default 128 KiB NVMe command limit; with that limit lifted, the two load equally fast. In-place MoE loaders pack files at 4096 or ask for 4096, which matches a fresh copy.</p>
+          <div class="site-card-links"><a href="dmabuf-tensor-alignment.html#guidance">Which setting</a><a href="dmabuf-tensor-alignment.html#measured">Measured</a><a href="dmabuf-tensor-alignment.html#how">How to set it</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">vLLM · LMCache · SGLang · MAX</div>
+          <h3><a href="fragmented-paged-attention.html">Paged attention meets storage</a></h3>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Measured comparison</span><span>KV offload · NVMe · host memory</span></div>
+          <p>Engines keep the KV cache in scattered GPU pages, and four of them turn those pages into objects on an NVMe drive in four different ways. We ran all four on the same model, GPU and drive, with each engine's own code.</p>
+          <p class="site-card-progress"><strong>Finding</strong>The page mechanism does not separate the engines today: all four copy at the rate of the GPU link and restore a 10,000-token conversation in 0.17 to 0.23 s. The stored object, the depth of the reader and the host memory tier do. The designs part when host memory leaves the path.</p>
+          <div class="site-card-links"><a href="fragmented-paged-attention.html#scales">What scales</a><a href="fragmented-paged-attention.html#load">Under load</a><a href="fragmented-paged-attention.html#reproduce">Reproduce</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Mixture of experts · NVMe offload</div>
+          <h3><a href="emo-ifp.html">EMO–IFP: pools, storage and batching</a></h3>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Experimental R&amp;D</span><span>Prompt-selected pools · prefetch requirements</span></div>
+          <p>Measure how expert pools, prompt selection, storage and batching trade GPU memory against answer quality and serving time.</p>
+          <p class="site-card-progress"><strong>Finding</strong>The resident union of five pools matches full-model batched throughput with 11 GB less peak GPU memory. Reading pools on demand saves more GPU memory but adds wait; the study pages separate storage, arrival and routing results.</p>
+          <div class="site-card-links"><a href="emo-ifp.html">Research overview</a><a href="emo-ifp-batching.html">Batching</a><a href="emo-ifp-arrivals.html">Arrival latency</a><a href="emo-ifp-reproduce.html">Reproduce</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Relational graphs · storage</div>
+          <h3><a href="kumo.html">Kumo R&amp;D</a></h3>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Experimental R&amp;D</span><span>DiskGraph · page cache</span></div>
+          <p>Measure the reads DiskGraph requests during temporal graph sampling and feature gathering. Replay the same file requests on a CPU to compare Linux kernels and readers.</p>
+          <div class="site-card-links"><a href="kumo.html">Research overview</a><a href="kumo-diskgraph-page-cache.html#run">Reproduce</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Relational models · continual learning</div>
+          <h3><a href="rt-j-continual-learning.html">RT-J continual learning and storage I/O</a></h3>
+          <p>RT-J forecasts the total price of products each Amazon customer will review over the next 91 days. Updating RT-J reduced error. A baseline that forecast a total of zero for every customer had even lower error.</p>
+          <div class="site-card-links"><a href="rt-j-continual-learning.html#quality">Model quality</a><a href="rt-j-continual-learning.html#io">Sampler reads</a><a href="rt-j-continual-learning.html#reproduce">Reproduce</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Storage · workload evidence</div>
+          <h3><a href="small-random-reads-ai.html">Small random reads in AI</a></h3>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Ongoing R&amp;D hub</span><span>Small reads · I/O paths · replay</span></div>
+          <p>A central tracker for AI workloads that issue small random reads. Follow request sizes, read amplification, direct and buffered I/O, and the role of the page cache.</p>
+          <p class="site-card-progress"><strong>Ongoing work</strong>Connect measured workload evidence with reproducible storage experiments and candidate paths for further analysis.</p>
+          <div class="site-card-links"><a href="small-random-reads-ai.html">Workloads &amp; research notes</a><a href="small-random-reads-ai.html#reproduce">Reproduce</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Storage · CPU · host memory</div>
+          <h3><a href="large-ios-cpu-initiated-ai.html">Large CPU-initiated I/O in AI</a></h3>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Workload survey</span><span>Bulk transfers · host DRAM · folios</span></div>
+          <p>Track checkpoints, optimizer offload, object spilling, cache tensors, columnar scans and model loading through host memory.</p>
+          <p class="site-card-progress"><strong>Evidence</strong>Separate measured buffer and object sizes from submitted I/O and device requests, then define reproducible host-buffer comparisons.</p>
+          <div class="site-card-links"><a href="large-ios-cpu-initiated-ai.html">Workloads &amp; sources</a><a href="large-ios-cpu-initiated-ai.html#reproduce">Evaluation plan</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Architectures · bounded memory</div>
+          <h3><a href="linear_attention.html">Linear attention</a></h3>
+          <p>Dense attention, Trellis, DeltaNet and Gated DeltaNet in a matched harness. What fixed-size recurrent state changes, and what the tested scale can establish.</p>
+          <div class="site-card-links"><a href="linear_attention.html">Interactive study</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Translation · selected replay · partial recompute</div>
+          <h3><a href="kv-cache-sharing.html">Cross-model KV sharing</a></h3>
+          <p>Can one model reuse another model’s cache? Compare each handoff against its own native receiver and check whether it can safely serve another question.</p>
+          <div class="site-card-links"><a href="kv-sharing-leaderboard.html">Leaderboard</a><a href="kv-sharing-mcp.html">Sharing MCP</a><a href="kv-lingo.html">KV-Lingo</a><a href="droidspeak.html">DroidSpeak</a><a href="kv-cache-sharing.html#mot">Modified MoT</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Agents · scoped assistance</div>
+          <h3><a href="https://chores.knlp.io/">Chores</a></h3>
+          <p>A framework for small, evidence-producing tasks across security, reliability, research and maintainer work. Reuse agents already in use, with explicit scope and human review.</p>
+          <p class="site-card-progress"><strong>Operating principle</strong>Keep routine tasks bounded, record the evidence, and report urgent security concerns directly to the human owner.</p>
+          <div class="site-card-links"><a href="https://chores.knlp.io/">Design &amp; adaptation</a><a href="https://chores.knlp.io/self-maintenance.html">AI self-maintenance</a><a href="https://chores.knlp.io/#research-adaptation">Research use case</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Research automation · evidence</div>
+          <h3><a href="auto-research.html">AI Auto Research</a></h3>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Early pipeline in use</span><span>Paper discovery · CPU and GPU evaluation</span></div>
+          <p>Connect the AI Post Transformers paper queue with scoped Chores assistance and reproducible experiments. The goal is to turn relevant papers into tested claims and useful next questions.</p>
+          <p class="site-card-progress"><strong>Start with storage</strong>Follow a small-reads measurement, a prefix integrity check and a GPU comparison of cross-model KV sharing methods.</p>
+          <div class="site-card-links"><a href="auto-research.html">Learn MCP &amp; the research loop</a><a href="small-reads-mcp.html">Small-reads MCP</a><a href="auto-research.html#findings">PIA findings</a><a href="auto-research.html#kv-sharing">KV sharing</a><a href="https://podcast.do-not-panic.com/queue.html">Paper queue</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Fisher information · compression</div>
+          <h3><a href="fim-guided-research.html">FIM-guided R&amp;D</a></h3>
+          <div class="site-stage"><span class="site-stage-badge parked">Bounded findings</span><span>Research roots · quantization</span></div>
+          <p>This work led into KV quantization and asymmetric K/V precision. The tested Fisher signals did not significantly predict per-layer KV quantization damage, so direct sensitivity measurements became central.</p>
+          <p class="site-card-progress"><strong>Scale matters</strong>Some small-model gains did not carry into larger comparisons; other scale-ups remain untested. The collection separates those outcomes.</p>
+          <div class="site-card-links"><a href="fim-guided-research.html#quantization-legacy">Path to quantization</a><a href="fim-guided-research.html">Studies &amp; limits</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Cache contracts · correctness</div>
+          <h3><a href="prefix-integrity-analysis.html">Prefix Integrity Analysis</a></h3>
+          <p>Two separate questions for a cache transform: can the saved prefix still be reused, and does the model still agree?</p>
+          <div class="site-card-links"><a href="prefix-integrity-leaderboard.html">Leaderboard</a><a href="prefix-integrity-analysis.html">Analysis &amp; experiments</a><a href="lmcache-prefix-integrity.html">LMCache private branches</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Training-free · routing priors</div>
+          <h3><a href="kri.html">KRI</a></h3>
+          <p>Per-block routing priors for selective KV access. Compare the algorithms and the workloads that support their measured results.</p>
+          <div class="site-card-links"><a href="kri.html">Prior algorithms</a><a href="kri_ft.html">Routing-aware fine-tuning</a></div>
+        </article>
+        <article class="site-card">
+          <div class="site-card-kicker">Attention · selective access</div>
+          <h3><a href="routing.html">KV-cache routing</a></h3>
+          <p>A pluggable substrate for choosing which KV blocks attention reads. Separate routing policy from the mechanism that gathers the selected state.</p>
+          <div class="site-card-links"><a href="routing.html">Substrate &amp; policies</a></div>
+        </article>
+      </div>
+      <details class="site-archive">
+        <summary>More studies &amp; experiments</summary>
+        <div class="site-link-list">
+          <a href="code_reason.html">Code reasoning: certificates &amp; controls ↗</a>
+          <a href="asymmetric-quantization.html">Asymmetric KV cache quantization ↗</a>
+          <a href="https://github.com/mcgrof/knlp/blob/main/docs/fused_kv_quantization.md">Fused KV kernel documentation ↗</a>
+          <a href="subliminal-learning-mnist.html">Subliminal transfer on MNIST ↗</a>
+          <a href="layerrope-mhc-quantization.html">LayerRoPE, mHC &amp; weight quantization ↗</a>
+          <a href="muvera.html">muvera-small retrieval benchmark ↗</a>
+          <a href="marin.html">Marin fit assessment ↗</a>
+          <a href="https://github.com/mcgrof/knlp/blob/main/docs/bpa.md">BPA research documentation ↗</a>
+          <a href="https://github.com/mcgrof/knlp/blob/main/docs/paper/bpa/evolution.md">Decode research history ↗</a>
+        </div>
+      </details>
+    </section>
+
+    <section id="concepts" class="site-section" aria-labelledby="concepts-title">
+      <div class="site-concepts">
+        <div class="site-section-head">
+          <div><span class="site-section-label">The foundations</span><h2 id="concepts-title">A little context.<br>A clearer picture.</h2></div>
+          <div><p>Build intuition for the memory traffic, hardware limits and statistics behind the work.</p><div class="site-actions"><a class="site-button" href="concepts.html">Explore Concepts <span aria-hidden="true">↗</span></a></div></div>
+        </div>
+        <div class="site-concept-links">
+          <a href="ar_decode_bottleneck.html"><span>Autoregressive inference</span>Why decode rereads state ↗</a>
+          <a href="ridge_point.html"><span>Hardware limits</span>The roofline &amp; ridge point ↗</a>
+          <a href="kv_bandwidth.html"><span>Measured behavior</span>KV traffic &amp; decode scaling ↗</a>
+          <a href="spearman_rho.html"><span>Reading the evidence</span>Correlation, fit &amp; ranks ↗</a>
+        </div>
+      </div>
+    </section>
+    <section class="site-resources" aria-labelledby="resources-title">
+      <h2 id="resources-title">Build with knlp</h2>
+      <nav aria-label="Documentation">
+        <a href="https://github.com/mcgrof/knlp/blob/main/docs/quickstart.md">Quick start ↗</a>
+        <a href="https://github.com/mcgrof/knlp/blob/main/docs/architecture.md">Architecture ↗</a>
+        <a href="https://github.com/mcgrof/knlp/blob/main/docs/FIM.md">Fisher information ↗</a>
+        <a href="kdevops.html">kdevops ↗</a>
+        <a href="https://github.com/mcgrof/knlp">Source code ↗</a>
+      </nav>
+    </section>
+    <footer class="site-footer"><p>knlp · Kernel-Style Machine Learning</p><p>MIT License · Luis Chamberlain and contributors</p></footer>
+  </main>
+</body>
+</html>

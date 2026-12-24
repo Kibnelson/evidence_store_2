@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0e151f">
+    <title>Cartridges | Training and serving document memory | knlp</title>
+    <meta name="description" content="Can a small trained KV prefix answer questions about a long document? Explore knlp’s cartridge experiments, compare selected KV stores and see how learned prefixes fit into shared context infrastructure.">
+    <link rel="canonical" href="https://knlp.io/cartridges.html">
+    <link rel="stylesheet" href="kv-frontier.css">
+    <link rel="stylesheet" href="cartridge-path.css">
+    <link rel="stylesheet" href="cartridges-home.css">
+  </head>
+  <body class="study cart-home">
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header page-width">
+      <div class="family">
+        <a class="brand" href="index.html"><span aria-hidden="true">kn</span>knlp</a>
+        <a href="learned_prefix_caches.html">Learned Prefix Caches</a>
+      </div>
+      <nav aria-label="On this page">
+        <a href="#results">Results</a><a href="#training">Training</a><a href="#infrastructure">Infrastructure</a><a href="#serving">Serving</a><a href="#papers">Papers</a>
+      </nav>
+    </header>
+    <main class="page-width" id="main">
+      <section class="opening" aria-labelledby="title">
+        <div>
+          <p class="eyebrow">Document memory · Research overview</p>
+          <h1 id="title">Cartridges</h1>
+          <p class="definition">A cartridge is a small key-value cache trained to stand in for a long document. The model reuses the same cache across questions. Its weights stay fixed.</p>
+          <p>We set out to improve answers and cut training time. On Qwen3-8B, our fitted cartridges used <strong>63% less A100 training time</strong> than our full 80-epoch schedule and scored <strong>4.3 points higher</strong> on average. On Qwen3-14B, selecting entries from the original cache gave better answers than training a replacement.</p>
+          <div class="path-links">
+            <a href="#results">Compare the results ↓</a>
+            <a href="cartridges-optimal-training.html#full-length">A100 timings →</a>
+            <a href="cartridges_visualization.html">Benchmarks and reproduction →</a>
+          </div>
+        </div>
+        <figure class="pipeline" aria-labelledby="flow-label">
+          <figcaption id="flow-label">One manual, many questions</figcaption>
+          <div class="source">
+            <svg viewBox="0 0 56 64" width="44" height="52" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 10H4v49a2 2 0 0 0 2 2h38v-5M12 3h27l12 12v37H12z" fill="#192e41"/>
+              <path d="M39 3v12h12M20 22h23M20 30h23M20 38h15" stroke-linecap="round"/>
+            </svg>
+            <div><span>Offline · Self-study</span><b>Read the full manual</b><p>The model answers practice questions with the text in view.</p></div>
+          </div>
+          <div class="stem" aria-hidden="true"></div>
+          <div class="memory">
+            <div class="tiles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <div><span>Save once · Learned prefix</span><b>Train the cartridge</b><p>Adjust keys and values in each layer to reproduce those answers.</p></div>
+          </div>
+          <div class="stem" aria-hidden="true"></div>
+          <div class="request">
+            <svg viewBox="0 0 56 58" width="44" height="46" fill="#263341" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 4h30a5 5 0 0 1 5 5v15a5 5 0 0 1-5 5H19L9 37v-8H8a5 5 0 0 1-5-5V9a5 5 0 0 1 5-5z"/>
+              <path d="M22 22h26a5 5 0 0 1 5 5v14a5 5 0 0 1-5 5h-2v8l-9-8H22a5 5 0 0 1-5-5V27a5 5 0 0 1 5-5z"/>
+              <path d="M11 13h19M26 31h18M26 37h11" stroke-linecap="round"/>
+            </svg>
+            <div><span>Per request · Inference</span><b>Attach the same prefix</b><p>Process the new question and generate an answer without reading the manual again.</p></div>
+          </div>
+        </figure>
+      </section>
+
+      <section class="part" id="results" aria-labelledby="results-title">
+        <p class="eyebrow">01 / Train or select?</p>
+        <h2 id="results-title">Does training buy better answers?</h2>
+        <p>A <strong>store</strong> keeps selected entries from a document’s original cache. A <strong>cartridge</strong> learns new ones. We gave each approach a similar byte budget and asked the same 80 questions about four LongHealth records. The answer depended on the model and which entries we kept.</p>
+        <fieldset class="panel compare">
+          <legend class="sr-label">Choose a model and memory budget for the comparison</legend>
+          <input type="radio" name="experiment" id="q14" checked>
+          <label for="q14">Qwen3-14B</label>
+          <input type="radio" name="experiment" id="q8">
+          <label for="q8">Qwen3-8B</label>
+          <input type="radio" name="experiment" id="s36">
+          <label for="s36">Seed-OSS-36B</label>
+          <div class="example for-q14">
+            <div class="scores">
+              <p class="tagline">Answer accuracy · Original cartridge budget</p>
+              <div class="score store"><span>KVzip+ store</span><i style="--pct:87.71%"></i><b>87.7%</b></div>
+              <div class="score trained"><span>Cartridge</span><i style="--pct:75.21%"></i><b>75.2%</b></div>
+              <div class="score reference"><span>Full record</span><i style="--pct:87.29%"></i><b>87.3%</b></div>
+            </div>
+            <div class="reading">
+              <h3>The store led by 12.5 points</h3>
+              <p>The KVzip+ store also took <strong>22–35 GPU-seconds</strong> per record to build on H100s. The cartridge took <strong>4.8–5.1 GPU-hours</strong> including answer synthesis, fitting and training.</p>
+              <p class="small">8-bit keys and 4-bit values for the store. The cartridge used 16 bits for both. Build time excludes earlier question generation.</p>
+            </div>
+          </div>
+          <div class="example for-q8">
+            <div class="scores">
+              <p class="tagline">Answer accuracy · 38.5% of original budget</p>
+              <div class="score store"><span>KVzip+ store</span><i style="--pct:68.96%"></i><b>69.0%</b></div>
+              <div class="score plain"><span>KVzip store</span><i style="--pct:60.62%"></i><b>60.6%</b></div>
+              <div class="score trained"><span>Cartridge</span><i style="--pct:71.04%"></i><b>71.0%</b></div>
+              <div class="score reference"><span>Full record</span><i style="--pct:87.5%"></i><b>87.5%</b></div>
+            </div>
+            <div class="reading">
+              <h3>The two-point gap was inconclusive</h3>
+              <p>The cartridge scored slightly higher than KVzip+. The evidence was too weak to call a winner. Both left a substantial gap to reading the full record.</p>
+              <p class="small">Both stores and the cartridge used 8-bit keys and 4-bit values. We tested a tighter budget here than in the 14B example.</p>
+            </div>
+          </div>
+          <div class="example for-s36">
+            <div class="scores">
+              <p class="tagline">Answer accuracy · 38.5% of original budget</p>
+              <div class="score store"><span>KVzip+ store</span><i style="--pct:55.63%"></i><b>55.6%</b></div>
+              <div class="score plain"><span>KVzip store</span><i style="--pct:72.08%"></i><b>72.1%</b></div>
+              <div class="score trained"><span>Cartridge</span><i style="--pct:75.4%"></i><b>75.4%</b></div>
+              <div class="score reference"><span>Full record</span><i style="--pct:86.04%"></i><b>86.0%</b></div>
+            </div>
+            <div class="reading">
+              <h3>The selector changed the conclusion</h3>
+              <p>The cartridge beat KVzip+ by 19.8 points. Plain KVzip closed most of that gap. Its 3.3-point difference from the cartridge was inconclusive.</p>
+              <p class="small">Both stores and the cartridge used 8-bit keys and 4-bit values. We trained one cartridge seed on this model.</p>
+            </div>
+          </div>
+          <p class="small chart-foot">Each bar runs from 0 to 100%. Six sampled answers per question, cartridge seed 42. Budgets refer to each model’s 16-bit cartridge. The full record sits outside that budget. Compare methods within a model.</p>
+        </fieldset>
+        <div class="path-links">
+          <a href="cartridges-vs-stores.html">See budgets, build costs and uncertainty →</a>
+          <a href="kvzip-variants.html">Compare 36 configurations of KVzip and related methods →</a>
+          <a href="kvzip-variants.html#kvzap">How did KVzap do? →</a>
+        </div>
+      </section>
+
+      <section class="part" id="training" aria-labelledby="training-title">
+        <p class="eyebrow">02 / Training experiments</p>
+        <h2 id="training-title">What improved the cartridge itself?</h2>
+        <p>We tested how to initialize a cartridge and how long to train it. These Qwen3-8B experiments used different comparisons, so the gains cannot be added together.</p>
+        <div class="duet">
+          <article class="panel">
+            <span class="tagline">Fit the starting cache · Four records</span>
+            <strong class="large accent">69.2% → 73.6%</strong>
+            <p>We adjusted each layer’s keys and values to mimic the full document’s attention before training. At 240 updates, this fitted start led in eight of twelve paired runs. The full Latent Compaction method gave mixed results on two records.</p>
+            <a href="latent-compaction.html">What we kept from Latent Compaction →</a>
+          </article>
+          <article class="panel">
+            <span class="tagline">Training time · One A100 · Four records</span>
+            <strong class="large contrast">20.22 h → 7.44 h</strong>
+            <p>We timed both schedules with seed 42. With a fitted start, the mean score rose from 75.3% for the 80-epoch runs to 79.6% across two short-run seeds. Both schedules often came close to the 80-epoch score early. How much time would we save if both could stop early?</p>
+            <a href="cartridges-optimal-training.html#full-length">Measured hours and scores by record →</a>
+          </article>
+        </div>
+        <p class="note-box"><strong>Could the store give training a head start?</strong> The fitted start used the first document tokens. A saved KVzip store can retain different positions in each head at lower precision. <a href="tiering-cartridges.html#warm-start">Our proposed experiment</a> tests whether reusing that selection shortens training at the same accuracy.</p>
+      </section>
+
+      <section class="part" id="infrastructure" aria-labelledby="infra-title">
+        <p class="eyebrow">03 / Shared infrastructure</p>
+        <h2 id="infra-title">Where cartridges fit in Learned Prefix Caches</h2>
+        <p>A cartridge carries a document. <a href="reasoncache.html">ReasonCACHE</a> carries reasoning patterns. Both use the <a href="learned_prefix_caches.html">Learned Prefix Cache</a> interface to describe keys and values that a compatible model can use before it reads a new prompt.</p>
+        <div class="architecture">
+          <div class="registry">
+            <a href="context-artifacts.html#architecture">Context artifact catalog →</a>
+            <p>Identify the version, check compatibility, store the tensors and restore them on demand.</p>
+          </div>
+          <div class="fork" aria-hidden="true"></div>
+          <div class="consumers">
+            <article>
+              <span class="tagline">Cartridges and reasoning prefixes</span>
+              <h3><a href="learned_prefix_caches.html">Learned Prefix Caches →</a></h3>
+              <p>Load per-layer keys and values. Check the model revision, head layout, precision and token positions. A compatible engine attaches the prefix for the new request.</p>
+            </article>
+            <article>
+              <span class="tagline">Memorilla and document vectors</span>
+              <h3><a href="context-artifacts.html#paths">Embedding-based memory →</a></h3>
+              <p>A memory reader combines stored vectors with the question to make soft tokens. The decoder processes those tokens to create its own keys and values.</p>
+            </article>
+          </div>
+          <p class="small">The shared catalog supports import and restore. Each model still needs its own integration. We tested cartridge loading in vLLM and verified Memorilla’s reader and decoder outputs in a separate experiment.</p>
+        </div>
+        <div class="path-links">
+          <a href="cartridges-ecosystem.html#tested">Which serving components have been tested?</a>
+          <a href="memorilla-vs-cartridges.html">Compare cartridges, Memorilla and retrieval →</a>
+        </div>
+      </section>
+
+      <section class="part" id="serving" aria-labelledby="serving-title">
+        <p class="eyebrow">04 / Serving and storage</p>
+        <h2 id="serving-title">Which documents earn a cartridge?</h2>
+        <p>For a support team using the same manual every day, start by measuring exact prefix reuse. If the manual keeps getting evicted, compare a compact store with a trained cartridge. Count how often people will reopen that version before the next update.</p>
+        <div class="guide">
+          <a href="tiering-cartridges.html"><strong>Plan GPU, RAM and SSD use</strong><span>Enter your repeat reads, size the decoded cache and estimate when training might pay back. The tiering policy is a proposal.</span></a>
+          <a href="cartridges_visualization.html#tab-vllm"><strong>Load a cartridge in vLLM</strong><span>Explore connector benchmarks, per-request routing, residency, validation and reproduction instructions.</span></a>
+          <a href="cartridge-asymmetric-quantization.html"><strong>Compress a shared prefix</strong><span>Keeping 16-bit keys and using 8-bit values cut raw KV bytes by 25% on our tested cartridges.</span></a>
+          <a href="mflashkv.html"><strong>Check the cost of restoring it</strong><span>Follow a selected store from disk to the decoder. Packed bytes can greatly understate GPU memory use.</span></a>
+          <a href="prefix-integrity-analysis.html"><strong>Verify prefix reuse</strong><span>Check whether the cache survives reuse correctly and whether the model still gives the expected answers.</span></a>
+          <a href="cartridges-ecosystem.html"><strong>Connect routing and storage</strong><span>Trace the proposed roles of vLLM, LMCache and KVCR, including the integration work still open.</span></a>
+        </div>
+      </section>
+
+      <section class="part" id="papers" aria-labelledby="papers-title">
+        <p class="eyebrow">05 / Foundations</p>
+        <h2 id="papers-title">From one document to a collection</h2>
+        <div class="duet lined">
+          <article>
+            <span class="tagline">Eyuboglu et al.</span>
+            <h3>Cartridges</h3>
+            <p>The original self-study method teaches a reusable prefix to answer questions about a corpus while the language model stays frozen.</p>
+            <div class="path-links">
+              <a href="https://arxiv.org/abs/2506.06266">arXiv 2506.06266</a>
+              <a href="https://podcast.do-not-panic.com/episodes/cartridge-efficient-in-context-learning-via-distillation/">Podcast</a>
+              <a href="cartridges_visualization.html">Experiments</a>
+            </div>
+          </article>
+          <article>
+            <span class="tagline">Hardalov et al.</span>
+            <h3>Cartridges at Scale</h3>
+            <p>The authors train cartridges together so they can share a request. Our <a href="cas.html#validated">LongHealth reproduction</a> evaluated isolated cartridges. The <a href="cas-extensions.html">follow-up tests</a> explored initialization and compression.</p>
+            <div class="path-links">
+              <a href="https://arxiv.org/abs/2606.04557">arXiv 2606.04557</a>
+              <a href="https://podcast.do-not-panic.com/episodes/training-modular-kv-caches-at-scale/">Podcast</a>
+              <a href="https://podcast.do-not-panic.com/viz/2026-06-15-training-modular-kv-caches-at-scale-382577.html">Visualization</a>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+    <footer class="site-footer page-width">
+      <a href="learned_prefix_caches.html">← Learned Prefix Caches</a>
+      <a href="context-artifacts.html">Context artifacts</a>
+      <a href="https://github.com/mcgrof/knlp/tree/main/research/cartridges_cas">Training code</a>
+      <a href="#main">Back to top ↑</a>
+    </footer>
+  </body>
+</html>

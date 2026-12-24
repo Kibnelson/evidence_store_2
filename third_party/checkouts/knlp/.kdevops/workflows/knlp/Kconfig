@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: copyleft-next-0.3.1
+#
+# knlp workflow Kconfig
+
+config KDEVOPS_USER_WORKFLOW_KNLP
+	bool "Enable the knlp ML research workflow"
+	default y
+	output yaml
+	help
+	  This enables the knlp (Kernel Natural Language Processing) workflow.
+	  knlp is a collaborative transformer architecture research project that
+	  applies Linux kernel development methodologies to machine learning
+	  experimentation and reproducibility.
+
+	  Repository: https://github.com/mcgrof/knlp
+
+if KDEVOPS_USER_WORKFLOW_KNLP
+
+menu "knlp ML research workflow configuration"
+
+config WORKFLOW_KNLP_GIT_URL
+	string "knlp git repository URL"
+	default "https://github.com/mcgrof/knlp.git"
+	output yaml
+	help
+	  The git repository URL for knlp.
+
+config WORKFLOW_KNLP_GIT_REF
+	string "knlp git reference (branch, tag, or commit)"
+	default "main"
+	output yaml
+	help
+	  The git reference to checkout.
+
+config WORKFLOW_KNLP_DATA_PATH
+	string "Path to install knlp"
+	default "/data/knlp"
+	output yaml
+	help
+	  The directory where knlp will be cloned and installed.
+
+config WORKFLOW_KNLP_KVTIDE
+	bool "Provision KVTide storage bench dependencies"
+	default n
+	output yaml
+	help
+	  Install the packages knlp's KVTide harness needs for its software
+	  NVMe-KV target and physical PCIe NVM comparison modes. The latter
+	  compares current xNVMe uPCIe and SPDK against Linux io_uring_cmd
+	  with ordinary, registered and blk_iobuf-premapped buffers.
+
+	  After bringup, on the node:
+	    cd <knlp data path>
+	    make defconfig-kvtide-ab && make
+
+config WORKFLOW_KNLP_KVTIDE_UPCIE_CUDA
+	bool "Install uPCIe GPU-memory DKMS modules"
+	depends on WORKFLOW_KNLP_KVTIDE
+	default n
+	output yaml
+	help
+	  Install the out-of-tree dmabuf-import and iommu-map-pa modules
+	  required by current xNVMe main for NVMe peer-to-peer reads into
+	  CUDA memory. The modules come from the configured uPCIe release.
+	  This does not install the NVIDIA driver or CUDA toolkit.
+
+config WORKFLOW_KNLP_KVTIDE_UPCIE_RELEASE
+	string "uPCIe release carrying the DKMS packages"
+	depends on WORKFLOW_KNLP_KVTIDE_UPCIE_CUDA
+	default "v0.8.0"
+	output yaml
+
+config WORKFLOW_KNLP_KVTIDE_UPCIE_DKMS_VERSION
+	string "uPCIe DKMS package version"
+	depends on WORKFLOW_KNLP_KVTIDE_UPCIE_CUDA
+	default "0.2.0"
+	output yaml
+
+config WORKFLOW_KNLP_LMCACHE_SNAPKV
+	bool "Provision the LMCache SnapKV reproduction"
+	default n
+	output yaml
+	help
+	  Build the KNLP LMCache SDK token-dropping environment. This installs
+	  the selected vLLM wheel, applies LMCache's query-tensor export patch,
+	  and builds LMCache from source. An NVIDIA GPU and matching CUDA toolkit
+	  must already be present on the target.
+
+config WORKFLOW_KNLP_LMCACHE_SNAPKV_RUN
+	bool "Run the SnapKV comparison during provisioning"
+	depends on WORKFLOW_KNLP_LMCACHE_SNAPKV
+	default n
+	output yaml
+	help
+	  Run the ten-prompt baseline-versus-SnapKV comparison after building.
+	  Leave disabled when provisioning an image for a later scheduled run.
+
+config WORKFLOW_KNLP_LMCACHE_SNAPKV_CUDA_DEVICES
+	string "CUDA devices for the SnapKV run"
+	depends on WORKFLOW_KNLP_LMCACHE_SNAPKV
+	default "0"
+	output yaml
+
+endmenu
+
+endif # KDEVOPS_USER_WORKFLOW_KNLP

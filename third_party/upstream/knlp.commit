@@ -1,0 +1,18 @@
+tree a98dfb86ddd6f4a04f2ddc93c165c6372bb45eae
+parent b4afbfe3b20524c5d1c0dfeb29eebaad91349b95
+author Luis Chamberlain <mcgrof@do-not-panic.com> 1797934487 -0800
+committer Luis Chamberlain <mcgrof@do-not-panic.com> 1797934487 -0800
+
+pia: Trace one pair of tokens across three replay paths
+
+Use the first new pair after a hit at token 384 to show where
+earlier cache history matters. The first group sees identical
+local inputs. Later groups consume global entries that can carry
+different values from earlier hits.
+
+Check the displayed values in a regression test. Clarify why
+isolating histories cannot restore exact prefill values or tell
+us whether the difference affects answer quality.
+
+Generated-by: OpenAI Codex (GPT-6)
+Signed-off-by: Luis Chamberlain <mcgrof@do-not-panic.com>

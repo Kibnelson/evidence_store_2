@@ -1,0 +1,222 @@
+# SPDX-License-Identifier: MIT
+
+menu "ResNet-50 Configuration"
+	depends on MODEL_RESNET50
+
+config RESNET50_DATASET
+	string "Dataset for ResNet-50"
+	default "cifar100"
+	help
+	  Dataset to use for training ResNet-50.
+	  Options: cifar100, imagenet
+	  
+	  cifar100: CIFAR-100 dataset (100 classes, 32x32 images resized to 224x224)
+	  imagenet: ImageNet dataset (1000 classes, 224x224 images)
+
+config RESNET50_DATA_DIR
+	string "Data directory path"
+	default "./data"
+	help
+	  Path to the dataset directory.
+	  For ImageNet, this should contain 'train' and 'val' subdirectories.
+
+config RESNET50_BATCH_SIZE
+	int "Batch size"
+	default 128 if RESNET50_DATASET = "cifar100"
+	default 256 if RESNET50_DATASET = "imagenet"
+	help
+	  Batch size for training.
+	  Recommended: 128 for CIFAR-100, 256 for ImageNet (adjust based on GPU memory)
+
+config RESNET50_LEARNING_RATE
+	string "Learning rate"
+	default "0.001" if OPTIMIZER_ADAMWPRUNE
+	default "0.1" if OPTIMIZER_SGD
+	help
+	  Initial learning rate for training.
+
+config RESNET50_EPOCHS
+	int "Number of epochs"
+	default 100 if RESNET50_DATASET = "cifar100"
+	default 90 if RESNET50_DATASET = "imagenet"
+	help
+	  Number of training epochs.
+
+config RESNET50_NUM_WORKERS
+	int "Number of data loading workers"
+	default 4
+	help
+	  Number of subprocesses for data loading.
+
+config RESNET50_LOG_INTERVAL
+	int "Logging interval (batches)"
+	default 10
+	help
+	  How many batches to wait before logging training status.
+
+config RESNET50_SAVE_MODEL
+	bool "Save best model"
+	default y
+	help
+	  Save the model with the best validation accuracy.
+
+config RESNET50_MONITOR_GPU
+	bool "Monitor GPU usage"
+	default y
+	help
+	  Enable GPU memory and utilization monitoring during training.
+
+menu "Image Tokenization (Experimental)"
+
+config RESNET50_ENABLE_TOKENIZER
+	bool "Enable PCA-based image tokenization"
+	default n
+	help
+	  Enable PCA-based tokenization for image inputs. Compresses
+	  images into principal component space before feeding to model.
+
+	  Benefits:
+	  - Dimensionality reduction (3072→256 for CIFAR-100)
+	  - Natural tiering hierarchy (by variance explained)
+	  - Potential regularization effect
+
+	  Requires fitting PCA on training data before use.
+
+choice
+	prompt "Tokenizer type"
+	default RESNET50_TOKENIZER_PCA
+	depends on RESNET50_ENABLE_TOKENIZER
+	help
+	  Choose tokenization strategy.
+
+config RESNET50_TOKENIZER_PCA
+	bool "PCA tokenizer"
+	help
+	  Simple PCA-based tokenization. Projects images into
+	  principal component space and tiers by variance explained.
+
+	  Fast, simple, effective for image classification.
+
+config RESNET50_TOKENIZER_SPLINE_PCA
+	bool "Spline-PCA tokenizer"
+	help
+	  Advanced tokenization with spline trajectory compression.
+	  Tracks how PCA components evolve during training and fits
+	  cubic splines to trajectories.
+
+	  Enables:
+	  - Temporal tiering (by component update frequency)
+	  - Trajectory compression (splines vs full history)
+	  - Online learning (update control points)
+
+	  Slower but more sophisticated than basic PCA.
+
+endchoice
+
+config RESNET50_TOKENIZER_METHOD
+	string
+	default "none" if !RESNET50_ENABLE_TOKENIZER
+	default "pca" if RESNET50_TOKENIZER_PCA
+	default "spline-pca" if RESNET50_TOKENIZER_SPLINE_PCA
+
+config RESNET50_PCA_COMPONENTS
+	int "Number of PCA components"
+	default 256
+	range 32 3072
+	depends on RESNET50_ENABLE_TOKENIZER
+	help
+	  Number of principal components to keep. For CIFAR-100 (3072 dims):
+	  - 128 components: High compression, ~12x reduction
+	  - 256 components: Medium compression, ~12x reduction
+	  - 512 components: Low compression, ~6x reduction
+
+	  Lower values = more compression but potential quality loss.
+	  Higher values = less compression but better quality.
+
+config RESNET50_PCA_WHITEN
+	bool "Enable PCA whitening"
+	default n
+	depends on RESNET50_ENABLE_TOKENIZER
+	help
+	  Normalize PCA components by their variance. Makes all
+	  components have unit variance, which can help with
+	  optimization but removes natural importance hierarchy.
+
+	  Usually not needed for tiering (we want variance hierarchy).
+
+config RESNET50_SPLINE_CONTROL_POINTS
+	int "Number of spline control points"
+	default 8
+	range 4 32
+	depends on RESNET50_TOKENIZER_SPLINE_PCA
+	help
+	  Number of control points for cubic spline fitting of
+	  component trajectories. More points = better fit but
+	  less compression.
+
+	  For typical training:
+	  - 4 points: High compression, smooth approximation
+	  - 8 points: Balanced (recommended)
+	  - 16 points: Low compression, detailed trajectory
+
+config RESNET50_TOKENIZER_SAVE_PATH
+	string "Tokenizer save path"
+	default "resnet50_tokenizer.pkl"
+	depends on RESNET50_ENABLE_TOKENIZER
+	help
+	  Path to save fitted tokenizer for later use.
+
+endmenu
+
+config RESNET50_PRUNING_START_EPOCH
+	int "Pruning start epoch"
+	default 10
+	depends on !PRUNING_NONE
+	help
+	  Epoch to start pruning (gradual ramp-up).
+
+config RESNET50_PRUNING_END_EPOCH
+	int "Pruning end epoch"
+	default 80 if RESNET50_DATASET = "cifar100"
+	default 70 if RESNET50_DATASET = "imagenet"
+	depends on !PRUNING_NONE
+	help
+	  Epoch to reach target sparsity.
+
+config RESNET50_MAX_TIME
+	int "Maximum training time in seconds (0 = no limit)"
+	default 0
+	help
+	  Maximum wall-clock training time in seconds. Training stops
+	  when this time limit is reached, regardless of epochs completed.
+
+	  Set to 0 for no time limit (train for RESNET50_EPOCHS).
+
+	  Time-based training enables fair "compute budget" comparisons
+	  across different methods with varying iteration speeds.
+
+menu "AdamWPrune Variants"
+
+config RESNET50_ADAMWPRUNE_VARIANT_BITTER0
+	bool "Enable bitter0 variant (original state-based)"
+	default y
+	help
+	  Original state-based pruning algorithm using Adam optimizer
+	  states. This is the baseline state pruning method.
+
+config RESNET50_ADAMWPRUNE_VARIANT_BITTER7
+	bool "Enable bitter7 variant (variance-based)"
+	default n
+	help
+	  Variance-based pruning using Adam second moment (exp_avg_sq).
+	  Achieves 15.6% better perplexity than magnitude baseline on
+	  GPT-2 transformers (37.28 vs 44.15 PPL).
+
+config RESNET50_ADAMWPRUNE_DEFAULT_VARIANT
+	string "Default AdamWPrune variant"
+	default "bitter0" if RESNET50_ADAMWPRUNE_VARIANT_BITTER0
+	default "bitter7" if RESNET50_ADAMWPRUNE_VARIANT_BITTER7
+
+endmenu
+
+endmenu

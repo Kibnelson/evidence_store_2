@@ -1,0 +1,348 @@
+# SPDX-License-Identifier: MIT
+menu "CS312 tutorial: empirical machine learning on a small decoder"
+
+config KNLP_CS312
+	bool "Enable the CS312 deep-learning-alchemy tutorial lane"
+	default n
+	help
+	  Run the Stanford CS312 "Deep Learning Alchemy" assignment sweeps
+	  on the course's small Llama-style decoder (the d8 model organism:
+	  8 layers, hidden 512, about 35M parameters, 614M training tokens).
+	  The course code is an external checkout pinned by revision; knlp
+	  ships only the sweep planner, launcher glue and report.
+
+if KNLP_CS312
+
+config KNLP_CS312_ASSIGNMENTS_DIR
+	string "Checkout directory for the course repository"
+	default "~/.cache/knlp/cs312/assignments"
+	help
+	  Where the course repository is cloned and its uv environment is
+	  built. A leading ~ expands to the home directory. The directory is
+	  created by make cs312-fetch when missing.
+
+config KNLP_CS312_ASSIGNMENTS_URL
+	string "Course repository URL"
+	default "https://github.com/deep-learning-alchemy/assignments.git"
+
+config KNLP_CS312_ASSIGNMENTS_REV
+	string "Pinned course repository commit"
+	default "4350166ac1cedba0222a3124a2a2a54b65fb635d"
+	help
+	  The exact commit that the plan was written against. The runner
+	  checks the checkout out at this commit and refuses to launch when
+	  the head differs.
+
+choice
+	prompt "Assignment problem"
+	default KNLP_CS312_PROBLEM_P1A
+
+config KNLP_CS312_PROBLEM_P1A
+	bool "Problem 1(a): one hyperparameter at a time on a log grid"
+	help
+	  Vary warmup, learning rate, batch size and weight decay one at a
+	  time around the d8 defaults. Each axis is a log-spaced grid with
+	  the configured base and number of steps. The training horizon
+	  stays fixed, so every run is compute matched.
+
+config KNLP_CS312_PROBLEM_P1B
+	bool "Problem 1(b): pairs of hyperparameters that co-vary"
+	help
+	  Move two hyperparameters at once on the same grid as problem
+	  1(a) and read whether they compensate. The single-axis cells and
+	  the baseline are taken from a finished 1(a) output directory
+	  (KNLP_CS312_REFERENCE_OUTPUT) instead of being rerun. Two baseline
+	  repeats at new paired seeds give the noise floor.
+
+config KNLP_CS312_PROBLEM_P1C
+	bool "1(c) scheduler: rank schedule and warmup cells"
+	help
+	  Answer the scheduler question: from the standard d8 recipe with a
+	  raised peak learning rate and weight decay, change only the
+	  learning-rate schedule and its warmup, then rank the cells by
+	  final validation loss. Compute matched, like every other problem.
+
+config KNLP_CS312_PROBLEM_P2
+	bool "2 scaling-law reliability: variants across a depth ladder"
+	help
+	  Train several recipe variants across the depth ladder at a fixed
+	  token budget and test whether each curve's power-law fit predicts
+	  the held-out large depths.
+
+config KNLP_CS312_PROBLEM_KVQ
+	bool "KV-cache quantization-aware training (precision lane)"
+	help
+	  Fake-quantize the K and V attention activations (the cache
+	  contents) on every step with a straight-through gradient, so the
+	  model trains to tolerate a quantized cache. The frontier crosses a
+	  K/V bit-width ladder with granularity (per-token, per-tensor) and
+	  qk_norm (on, off) to find where quantization breaks d8; the sweep
+	  then varies warmup, learning rate and weight decay at that stress
+	  cell. This is original knlp R&D, not the handout's 1(c).
+
+endchoice
+
+config KNLP_CS312_P1B_PAIRS
+	string "Pairs to test, comma separated as first:second"
+	default "learning_rate:batch_size,learning_rate:weight_decay,learning_rate:warmup_percent,batch_size:warmup_percent,batch_size:weight_decay,weight_decay:warmup_percent"
+	depends on KNLP_CS312_PROBLEM_P1B
+
+config KNLP_CS312_P1B_FULL_CORNERS
+	bool "Run the plain 2x2 corners for every pair"
+	default n
+	depends on KNLP_CS312_PROBLEM_P1B
+	help
+	  Off, the planner uses a trimmed design: more cells on the pairs
+	  where theory predicts compensation, including two outer-ring
+	  cells for batch 256 and learning rate 0.027, and two control
+	  cells on the expected weak pairs. On, every pair gets the four
+	  corners one step from the baseline.
+
+config KNLP_CS312_P1B_SEED_REPEATS
+	int "Baseline repeats at new paired model and data seeds"
+	default 2
+	range 0 8
+	depends on KNLP_CS312_PROBLEM_P1B
+
+config KNLP_CS312_REFERENCE_OUTPUT
+	string "Output directory of a finished plan whose cells this plan reuses"
+	default ""
+	help
+	  For problem 1(b), the problem 1(a) output directory. Its
+	  results.json supplies the baseline and single-axis cells to the
+	  pair tables; run make cs312-collect there first.
+
+if KNLP_CS312_PROBLEM_KVQ
+
+config KNLP_CS312_KVQ_FRONTIER_LEVELS
+	string "K/V bit-width ladder for the frontier, comma separated"
+	default "K4V16,K4V4,K2V2"
+	help
+	  Each label is K<bits>V<bits>. 16 is no quant, 8 is fp8 e4m3, and 4,
+	  3 or 2 are symmetric integer grids. K4V16 isolates key fragility,
+	  K2V2 is the aggressive floor.
+
+config KNLP_CS312_KVQ_GRANS
+	string "Quantization granularities to cross, comma separated"
+	default "per_token,per_tensor"
+
+config KNLP_CS312_KVQ_QKNORM
+	string "qk_norm settings to cross (on, off)"
+	default "on,off"
+
+config KNLP_CS312_KVQ_PHASE
+	string "Phase: frontier, sweep, or both"
+	default "frontier"
+
+config KNLP_CS312_KVQ_STRESS
+	string "Stress cell for the sweep as level:gran:qk, e.g. K4V4:per_tensor:off"
+	default ""
+
+config KNLP_CS312_KVQ_HP_WARMUP
+	string "Warmup fractions for the sweep, comma separated"
+	default "0.03,0.09"
+
+config KNLP_CS312_KVQ_HP_LR
+	string "Peak learning rates for the sweep, comma separated"
+	default "0.001,0.009"
+
+config KNLP_CS312_KVQ_HP_WD
+	string "Weight decays for the sweep, comma separated"
+	default "0.3,0.9"
+
+config KNLP_CS312_KVQ_SEED_REPEATS
+	int "Baseline-recipe seed repeats at the stress cell"
+	default 2
+	range 0 8
+
+config KNLP_CS312_KVQ_POSTHOC
+	string "Path to a step-0 eval-only JSON for the post-hoc comparison"
+	default ""
+
+endif
+
+config KNLP_CS312_P1A_BASE
+	string "Log-grid multiplier for learning rate, weight decay and warmup"
+	default "3"
+	depends on KNLP_CS312_PROBLEM_P1A
+	help
+	  Successive grid points differ by this factor. The handout
+	  suggests 3.
+
+config KNLP_CS312_P1A_BATCH_BASE
+	string "Log-grid multiplier for batch size"
+	default "2"
+	depends on KNLP_CS312_PROBLEM_P1A
+	help
+	  Batch sizes must be integers, and the course launcher expects
+	  gradient accumulation above 256 sequences. The default of 2 gives
+	  16, 32, 64, 128 and 256 with five steps. Set 3 for 7, 21, 64,
+	  192 and 576.
+
+config KNLP_CS312_P1A_STEPS
+	int "Grid points per axis, including the default"
+	default 5
+	range 2 9
+	depends on KNLP_CS312_PROBLEM_P1A
+	help
+	  An odd count centres the grid on the default. The default point
+	  is shared by every axis, so five steps on four axes give 17 runs.
+
+config KNLP_CS312_P1A_AXES
+	string "Axes to sweep, comma separated"
+	default "warmup_percent,learning_rate,batch_size,weight_decay"
+	depends on KNLP_CS312_PROBLEM_P1A
+
+config KNLP_CS312_DEPTH
+	int "Model depth from the built-in d4 to d18 ladder"
+	default 8
+	range 4 18
+	help
+	  Depth sets every other dimension: hidden size is 64 times depth,
+	  one head per 64 hidden units, MLP width 3.5 times hidden.
+
+config KNLP_CS312_NUM_TRAIN_SEQUENCES
+	int "Training sequences of 1024 tokens per run"
+	default 600000
+	help
+	  600,000 sequences is the course default, 614.4M tokens. Smaller
+	  values give a quick rehearsal; they are not the course recipe.
+
+choice
+	prompt "Execution backend"
+	default KNLP_CS312_BACKEND_MODAL
+
+config KNLP_CS312_BACKEND_MODAL
+	bool "Modal serverless GPUs through the course launcher"
+	help
+	  Runs every configuration as its own detached Modal function, as
+	  the course does. Needs a Modal account, the course data on a
+	  Modal Volume (make cs312-data) and a W&B secret named
+	  dl-alchemy-wandb in the selected environment.
+
+config KNLP_CS312_BACKEND_LOCAL
+	bool "One local GPU, runs executed in sequence"
+	help
+	  Runs each configuration in a fresh process on the visible GPU.
+	  Needs the course data downloaded locally (make cs312-data). Each
+	  finished run leaves a receipt, so an interrupted sweep resumes.
+
+endchoice
+
+config KNLP_CS312_MODAL_GPU
+	string "Modal GPU type"
+	default "H100"
+	depends on KNLP_CS312_BACKEND_MODAL
+
+config KNLP_CS312_MODAL_ENVIRONMENT
+	string "Modal environment holding the data volume and secrets"
+	default "main"
+	depends on KNLP_CS312_BACKEND_MODAL
+
+config KNLP_CS312_MODAL_MAX_PARALLEL
+	int "Maximum concurrent Modal containers (0 means one per run)"
+	default 0
+	depends on KNLP_CS312_BACKEND_MODAL
+
+config KNLP_CS312_MODAL_EXTRA_SECRETS
+	string "Extra Modal secrets to mount, comma separated"
+	default "cs312-torch-alloc"
+	depends on KNLP_CS312_BACKEND_MODAL
+	help
+	  Names of Modal secrets whose variables the training container
+	  receives, through the course launcher's own secrets hook. The
+	  default expects a secret carrying
+	  PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: batch 256 at
+	  d8 sits within a few GiB of an 80 GiB card and can fail its first
+	  backward pass with the default allocator, and a failed input then
+	  poisons the compiled state of the container that Modal reuses for
+	  the next inputs. Create it once with
+	  modal secret create cs312-torch-alloc
+	  PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True. Empty disables.
+
+config KNLP_CS312_LOCAL_PARALLEL
+	int "Concurrent training processes on the local GPU"
+	default 1
+	range 1 8
+	depends on KNLP_CS312_BACKEND_LOCAL
+
+config KNLP_CS312_PYTHON
+	string "Interpreter for the course code (empty uses uv run)"
+	default ""
+	help
+	  Leave empty to let uv build and use the course's pinned
+	  environment. Set an explicit interpreter when the pinned CUDA
+	  wheels do not fit the machine, for example a ROCm PyTorch venv.
+
+config KNLP_CS312_SCRATCH_ROOT
+	string "Local scratch root for data and checkpoints (empty uses ~/dl_alchemy)"
+	default ""
+
+config KNLP_CS312_TORCH_COMPILE_MODE
+	string "torch.compile mode override (empty keeps the course default)"
+	default ""
+
+config KNLP_CS312_NUM_EVALS
+	int "Validation evaluations per run (0 keeps the course default of 100)"
+	default 0
+	range 0 1000
+	help
+	  The course evaluates 100 times per run, which on a short rehearsal
+	  means every step. Set a small count for throughput probes. It does
+	  not change the training trajectory or the plan digest.
+
+config KNLP_CS312_WANDB_ONLINE
+	bool "Log runs to Weights & Biases"
+	default y
+
+config KNLP_CS312_WANDB_ENTITY
+	string "W&B entity (empty uses the account default)"
+	default ""
+
+config KNLP_CS312_WANDB_PROJECT
+	string "W&B project"
+	default "cs312"
+
+config KNLP_CS312_RUN_SUFFIX
+	string "Run-name suffix (empty uses the backend name)"
+	default ""
+	help
+	  Appended to every run name and added as a W&B tag, so the same
+	  plan executed on two backends stays distinguishable.
+
+config KNLP_CS312_OUTPUT
+	string "Output directory for the plan, receipts and report"
+	default "results/cs312-problem-1"
+
+endif
+endmenu
+
+if KNLP_CS312_PROBLEM_P1C
+
+config KNLP_CS312_P1C_LR
+	string "1(c) peak learning rate"
+	default "0.009"
+
+config KNLP_CS312_P1C_WD
+	string "1(c) weight decay"
+	default "1.0"
+
+config KNLP_CS312_P1C_CELLS
+	string "1(c) cells, comma separated <lr_schedule>:<warmup_percent>"
+	default "wsd0.2:0.0,wsd0.2:0.2,linear:0.1"
+	help
+	  Each cell is one run, labelled A, B, C in the order given.
+
+endif
+
+if KNLP_CS312_PROBLEM_P2
+
+config KNLP_CS312_P2_DEPTHS
+	string "2 depths to train, comma separated"
+	default "4,5,6,7"
+
+config KNLP_CS312_P2_VARIANTS
+	string "2 variants, comma separated name=<lr>:<schedule>:<dropout>"
+	default "baseline=0.003:linear:0.0,constant=0.003:constant:0.0,dropout0.2=0.003:linear:0.2,lr0.03=0.03:linear:0.0"
+
+endif

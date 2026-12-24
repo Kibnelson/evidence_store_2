@@ -1,0 +1,565 @@
+# SPDX-License-Identifier: MIT
+#
+# KVTide -- portable, vendor-neutral tiered KV-cache I/O harness.
+#
+# Every experimental knob lives here so nothing is buried in shell
+# constants; the stage scripts under tools/reproduce/kvtide/ source the
+# generated .config and never hard-code experiment policy.
+
+menu "KVTide storage bench harness"
+
+config KVTIDE
+	bool "Enable the KVTide storage bench harness"
+	default n
+	help
+	  Select either a software NVMe-KV comparison or a physical NVM
+	  read-path comparison. The software mode exports the SPDK
+	  kvmalloc KV bdev over loopback NVMe-oF/TCP, then compares the
+	  SPDK kernel-bypass and xNVMe io_uring_cmd initiators. It needs
+	  no KV hardware and runs in a QEMU guest.
+
+	  The physical mode compares current xNVMe uPCIe, current SPDK,
+	  Linux io_uring_cmd, ordinary registered buffers and the
+	  blk_iobuf premapped-buffer path on the same unused NVMe
+	  controllers. It records the exact source revisions and runs
+	  both the published AISIO command-rate profile and an explicitly
+	  synthetic small-to-large read sweep. Matching or beating SPDK
+	  is the goal under evaluation, not a result claimed by KVTide.
+
+	  Off by default so it never perturbs existing knlp defconfigs
+	  or make check.
+
+if KVTIDE
+
+choice
+	prompt "Benchmark mode"
+	default KVTIDE_MODE_KV
+
+config KVTIDE_MODE_KV
+	bool "Software NVMe-KV target over loopback TCP"
+	help
+	  Run the original KVTide comparison against the SPDK software
+	  NVMe-KV target. This mode needs no physical NVMe device.
+
+config KVTIDE_MODE_PCIE
+	bool "Physical PCIe NVM read-path comparison"
+	help
+	  Compare xNVMe uPCIe, SPDK, the Linux NVMe driver and the
+	  blk_iobuf premapped-buffer path on the same unused physical
+	  NVMe namespaces. This mode encodes the request size, queue depth
+	  and thread controls from the published AISIO synthetic test and
+	  tests whether the kernel path can match or beat SPDK across small
+	  and large reads. Hardware parity remains a separate requirement.
+
+	  The mode performs read-only I/O, but it detaches and reattaches
+	  the selected PCI devices. It therefore requires an explicit
+	  rebind opt-in and refuses mounted, swap-backed or held devices.
+
+endchoice
+
+choice
+	prompt "Initiator selection"
+	depends on KVTIDE_MODE_KV
+	default KVTIDE_INITIATOR_BOTH
+	help
+	  Which initiator(s) to build and bench against the target.
+
+config KVTIDE_INITIATOR_SPDK
+	bool "SPDK userspace initiator (kernel-bypass)"
+	help
+	  Only spdk_nvme_perf in KV mode, connecting straight to the
+	  NVMe-oF/TCP target from userspace.
+
+config KVTIDE_INITIATOR_XNVME
+	bool "xNVMe io_uring_cmd initiator (kernel nvme-tcp)"
+	help
+	  Only the xNVMe path: the kernel nvme-tcp host attaches the
+	  target as a KV namespace char device (/dev/ngXnY) and
+	  xnvme_kv_perf drives it with io_uring passthrough commands.
+
+config KVTIDE_INITIATOR_BOTH
+	bool "Both initiators (A/B bake-off)"
+	help
+	  Build and bench both initiators against the same target with
+	  the same matrix and CPU accounting. Every cell lands in the
+	  same CSV tagged by initiator, so the A/B comparison is one
+	  sort away.
+
+endchoice
+
+config KVTIDE_SPDK
+	bool
+	default y if KVTIDE_INITIATOR_SPDK || KVTIDE_INITIATOR_BOTH
+
+config KVTIDE_XNVME
+	bool
+	default y if KVTIDE_INITIATOR_XNVME || KVTIDE_INITIATOR_BOTH
+
+config KVTIDE_URING_FIXED
+	bool "Add the pool-backed fixed-buffer initiator arm"
+	depends on KVTIDE_MODE_KV
+	default n
+	help
+	  Bench a third kernel-path arm: raw io_uring NVMe passthrough
+	  whose I/O buffers are allocated from the device queue's
+	  blk_iobuf pool (IORING_REGISTER_BUFFERS_ALLOC_FOR_FILE) and
+	  submitted with IORING_URING_CMD_FIXED. This is the pool's
+	  designed data path -- deterministic folio-backed buffers,
+	  zero-copy, no bounce -- measured against the plain
+	  malloc-buffer xNVMe arm on the same matrix.
+
+	  Requires a kernel with the blk_iobuf pool and the op-38
+	  registration (the default KVTIDE_LINUX branch), and a pool
+	  on the target's queue (see KVTIDE_IOBUF_FORCE_ORDER).
+
+config KVTIDE_IOBUF_FORCE_ORDER
+	int "blk_iobuf pool force order for the target queue"
+	depends on KVTIDE_URING_FIXED
+	default 4
+	range -1 10
+	help
+	  Written to /sys/module/blk_iobuf/parameters/iobuf_pool_force_
+	  order before the nvme-tcp attach, so the fabric KV namespace
+	  queue gets a pool at this folio order regardless of device
+	  geometry (pools are created at limits-commit time). -1 keeps
+	  auto geometry (typically no pool on plain 4K devices), 0
+	  disables pools, N forces order N (4 = 64 KiB folios, matching
+	  the default large value size).
+
+menu "Physical PCIe NVM comparison"
+	depends on KVTIDE_MODE_PCIE
+
+config KVTIDE_PCIE_BDFS
+	string "Disposable NVMe controller PCI addresses"
+	default ""
+	help
+	  Space-separated domain:bus:device.function addresses. Every
+	  controller must expose the configured namespace and must be
+	  safe to detach from the kernel. The benchmark refuses to run
+	  when this list is empty.
+
+config KVTIDE_PCIE_NSID
+	int "Namespace identifier on each controller"
+	default 1
+	range 1 2147483647
+
+config KVTIDE_PCIE_ALLOW_REBIND
+	bool "Allow KVTide to rebind the listed PCI devices"
+	default n
+	help
+	  Confirm that every controller in KVTIDE_PCIE_BDFS is disposable.
+	  KVTide still checks mounts, swap and block-device holders before
+	  detaching a kernel-owned controller. Never enable this for an OS
+	  or data device.
+
+choice
+	prompt "Userspace driver"
+	default KVTIDE_PCIE_DRIVER_VFIO
+
+config KVTIDE_PCIE_DRIVER_VFIO
+	bool "vfio-pci with a translating IOMMU"
+	help
+	  Use the same IOMMU-enabled boot for the userspace and kernel
+	  comparison. Current xNVMe uPCIe supports host and CUDA buffers
+	  through vfio-pci. The CUDA path additionally needs uPCIe's
+	  iommu-map-pa module to map GPU memory into each controller domain.
+
+config KVTIDE_PCIE_XNVME_VFIO_MODE
+	string "xNVMe VFIO transport"
+	default "auto"
+	depends on KVTIDE_PCIE_DRIVER_VFIO
+	help
+	  Pass auto, type1 or iommufd to current xNVMe uPCIe. Auto lets
+	  xNVMe select a transport. Use type1 when a host exposes vfio
+	  device cdevs but its iommufd path cannot initialize. KVTide
+	  records this choice with the result.
+
+config KVTIDE_PCIE_DRIVER_UIO
+	bool "uio_pci_generic with the IOMMU disabled"
+	help
+	  Match the published AISIO uPCIe and uPCIe-CUDA environment.
+	  Premapping cannot retain an I/O virtual address in this boot, so
+	  collect the premapped comparison in a separate vfio-pci run.
+
+endchoice
+
+config KVTIDE_PCIE_UPCIE
+	bool "Run xNVMe uPCIe host-memory arm"
+	default y
+
+config KVTIDE_PCIE_SPDK
+	bool "Run latest standalone SPDK arm"
+	default y
+
+config KVTIDE_PCIE_LINUX
+	bool "Run Linux io_uring_cmd arm"
+	default y
+
+config KVTIDE_PCIE_FIXED
+	bool "Run Linux registered-buffer arm"
+	default y
+	depends on KVTIDE_PCIE_LINUX
+
+config KVTIDE_PCIE_PREMAP
+	bool "Run Linux blk_iobuf premapped-buffer arm"
+	default y
+	depends on KVTIDE_PCIE_LINUX && KVTIDE_PCIE_DRIVER_VFIO
+
+config KVTIDE_PCIE_IOBUF_ORDER
+	int "Premapped pool folio order"
+	default 9
+	range 0 10
+	depends on KVTIDE_PCIE_PREMAP
+	help
+	  Configure 2 MiB pool folios by default on a 4 KiB-page machine.
+	  Set this lower than the kernel's MAX_PAGE_ORDER and no larger
+	  than the largest useful command on the selected NVMe devices.
+
+config KVTIDE_PCIE_IOBUF_FOLIOS
+	int "Premapped pool folios per controller"
+	default 64
+	range 1 1048576
+	depends on KVTIDE_PCIE_PREMAP
+
+config KVTIDE_PCIE_UPCIE_CUDA
+	bool "Run xNVMe uPCIe-CUDA host-initiated arm"
+	default n
+	depends on KVTIDE_PCIE_UPCIE
+	help
+	  Put read buffers in CUDA device memory while the host submits
+	  and completes the NVMe commands. This requires a compatible GPU,
+	  CUDA, peer-to-peer PCIe topology and uPCIe's dma-buf import module.
+	  The vfio-pci configuration also needs iommu-map-pa. This is
+	  distinct from xnvmeperf cuda-run, where GPU threads initiate the
+	  commands.
+
+config KVTIDE_PCIE_GPU_ID
+	int "CUDA GPU ordinal"
+	default 0
+	range 0 1024
+	depends on KVTIDE_PCIE_UPCIE_CUDA
+
+config KVTIDE_PCIE_XNVME_GIT
+	string "xNVMe git URL"
+	default "https://github.com/xnvme/xnvme.git"
+
+config KVTIDE_PCIE_XNVME_REF
+	string "xNVMe branch or ref"
+	default "main"
+	help
+	  Resolve this ref when KVTide fetches the source and record the
+	  resulting commit in the run metadata. The default therefore
+	  tests current xNVMe main without losing result reproducibility.
+
+config KVTIDE_PCIE_SPDK_GIT
+	string "SPDK git URL"
+	default "https://github.com/spdk/spdk.git"
+
+config KVTIDE_PCIE_SPDK_REF
+	string "SPDK branch or ref"
+	default "master"
+	help
+	  Resolve this ref when KVTide fetches the source and record the
+	  resulting commit in the run metadata. This standalone SPDK tree
+	  supplies the latest spdk_nvme_perf comparison arm.
+
+config KVTIDE_PCIE_PROFILES
+	string "Workload profiles to run"
+	default "aisio kv"
+	help
+	  The aisio profile reproduces the published synthetic command-rate
+	  workload controls. The kv profile sweeps the transition from small
+	  requests into the sizes where DMA mapping and command splitting
+	  matter. Neither profile is labeled as a production trace.
+
+config KVTIDE_PCIE_AISIO_SIZES
+	string "AISIO profile read sizes in bytes"
+	default "512 4096 8192"
+
+config KVTIDE_PCIE_AISIO_QDS
+	string "AISIO profile queue depths"
+	default "128"
+
+config KVTIDE_PCIE_AISIO_THREADS
+	string "AISIO profile CPU thread counts"
+	default "1 2 3 4"
+
+config KVTIDE_PCIE_KV_SIZES
+	string "KV crossover profile read sizes in bytes"
+	default "4096 16384 32768 65536 131072 1048576 2097152"
+
+config KVTIDE_PCIE_KV_QDS
+	string "KV crossover profile queue depths"
+	default "1 16 64 128"
+
+config KVTIDE_PCIE_KV_THREADS
+	string "KV crossover profile CPU thread counts"
+	default "1"
+
+config KVTIDE_PCIE_CPUS
+	string "Ordered logical CPUs available to initiators"
+	default "4 5 6 7"
+	help
+	  A thread-count cell uses the first N CPUs from this list. Keep
+	  them local to the tested NVMe devices and outside housekeeping
+	  work where possible.
+
+config KVTIDE_PCIE_NQUEUES
+	int "I/O queues per controller"
+	default 1
+	range 1 1024
+	help
+	  Keep this at one when comparing the fixed and premap arms. Their
+	  companion tool currently creates one queue per controller. Increase
+	  it only for a userspace-versus-xNVMe Linux comparison.
+
+config KVTIDE_PCIE_SECS
+	int "Measured seconds per cell"
+	default 10
+	range 1 86400
+
+config KVTIDE_PCIE_WARMUPS
+	int "Warm-up runs per cell"
+	default 1
+	range 0 100
+
+config KVTIDE_PCIE_REPS
+	int "Recorded repetitions per cell"
+	default 5
+	range 1 100
+
+config KVTIDE_PCIE_HUGEPAGES
+	int "Number of 2 MiB hugepages for userspace drivers"
+	default 5120
+	help
+	  Reserve 10 GiB by default, matching the published AISIO setup.
+	  Reduce this for a smaller device count after checking the heap
+	  requirement printed by xnvmeperf.
+
+endmenu
+
+menu "Sources and output"
+
+config KVTIDE_SRC_DIR
+	string "Source and build directory"
+	default "/data/kvtide"
+	help
+	  Where KVTide clones and builds the selected software stacks and
+	  where results land. The default matches the kdevops data disk;
+	  point it anywhere writable on other hosts. Use a path without
+	  spaces.
+
+if KVTIDE_MODE_KV
+
+config KVTIDE_SPDK_GIT
+	string "SPDK git URL"
+	default "https://review.spdk.io/spdk/spdk"
+	help
+	  The SPDK KV command set target stack (bdev/kvmalloc, nvmf KV
+	  namespace support, spdk_nvme_perf KV mode) is in review on
+	  SPDK Gerrit; a single change ref carries the whole stack plus
+	  its base.
+
+config KVTIDE_SPDK_REF
+	string "SPDK ref to fetch"
+	default "refs/changes/07/28307/12"
+	help
+	  Gerrit change ref for the KV target stack. Patchset 12 is the
+	  pinned, validated one; newer patchsets may exist. The ref is
+	  fetched directly into FETCH_HEAD, no full clone needed.
+
+config KVTIDE_SPDK_LOCAL_FIXES
+	bool "Apply local SPDK build fixes"
+	default y
+	help
+	  Apply tools/reproduce/kvtide/patches/spdk-kv-stack-local-fixes
+	  .patch: a GCC 15 / AVX10 probe fix in mk/spdk.common.mk, an
+	  rpc_autogen decoder-name collision fix in the kvmalloc RPCs,
+	  and the matching CLI/lint updates. Without it the stack does
+	  not build on current toolchains.
+
+config KVTIDE_XNVME_GIT
+	string "xNVMe git URL"
+	default "https://github.com/xnvme/xnvme.git"
+
+config KVTIDE_XNVME_REF
+	string "xNVMe ref to check out"
+	default "a5bf2a654ca038b246ed2fc9a64d81556a510ff6"
+	help
+	  Pinned upstream commit (v0.7.5-era master) validated with the
+	  io_uring_cmd backend. A branch name works too but loses
+	  bit-exact reproducibility.
+
+config KVTIDE_NIXL
+	bool "Also build the NIXL XNVME_KV plugin and run its tests"
+	default n
+	help
+	  Fetch and build NIXL with the XNVME_KV storage plugin (an
+	  NVMe-KV backend over xNVMe io_uring_cmd), run its mock-device
+	  unit tests, and run its hardware integration test against the
+	  KVTide target device. This validates a full transfer-library
+	  data path on top of the same target the perf initiators use.
+
+config KVTIDE_NIXL_GIT
+	string "NIXL git URL"
+	depends on KVTIDE_NIXL
+	default "https://github.com/mcgrof/nixl.git"
+
+config KVTIDE_NIXL_REF
+	string "NIXL branch or ref"
+	depends on KVTIDE_NIXL
+	default "20260717-xnvme-kv"
+	help
+	  Branch carrying the XNVME_KV plugin series (scaffolding and
+	  device layer, async data path, unit and integration tests,
+	  docs and focused benchmark).
+
+endif
+
+endmenu
+
+menu "Target"
+	depends on KVTIDE_MODE_KV
+
+config KVTIDE_TARGET_ADDR
+	string "Target listen address"
+	default "127.0.0.1"
+
+config KVTIDE_TARGET_PORT
+	string "Target listen port"
+	default "4420"
+
+config KVTIDE_TARGET_NQN
+	string "Target subsystem NQN"
+	default "nqn.2016-06.io.spdk:cnode_kv"
+
+config KVTIDE_TARGET_CORE_MASK
+	string "Target reactor core mask"
+	default "0x3"
+	help
+	  Cores the SPDK target busy-polls on. These cores are excluded
+	  from initiator CPU accounting in the bench; keep the mask and
+	  the bench pin (KVTIDE_BENCH_INIT_CORE) disjoint.
+
+config KVTIDE_HUGEPAGES
+	int "Number of 2 MiB hugepages for the target"
+	default 1024
+	help
+	  Written to /proc/sys/vm/nr_hugepages before target start. The
+	  default reserves 2 GiB. KVTide never runs SPDK setup.sh and
+	  never rebinds PCI devices; local NVMe stays kernel-owned.
+
+config KVTIDE_TARGET_INCAPSULE
+	int "Transport in-capsule data size in bytes"
+	default 8192
+	help
+	  Passed to nvmf_create_transport -u. Writes no larger than
+	  this ride in the command capsule; larger ones go through the
+	  solicited-write (R2T) round trip on the kernel nvme-tcp path.
+	  This is exactly the knob behind the documented large-value
+	  store sensitivity at queue depth -- sweep it to study that
+	  behavior instead of accepting the default.
+
+endmenu
+
+menu "Kernel under test"
+
+config KVTIDE_LINUX
+	bool "Build, install and gate on a kernel under test"
+	default n
+	help
+	  Fetch and build a Linux tree, install it on this host, and
+	  gate the pipeline on actually running it: the first make
+	  stops after the install and asks for one reboot; re-running
+	  make after the reboot passes the gate and proceeds to the
+	  bench on the kernel under test. This pairs the xNVMe
+	  initiator's kernel data path with a kernel of choice -- the
+	  default tree and branch carry the blk_iobuf_pool series.
+
+	  Meant for disposable bench hosts (kdevops QEMU guests): the
+	  stage installs a kernel and updates the bootloader.
+
+if KVTIDE_LINUX
+
+# CLI overrides for the kernel tree/branch, resolved at defconfig
+# time.  Both
+#   make defconfig-kvtide-ab-linux LINUX_TREE=<url>
+#   make defconfig-kvtide-ab-linux LINUX_BRANCH=<ref>
+# work; unset ones fall back to the blk_iobuf_pool defaults below.
+# The kvtide-ab-linux defconfig deliberately omits the two string
+# symbols so olddefconfig fills them from these defaults.
+config KVTIDE_LINUX_TREE_SET_BY_CLI
+	bool
+	default $(shell, scripts/check-cli-set-var.sh LINUX_TREE)
+
+config KVTIDE_LINUX_BRANCH_SET_BY_CLI
+	bool
+	default $(shell, scripts/check-cli-set-var.sh LINUX_BRANCH)
+
+config KVTIDE_LINUX_TREE
+	string "Linux git tree"
+	default "$(LINUX_TREE)" if KVTIDE_LINUX_TREE_SET_BY_CLI
+	default "https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git"
+
+config KVTIDE_LINUX_BRANCH
+	string "Linux branch or ref"
+	default "$(LINUX_BRANCH)" if KVTIDE_LINUX_BRANCH_SET_BY_CLI
+	default "blk-iobuf-pool-v3"
+
+config KVTIDE_LINUX_ENABLE_BLK_IOBUF_POOL
+	bool "Enable CONFIG_BLK_IOBUF_POOL in the built kernel"
+	default y
+	help
+	  Turn on the per-queue large-folio buffer pool in the kernel
+	  under test (the built config is otherwise based on the
+	  running kernel's). Warns instead of failing when the chosen
+	  tree does not carry the option.
+
+config KVTIDE_LINUX_ALLOW_BAREMETAL
+	bool "Allow the kernel stage on bare metal"
+	default n
+	help
+	  The kernel stage installs a kernel and updates the
+	  bootloader. Inside a VM that is always fine -- the host is
+	  disposable. On bare metal it changes what your real machine
+	  boots, so the stage refuses to run when systemd-detect-virt
+	  reports no virtualization unless this option says otherwise.
+	  The perf harness itself (target + bench) needs no such gate;
+	  it runs on bare metal as-is.
+
+endif
+
+endmenu
+
+menu "Bench matrix"
+	depends on KVTIDE_MODE_KV
+
+config KVTIDE_BENCH_OPS
+	string "Operations to sweep"
+	default "store retrieve"
+
+config KVTIDE_BENCH_VSIZES
+	string "Value sizes in bytes to sweep"
+	default "4096 65536"
+
+config KVTIDE_BENCH_QDS
+	string "Queue depths to sweep"
+	default "1 16 64"
+
+config KVTIDE_BENCH_SECS
+	int "Seconds per cell"
+	default 8
+
+config KVTIDE_BENCH_INIT_CORE
+	int "CPU core the initiator is pinned to"
+	default 4
+	help
+	  Both initiators are pinned here with taskset so their CPU
+	  cost is measured the same way. Must not overlap the target
+	  core mask.
+
+endmenu
+
+endif
+
+endmenu

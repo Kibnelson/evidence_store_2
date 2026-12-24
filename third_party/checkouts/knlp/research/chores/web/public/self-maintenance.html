@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>AI code maintenance with human delegation · Chores · knlp</title>
+  <meta name="description" content="Have your existing agent investigate, repair, test and complete maintenance under your project's publication, merge and human-delegation rules.">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="adoption">
+  <nav><div class="shell nav-content">
+    <a class="brand" href="/"><span class="brand-mark">k</span><span>knlp / chores</span></a>
+    <div class="nav-links"><a href="/">Chores overview</a><a href="/adopt/README.md">Full guide</a></div>
+  </div></nav>
+  <header class="shell">
+    <p class="eyebrow">Existing agent · project rules · human decisions</p>
+    <h1>From a maintenance<br>problem to a checked fix.</h1>
+    <p class="lede">Routine maintenance takes more than a review comment. Let your
+      agent investigate, repair, test and finish the work your project delegates.
+      Keep the few decisions that need a person clear, with the patch and evidence attached.</p>
+    <div class="scope"><strong>Use the tools you already have</strong><span>
+      Your agent, test runner and repository service enforce access.
+      The starter prepares policy and explains gaps; it installs no unattended runner.</span></div>
+  </header>
+  <main class="shell">
+    <section id="start" aria-labelledby="start-title">
+      <p class="label">Start with one repair</p><h2 id="start-title">Give your agent this request</h2>
+      <pre class="adoption-prompt">Read https://chores.knlp.io/self-maintenance.html and its linked starter.
+Inspect this repository's contributor instructions, tests and existing automation.
+Prepare an integration that uses those conventions. Identify maintenance classes,
+required evidence and actions already authorized. Propose rules for publishing,
+merging and human handoffs. Take one small task as far as existing authority permits.
+Preserve the patch and evidence if blocked. Show the remaining policy decisions
+with a recommendation for each. Do not acquire credentials, spend, or broaden scope
+merely to finish.</pre>
+      <div class="template-links">
+        <a href="/adopt/README.md">Full adoption guide</a>
+        <a href="/adopt/SKILL.md" download>Portable skill</a>
+        <a href="/adopt/policy.json" download>Policy proposal</a>
+        <a href="/adopt/TEST-PLAN.md" download>Test map</a>
+        <a href="/adopt/REVIEW.md">Commit review</a>
+        <a href="/adopt/HANDOFF.md" download>Human decision</a>
+        <a href="/adopt/ASSESSMENT.md">Offline helpers and schemas</a>
+      </div>
+      <p>Keep the skill and linked files together. Inspect and pin the starter before
+        adoption. Reuse a supported subscription login or company-approved model
+        service where its account and data rules permit the intended work. An expired
+        login or exhausted quota pauses the task; it does not select a new account.</p>
+    </section>
+    <section aria-labelledby="permissions-title">
+      <p class="label">Choose the completion point</p><h2 id="permissions-title">Delegate actions, not a blanket autonomy switch</h2>
+      <div class="use-cases">
+        <article class="use-case"><h3>Prepare changes</h3><p>Investigate, repair and
+          run approved tests. Finish with a reviewed patch; the human controls publication and merge.</p></article>
+        <article class="use-case"><h3>Publish for review</h3><p>Also submit through the
+          project's normal PR or patch-series channel, and respond to findings. The human controls merge.</p></article>
+        <article class="use-case"><h3>Merge eligible maintenance</h3><p>Also merge
+          declared classes after current checks and required reviews pass, then check the merged result.
+          Reserve exceptions and public behavior choices for a maintainer.</p></article>
+        <article class="use-case"><h3>Keep decisions scoped</h3><p>Edit, test, publish,
+          branch update, merge and revert are separate permissions. Apply an accepted
+          standing rule without asking again. One patch approval does not create a permanent rule.</p></article>
+      </div>
+      <p>Read policy from a trusted baseline outside the candidate's control. Mixed
+        changes inherit all applicable tests and the most restrictive rights.
+        Protected paths and unknown effects need their recorded review process.
+        A small file or a documentation path is not proof of harmless behavior.</p>
+    </section>
+    <section aria-labelledby="workflow-title">
+      <p class="label">Carry the useful work forward</p><h2 id="workflow-title">Investigate → repair → test → review → publish → merge → verify</h2>
+      <p>Use a reproducible failure or a precise acceptance condition. Make a focused
+        repair, review every commit and the complete diff, and retain failed attempts.
+        Fold later repairs into their owning unmerged commits where appropriate.
+        Separate a verified upstream bug fix; do not invent a <code>Fixes:</code> hash.</p>
+      <p>Before an external action, check the current candidate, target, policy,
+        required evidence and native protections. A changed head or target can
+        invalidate earlier results. A native merge queue or atomic expected-input
+        check must close the freshness race; a read followed by a blind write does not.</p>
+      <p>Record the actual merged revision and required follow-up checks. A queued
+        merge is not complete, and a failing post-merge check leaves work open.
+        Stop related automatic merges and follow the explicit incident/revert rule.
+        Reconcile an uncertain publication or merge before retrying it.</p>
+    </section>
+    <section aria-labelledby="profiles-title">
+      <p class="label">Test the changed behavior</p><h2 id="profiles-title">Choose assertions before hardware</h2>
+      <div class="adoption-table"><table>
+        <thead><tr><th>Generic profile</th><th>Routine checks</th><th>Additional evidence when affected</th></tr></thead>
+        <tbody>
+          <tr><td>Portable systems library</td><td>Build, unit, sanitizer and ABI checks</td><td>Named transport, device or firmware behavior</td></tr>
+          <tr><td>Kernel integration</td><td>Userspace checks and supported configurations</td><td>Disposable guest with the required load, verifier, attach, event and cleanup paths</td></tr>
+          <tr><td>Compiler or build tool</td><td>Clean/incremental builds, dependencies, deterministic output and cache invalidation</td><td>Required platforms/toolchains and controlled performance comparisons</td></tr>
+          <tr><td>Storage workload tool</td><td>Parser/job tests and new task-owned files</td><td>Supported emulated features or allocated disposable-device tests</td></tr>
+        </tbody>
+      </table></div>
+      <p>ABI means the binary interface seen by compiled consumers. QEMU is a machine
+        emulator. Accept emulation only where the test policy says it answers the
+        question. Physical performance, real GPU behavior and device-specific effects
+        need their own evidence and resource grants. A worktree is not a sandbox.</p>
+      <p>Record passed, failed, skipped, unavailable, inconclusive, cancelled and
+        trusted-rule exclusions separately. Missing required coverage blocks merge.
+        Optional coverage remains visible. Never replace a missing hardware test with
+        an unrelated green mock or choose an arbitrary disk.</p>
+      <p><a href="/adopt/PROJECTS.md">Generic test profiles →</a></p>
+    </section>
+    <section aria-labelledby="handoff-title">
+      <p class="label">Hand over the decision, not the investigation</p><h2 id="handoff-title">Make the next human action small and clear</h2>
+      <p>A documentation repair can complete under an approved rule. A device change
+        can keep its passing unit tests while an operator receives the exact missing
+        test and prerequisites. A behavior ambiguity needs a recommended option,
+        alternatives and the maintainer's decision. Keep those cases distinct.</p>
+      <p>Include completed work, revision, the blocked decision, recommendation,
+        evidence, route and deadline. Routine reviews can be batched; suspected
+        corruption or unauthorized activity uses the immediate incident channel.
+        No response leaves the action waiting. Independent authorized work may continue.</p>
+    </section>
+    <section aria-labelledby="integration-title">
+      <p class="label">One worker first</p><h2 id="integration-title">Validate the integration before making it routine</h2>
+      <p>The offline helpers inventory local conventions, validate versioned documents
+        and explain action gates using an explicit clock. Their output always says
+        <code>authority_verified: false</code>. They cannot authenticate JSON claims,
+        acquire permissions, execute tests or merge a branch.</p>
+      <p>A disposable local Git integration exercises expected-input reference
+        transactions and receipt recovery with controlled test producers. Production
+        merge needs a separately qualified native adapter. No real-project pilot,
+        provider integration or production containment is claimed here.</p>
+      <p>Try a complete repair plus denied, stale, missing-coverage and interrupted
+        cases. Compare completed fixes, maintainer effort, false findings and cost
+        with your existing agent-and-CI workflow. Add scheduling or more workers only
+        when they solve an observed problem.</p>
+    </section>
+  </main>
+  <footer class="shell">Chores · knlp · <a href="/adopt/README.md">Adoption guide</a> ·
+    <a href="https://github.com/mcgrof/knlp/tree/main/research/chores">Source and implementation boundary</a></footer>
+</body>
+</html>

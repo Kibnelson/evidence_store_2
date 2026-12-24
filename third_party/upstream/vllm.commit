@@ -1,0 +1,18 @@
+tree a193cbd8e3b460b233a210baaf81a2c6c12e0a34
+parent 9603c92f004755155905e28eb896fa7bdd1046bc
+author Luis Chamberlain <mcgrof@do-not-panic.com> 1792197278 -0700
+committer Luis Chamberlain <mcgrof@do-not-panic.com> 1792200793 -0700
+
+docs: bound the TokenDance-style recovery experiment
+
+Describe shared-update lookup, serial and collective recovery, and the
+separate offline codecs without implying live GPU page sharing. Pin the
+supported paired source bases, model and execution envelope, and explain
+which operations actually batch.
+
+Document the ordinary/observer commands and distinguish them from the
+separate archived eight-arm GPU driver. State the inherited numerical
+reference, source-pin requirement and absence of a performance claim.
+
+Co-authored-by: OpenAI Codex <noreply@openai.com>
+Signed-off-by: Luis Chamberlain <mcgrof@do-not-panic.com>

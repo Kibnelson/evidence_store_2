@@ -1,0 +1,988 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Held read descriptors in LMCache's native file connector remove the NFS OPEN and CLOSE of every KV-cache object read, and a Linux NFSv4 client change removes lock contention for threads under one credential. Measurements, branches, and one make target to test both on your own NFS or pNFS mount.">
+<title>LMCache on NFS and pNFS</title>
+<link rel="canonical" href="https://knlp.io/lmcache-nfs-held-descriptors.html">
+<link rel="stylesheet" href="kmesh.css">
+<style>
+:root { --s1: #3987e5; --s2: #d95926; --s3: #199e70; --grid: #203128; }
+.stat-grid .stat .val { font-size: clamp(24px, 2.6vw, 32px); }
+.chart { position: relative; margin: 24px 0 8px; background: linear-gradient(145deg, var(--card), var(--card2)); border: 1px solid var(--line); border-radius: 10px; padding: 18px 18px 10px; }
+.chart h3 { margin: 0 0 4px; font-size: 17px; }
+.chart .cap { margin: 0 0 10px; color: var(--muted); font-size: 14px; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart svg text { fill: var(--muted); font: 12px var(--mono); }
+.chart svg .lbl { fill: var(--text); font-weight: 600; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 8px; padding: 0; list-style: none; color: var(--text); font: 12px var(--mono); }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.tip { position: absolute; pointer-events: none; display: none; background: #0c1410; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--text); font: 12px/1.6 var(--mono); white-space: nowrap; z-index: 2; }
+.tip b { font-weight: 650; }
+.steps-cmd { margin: 8px 0 18px; }
+#testbed { margin-top: 40px; }
+
+#restore-architecture h2 { margin: 9px 0 14px; }
+.restore-map, .restore-budget {
+  margin: 24px 0; padding: clamp(16px, 3vw, 30px); border: 1px solid var(--line);
+  border-radius: 12px; background: linear-gradient(145deg, var(--card), var(--card2));
+}
+.restore-map { display: grid; grid-template-columns: 1fr 23% 1.15fr; row-gap: 20px; }
+.restore-box { padding: 18px; border: 1px solid #385347; border-radius: 9px; background: var(--bg); }
+.restore-box strong { display: block; font-size: 18px; line-height: 1.35; }
+.restore-box small, .restore-map figcaption { display: block; color: var(--muted); font-size: 14px; }
+.restore-box small { margin-top: 6px; }
+.restore-box b, .restore-wire { font: 600 12px/1.5 var(--mono); color: var(--green); }
+.restore-box b { display: block; margin-bottom: 6px; }
+.restore-meta b, .restore-layout { color: var(--cyan); }
+.restore-client { grid-area: 1 / 3 / 3 / 4; display: flex; flex-direction: column; justify-content: center; }
+.restore-client hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: 17px 0; }
+.restore-client em { font: 600 12px/1.5 var(--mono); margin-top: 13px; }
+.restore-wire { text-align: center; align-self: center; }
+.restore-wire i { display: block; position: relative; margin: 10px 0; border-top: 2px solid; }
+.restore-layout i { border-top-style: dashed; }
+.restore-wire i::after, .restore-layout i::before {
+  content: ""; position: absolute; top: -5px; right: 2px; width: 9px; height: 9px;
+  border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg);
+}
+.restore-layout i::before { left: 2px; transform: rotate(-135deg); }
+.restore-map figcaption { grid-column: 1 / -1; }
+.restore-control, .restore-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.restore-budget output { white-space: nowrap; font: 600 16px var(--mono); color: var(--green); }
+.restore-budget input { width: 100%; margin: 16px 0 18px; accent-color: var(--green); cursor: pointer; }
+.restore-budget input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+.restore-bar { font: 13px var(--mono); margin-bottom: 14px; }
+.restore-bar span { width: 9ch; }
+.restore-bar div { flex: 1; background: var(--line); border-radius: 4px; }
+.restore-bar i { display: block; height: 10px; border-radius: 4px; background: var(--cyan); }
+.restore-bar + .restore-bar i { background: var(--green); }
+.restore-budget p { margin: 18px 0 0; color: var(--text); }
+@media (max-width: 760px) {
+  .restore-map { grid-template-columns: 1fr; row-gap: 0; }
+  .restore-client { grid-area: 3 / 1; }
+  .restore-wire { display: flex; gap: 12px; align-items: center; justify-content: center; }
+  .restore-wire i { width: 46px; transform: rotate(-90deg); margin: 27px -12px; }
+  .restore-map figcaption { margin-top: 16px; }
+  .restore-box { padding: 14px; }
+  .restore-bar { gap: 7px; font-size: 12px; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header>
+  <nav aria-label="ReadPlan navigation">
+    <a class="logo" href="https://knlp.io/">knlp</a>
+    <span class="spacer"></span>
+    <a href="lmcache-readplan-l2.html">overview</a>
+    <a href="lmcache-readplan-l2-results.html">results</a>
+    <a href="lmcache-nfs-held-descriptors.html" aria-current="page">NFS and pNFS</a>
+    <a href="lmcache-readplan-l2-reproduce.html">reproduce</a>
+    <a href="lmcache-readplan-l2-analysis.html">findings</a>
+  </nav>
+</header>
+<main id="content">
+<div class="page-intro">
+<p class="breadcrumb"><a href="lmcache-readplan-l2.html">ReadPlan L2</a> / NFS and pNFS</p>
+<span class="eyebrow">For NFS and pNFS users of LMCache</span>
+<h1>LMCache on NFS and pNFS: held descriptors and a faster NFS client</h1>
+<p class="lead">LMCache's native file connector opens, reads and closes a
+file for every KV-cache object it loads. On a network filesystem the open
+and the close are round trips to the server. We are evaluating a new
+option, <code>held_fd_capacity</code>, which keeps read-only descriptors
+of published objects open between loads, so a repeated read sends no
+metadata request at all. On a pNFS metadata server that does not grant
+delegations, this removes four server operations from every object read.
+On one small desktop host with one NVMe drive and no GPU in the data
+path, 16 test clients rose from 37,926 to 140,427 object reads per
+second, and close stalls of up to 3.3 seconds went away. With vLLM
+serving through LMCache on the same host, time to first token does not
+change while the metadata server is idle. When eight other clients keep
+that server busy, the baseline's 90th-percentile time to first token
+rises to 1.5 seconds at one request in flight, slower than recomputing
+the prefix (0.94 s); vLLM with held descriptors stays at 0.15 s. On a
+local filesystem an
+open costs about a microsecond, so the gain there is small (4-5%).</p>
+<p><a href="#restore-architecture">Proposed cluster design &rarr; Can pNFS keep KV restore faster than recompute in 2032?</a></p>
+<div class="stat-grid">
+<div class="stat"><div class="val">3.7&times;</div><div class="label">object reads per second, 16 pNFS clients on one 16-core host, held against open per read (140,427 vs 37,926)</div></div>
+<div class="stat"><div class="val cyan">4 &rarr; 0</div><div class="label">metadata-server operations per repeated object read on a Lattice pNFS server</div></div>
+<div class="stat"><div class="val">10&times;</div><div class="label">lower 90th-percentile time to first token for vLLM when other clients keep the pNFS metadata server busy (1,522 to 148 ms)</div></div>
+<div class="stat"><div class="val amber">+61-78%</div><div class="label">NFS opens per second, 16 and 32 threads under one credential, with the client kernel change, on two 16-core hosts</div></div>
+</div>
+<div class="note"><strong>What this is, and what it is not yet.</strong>
+Most figures here measure the storage read path, taken by a test
+program that calls LMCache's native file connector directly. One test
+runs the whole serving path: vLLM through LMCache's multiprocess (MP)
+server, the separate LMCache process that vLLM talks to, with the KV
+cache on the pNFS lab (<a href="#vllm-results">results</a>). It shows
+that the gain appears only when the metadata server is busy: idle, the
+open and close calls run in parallel with the reads and cost nothing
+visible. When other clients keep that server busy, vLLM with held
+descriptors keeps its idle-server times while the baseline slows down
+past the cost of recomputing. All of it ran on one small host, with the
+KV data in host memory. Two things remain to be done: scaling tests with higher-end NVMe
+drives, faster GPUs and data larger than the servers' memory, and a
+production-grade pNFS network, with dedicated metadata and data
+servers, several data servers and many client hosts on real network
+links.</div>
+<h2 id="testbed">The test system</h2>
+<p>Every pNFS figure on this page comes from one deliberately small
+host. The table lists what we used and what a larger test should use;
+if you have that hardware, the <a href="#quickstart">site profile</a>
+repeats our measurements on your mount and prints your figures beside
+ours.</p>
+<div class="table-wrap"><table>
+<caption>Our test system and the scale-up we want tested</caption>
+<tr><th scope="col">Part</th><th scope="col">Our lab</th><th scope="col">What a scale-up test should use</th></tr>
+<tr><td class="hi">Host</td><td>One desktop host: 16 cores, 32 threads, 96 GiB DDR5. The metadata server, the data server and all clients share it.</td><td>Separate metadata-server, data-server and client hosts</td></tr>
+<tr><td class="hi">Storage</td><td>One PCIe 4.0 x4 NVMe SSD, 4 TB class, 512-byte logical blocks, behind the chipset</td><td>Several higher-end NVMe drives per data server, PCIe 5.0</td></tr>
+<tr><td class="hi">Filesystem</td><td>pNFS: NFSv4.2 clients with the flexible-files layout, served by a <a href="https://github.com/PEAK-AIO/pnfs-lattice">Lattice</a> metadata server with a RonDB catalogue. One data server, the Linux kernel NFSv3 server, exports a directory on XFS.</td><td>Several data servers; a production metadata server</td></tr>
+<tr><td class="hi">Network</td><td>Virtual Ethernet between network namespaces inside the host; one remote client on a 1 Gb/s link</td><td>Real NICs at 100 Gb/s or more, many client hosts</td></tr>
+<tr><td class="hi">GPU</td><td>The host's one GPU, a 24 GiB RTX 4090, runs vLLM in the vLLM test. The connector measurements read objects into host memory and leave it idle.</td><td>Data-center GPUs</td></tr>
+<tr><td class="hi">Workload</td><td>A test program calling the connector, with 256 KiB and 8 MiB objects; and vLLM serving Llama-3.1-8B-Instruct through the LMCache MP server, with 32 MiB KV-cache chunks. The data fit in host memory, so the lab measures the metadata path, not the drive.</td><td>Larger models and many vLLM instances, with data larger than the servers' memory</td></tr>
+</table></div>
+<p>This page is for anyone who runs LMCache on NFS or pNFS and wants to
+try these changes, and for anyone with larger hardware who can help
+scale the test up. It explains the option and its safety rule, shows
+our measurements, and gives one make target that repeats them on your
+own mount. It also covers <code>read_mode</code>, which chooses who
+copies objects that are already in the page cache, and a Linux NFS
+client change that removes lock contention when many threads open files
+under one credential, as an LMCache reader pool does. Every branch and
+commit is listed in <a href="#source">section 2</a>.</p>
+</div>
+<div class="page-toc"><strong>On this page</strong>
+<ol>
+<li><a href="#quickstart">Test it on your mount</a></li>
+<li><a href="#source">Branches and commits</a></li>
+<li><a href="#what">What the option does</a></li>
+<li><a href="#when">When it helps</a></li>
+<li><a href="#safety">What it assumes about your objects</a></li>
+<li><a href="#configure">Configure it</a></li>
+<li><a href="#results">Our measurements</a></li>
+<li><a href="#validate">What the site profile measures</a></li>
+<li><a href="#read-mode">Compare the three read modes</a></li>
+<li><a href="#kernel">The NFS client change, and how to test it</a></li>
+<li><a href="#limits">Limits</a></li>
+<li><a href="#restore-architecture">A pNFS cluster for testing KV restore in 2032</a></li>
+</ol></div>
+
+<section id="quickstart">
+<h2>1. Test it on your mount</h2>
+<p>You need a Linux client with the NFS or pNFS mount you serve LMCache
+from, a C++ compiler, git, <a href="https://docs.astral.sh/uv/">uv</a>
+(or a Python that already has PyTorch, given in
+<code>CONFIG_KNLP_RPL2_PNFS_PYTHON</code>) and about 1.1 GiB free in a
+directory of that mount. The site profile runs as an ordinary user. It
+clones and builds LMCache's CPU extensions from the branch below, writes
+only into one subdirectory, <code>rpl2-site</code>, of the directory you
+give, and changes no mount, export or cache setting; delete that
+subdirectory to undo the run.</p>
+<pre class="steps-cmd"><code>git clone https://github.com/mcgrof/knlp.git && cd knlp
+make defconfig-rpl2-site
+make RPL2P_ROOT=/disk/rpl2 RPL2_OUTPUT=$HOME/rpl2-records \
+     RPL2_SITE=/mnt/pnfs/scratch</code></pre>
+<p><code>RPL2P_ROOT</code> holds the LMCache build and must be on a local
+disk; <code>RPL2_OUTPUT</code> receives the records; <code>RPL2_SITE</code>
+is the directory on your mount. The run ends with
+<code>site-summary.md</code>, which sets your figures beside ours. Five
+defconfigs cover the cases:</p>
+<div class="table-wrap"><table>
+<caption>Defconfigs for NFS and pNFS testing</caption>
+<tr><th scope="col">Defconfig</th><th scope="col">Needs</th><th scope="col">What it runs</th></tr>
+<tr><td class="hi">rpl2-site</td><td>Your mount, no root</td><td>Mount check, NFS RPCs per read, open per read against held descriptors, many reader processes, the three read modes, and optionally the kernel selftest (<a href="#validate">section 8</a>)</td></tr>
+<tr><td class="hi">rpl2-closure</td><td>Your mount, no root</td><td>Only the RPC count and the paired screen of open per read against held, with the held-descriptor branch</td></tr>
+<tr><td class="hi">rpl2-pnfs-lab</td><td>Root, one Linux host</td><td>Builds a Lattice pNFS metadata server, a data server and clients in network namespaces, then runs the lab measurements below; see the <a href="lmcache-readplan-l2-reproduce.html">reproduction page</a></td></tr>
+<tr><td class="hi">rpl2-vllm</td><td>Your mount, no root, one NVIDIA GPU, a vLLM environment</td><td>vLLM through the LMCache MP server with the L2 on your mount: time to first token and requests per second, stock against held, buffered and O_DIRECT, against vLLM without LMCache (<a href="#vllm">below</a>)</td></tr>
+<tr><td class="hi">rpl2-vllm-pnfs-lab</td><td>Root, one NVIDIA GPU, a vLLM environment</td><td>The same vLLM test on the pNFS lab, with an idle metadata server and with one loaded by the lab's extra clients</td></tr>
+</table></div>
+<h3 id="vllm">The vLLM test</h3>
+<p>The two <code>rpl2-vllm</code> defconfigs test held descriptors end to
+end. vLLM serves Llama-3.1-8B-Instruct through the LMCache MP server, and
+the server's <code>fs_native</code> adapter keeps the KV cache on the
+filesystem under test. Each of 16 prompts has a distinct 8,192-token
+prefix, 32 LMCache chunks of 32 MiB each; LMCache's host-memory cache
+holds 8 GiB, half the working set, and the prompts are sent round robin,
+so every request loads its prefix from the filesystem. Each request asks
+for one token, so its latency is the time to first token. The run
+compares <code>held_fd_capacity</code> 0 with 4096 for buffered and
+O_DIRECT reads, at 1 and 4 requests in flight, in alternating order, and
+also runs vLLM without LMCache as the recompute baseline. It checks that
+every request found its whole prefix in LMCache and that its first token
+matches the recompute run. It needs one NVIDIA GPU with room for the
+model, a Python with vLLM and CUDA PyTorch, the CUDA toolkit to build
+LMCache's extensions, and about 32 GiB free on the mount:</p>
+<pre class="steps-cmd"><code>make defconfig-rpl2-vllm
+make RPL2P_ROOT=/disk/rpl2 RPL2_OUTPUT=$HOME/rpl2-records \
+     RPL2_VLLM_PYTHON=/opt/vllm/bin/python RPL2_VLLM_DIR=/mnt/pnfs/scratch</code></pre>
+<p>Nothing is installed into the vLLM environment: LMCache is built in
+<code>RPL2P_ROOT</code> and put on <code>PYTHONPATH</code>. The run ends
+with <code>summary.md</code>. Our results from the pNFS lab profile are
+in <a href="#vllm-results">section 7</a>. In the lab profile the load
+clients open per read in both arms, so the metadata server is equally
+busy in both and only vLLM's own setting changes. Set
+<code>CONFIG_KNLP_RPL2_VLLM_LOAD_OPEN_PER_READ=n</code> to let the load
+clients hold descriptors in the held arm too, as a whole fleet that
+adopts the option would.</p>
+<p>To try the options in your own LMCache deployment instead, build
+LMCache from the read-mode branch below and set
+<code>held_fd_capacity</code> in the <code>fs_native</code> adapter
+(<a href="#configure">section 6</a>). To test the NFS client change, see
+<a href="#kernel">section 10</a>.</p>
+</section>
+
+<section id="source">
+<h2>2. Branches and commits</h2>
+<p>None of this is merged upstream yet. Each defconfig pins the exact
+commit it builds and checks it after checkout.</p>
+<div class="table-wrap"><table class="branches">
+<caption>Where each change lives</caption>
+<tr><th scope="col">Change</th><th scope="col">Branch</th><th scope="col">Commit</th><th scope="col">Status</th></tr>
+<tr><td class="hi">Held descriptors (<code>held_fd_capacity</code>)</td><td><a href="https://github.com/mcgrof/LMCache/tree/2026-10-28-feature-fs-native-held-fd">mcgrof/LMCache 2026-10-28-feature-fs-native-held-fd</a></td><td><code>fc836c130</code></td><td>Draft <a href="https://github.com/LMCache/LMCache/pull/6133">LMCache pull request 6133</a></td></tr>
+<tr><td class="hi">Held descriptors plus <code>read_mode</code></td><td><a href="https://github.com/mcgrof/LMCache/tree/2026-10-31-proto-fs-native-inline-reads">mcgrof/LMCache 2026-10-31-proto-fs-native-inline-reads</a></td><td><code>e76f8f181</code></td><td>Prototype for measurement; the site profile builds it</td></tr>
+<tr><td class="hi">NFSv4 client: state-owner locking, and the <code>nfs_open_scale</code> selftest</td><td><a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/log/?h=2026-10-30-dmabuf-on-axboe-for-7.4-nfs">mcgrof/linux.git 2026-10-30-dmabuf-on-axboe-for-7.4-nfs</a></td><td><a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/commit/?h=2026-10-30-dmabuf-on-axboe-for-7.4-nfs&amp;id=83fb1363c2fa6"><code>83fb1363c2fa6</code></a>, the top of four commits</td><td>Public branch; not yet posted to the NFS list (<a href="#kernel">section 10</a>)</td></tr>
+<tr><td class="hi">Defconfigs and scripts</td><td><a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/rpl2">mcgrof/knlp main, tools/reproduce/rpl2</a></td><td>main</td><td>Public</td></tr>
+</table></div>
+<p>Nothing here needs DMA-BUF or any other out-of-tree change: held
+descriptors and <code>read_mode</code> work on any NFS or pNFS mount. The
+four kernel commits change only the NFS client and add a selftest. The
+public branch carries them on top of our DMA-BUF series on Jens Axboe's
+for-7.4 block tree, <a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/log/?h=2026-10-30-dmabuf-on-axboe-for-7.4">2026-10-30-dmabuf-on-axboe-for-7.4</a>,
+which is the kernel our hardware hosts run; its NFS client code is the
+same as v7.3-rc7, and the commits apply there unchanged. The LMCache adapter
+documentation in either LMCache branch,
+<code>docs/source/mp/l2_storage/fs_native.rst</code>, describes both
+settings.</p>
+</section>
+
+<section id="what">
+<h2>3. What the option does</h2>
+<p>LMCache stores each KV-cache object as one file and publishes it with
+an atomic rename. The key names the object's content, so a published file
+never changes under its name. Without the option, every load opens the
+file, reads it and closes it. With <code>held_fd_capacity</code> set to a
+positive number, the connector keeps up to that many read-only file
+descriptors open. A load of a held object reads through its descriptor
+with <code>pread</code>, and the existence check for a held object needs
+no <code>stat</code>.</p>
+<p>The descriptors live in a bounded cache, split into up to 16 shards by
+file name so readers of different objects do not share a lock. When the
+cache is full, the least recently used descriptor that no read is using
+is closed. A descriptor in use is never closed; when a delete through the
+adapter removes its entry, it is closed by its last reader. A read that
+fails or comes back short through a held descriptor drops it and tries
+once more with a fresh open, so a revoked or replaced file costs one
+retry, not a wrong answer. Readers that miss on the same file at the same
+time share one open: one of them opens it and the others wait for its
+descriptor, so the server sees one OPEN per file.</p>
+<p>On NFS version 4, an open file is also an open <em>state</em> on the
+server. Each held descriptor therefore keeps one open state there, the
+same as any process that keeps a file open.</p>
+</section>
+
+<section id="when">
+<h2>4. When it helps</h2>
+<p>The option removes the cost of an open and a close. How much that is
+depends on the filesystem and on what the server does with them.</p>
+<div class="table-wrap"><table>
+<caption>What one repeated object read sends, by filesystem</caption>
+<tr><th scope="col">Filesystem and server</th><th scope="col">Open per read (stock)</th><th scope="col">Held descriptor</th><th scope="col">What the option saves</th></tr>
+<tr><td class="hi">pNFS, metadata server without delegations (Lattice)</td><td>An OPEN and a CLOSE compound: four server operations (OPEN, CLOSE and two GETATTRs)</td><td>No metadata-server operation</td><td>Server load, round trips and the close stalls they cause</td></tr>
+<tr><td class="hi">NFSv4.2 server that grants read delegations (Linux knfsd)</td><td>No server operation: the client keeps OPEN and CLOSE local</td><td>No server operation</td><td>Client-side open and close cost: <code>openat</code> 11.4 µs on NFS against 1.07 µs on XFS</td></tr>
+<tr><td class="hi">Local XFS</td><td>No server; the open is a ~1 µs path walk and file setup</td><td>No open</td><td>At most the 6.6% of CPU cycles that open and close take</td></tr>
+</table></div>
+<p>So the option matters most where every open goes to a metadata
+server, which is the usual case for pNFS and for many shared NFS
+deployments. Even there, our vLLM test shows the gain in time to first
+token only when that server is busy; an idle one absorbs the extra
+operations (<a href="#vllm-results">section 7</a>). It is safe but
+nearly pointless on a local disk.</p>
+</section>
+
+<section id="safety">
+<h2>5. What it assumes about your objects</h2>
+<p>A held descriptor keeps reading the file it opened, even after the
+name is removed or renamed over. That is correct because LMCache writes
+each object once, publishes it by rename and never rewrites it in place:
+the bytes a descriptor reads are always the bytes of its key. Eviction by
+another LMCache process or host is therefore safe. A descriptor keeps
+serving an object another process evicted until it leaves the cache, and
+the file's storage stays allocated until then.</p>
+<p>The assumption breaks if something outside LMCache rewrites or
+replaces object files under the same names. In our fault tests a second
+client renamed a different file over a held name and unlinked another.
+The held arm kept serving the bytes it had admitted for the rest of the
+run in the first case, and for 3.1 seconds in the second, until the
+server returned <code>ESTALE</code>. Open per read would have followed the
+new name. Do not use held descriptors on a directory that other tools
+modify.</p>
+<p>Within that rule we found no wrong byte: 155,494 verified 8 MiB reads
+over file replacement through LMCache, layout revocation, data-server and
+metadata-server restarts, a second client's rename and unlink, and a
+metadata-server partition past its lease. During a short metadata-server
+outage the held arm kept serving reads that the open-per-read arm could
+not start.</p>
+</section>
+
+<section id="configure">
+<h2>6. Configure it</h2>
+<p>Set the capacity in the <code>fs_native</code> L2 adapter. Size it for
+the hot set you want served without opens; each held descriptor costs one
+open file on the client and, on NFS version 4, one open state on the
+server.</p>
+<pre><code>--l2-adapter '{"type": "fs_native", "base_path": "/mnt/pnfs/lmcache/l2",
+               "use_odirect": true, "held_fd_capacity": 4096}'</code></pre>
+<p>The default, 0, keeps the old behavior. Check the client's open-file
+limit (<code>ulimit -n</code>) and, for a large capacity, any per-client
+open-state limit of your NFS server.</p>
+</section>
+
+<section id="results">
+<h2>7. Our measurements</h2>
+<p>All runs completed every request and every digest check. The pNFS lab
+is the one host described in <a href="#testbed">the test system</a>: the
+metadata server, the data server and every client share that host's CPU
+and memory bandwidth, so absolute rates describe this host. The per-read
+operation counts are protocol behavior and carry over to any deployment
+of this server and client.</p>
+<h3>One client, paired blocks</h3>
+<p>Each figure is the mean of paired block medians, open per read minus
+held, with a 95% block-bootstrap interval where three or more blocks
+ran. Positive means held descriptors are faster.</p>
+<div class="table-wrap"><table>
+<caption>pNFS lab, 8 MiB objects read with O_DIRECT</caption>
+<tr><th scope="col">Client and request</th><th scope="col">Held faster by</th></tr>
+<tr><td class="hi">Same host, 1 object per request</td><td>0.205 ms [0.157, 0.258], 22.4% [18.2, 26.9]</td></tr>
+<tr><td class="hi">Same host, 16 objects per request</td><td>0.549 ms, 4.5% [3.2, 6.2]: the connector's read workers read the 16 objects in parallel</td></tr>
+<tr><td class="hi">Other host over 1 Gb/s, 1 object per request</td><td>0.602 ms [0.518, 0.667], 0.8%: one OPEN and one CLOSE round trip on the LAN, against 72 ms of payload</td></tr>
+<tr><td class="hi">Other host over 1 Gb/s, 16 objects per request</td><td>0.651 ms, 0.1%</td></tr>
+</table></div>
+<p>The absolute saving equals the removed round trips, so its share of a
+request falls as payload time grows. On the same host at 16 objects per
+request, open per read also stalled in 13 of 600 requests (0.4 to 1.14 s),
+and the metadata server and RonDB used 5.25 s of CPU against 0.50 s
+held.</p>
+<h3>Many clients</h3>
+<p>N clients, each its own NFS client identity, read the same 16 hot
+objects, 16 per request, for 20 s from one start time. 256 KiB objects
+are read through the page cache, so the metadata path dominates.</p>
+<figure class="chart" id="chart-clients">
+<h3>Object reads per second as pNFS clients are added</h3>
+<p class="cap">Lattice pNFS lab, 256 KiB objects, 16 per request, 20 s per point</p>
+<ul class="legend" aria-hidden="true"></ul>
+<svg role="img" aria-labelledby="chart-clients-desc"></svg>
+<p id="chart-clients-desc" class="cap">Line chart. Open per read peaks at 44,527 reads per second with 4 clients and falls to 37,926 at 16. Held descriptors rise from 32,483 with one client to 140,427 with 16. The table below has every value.</p>
+<div class="tip" role="presentation"></div>
+</figure>
+<div class="table-wrap"><table>
+<caption>pNFS lab, 256 KiB objects, page cache after first touch</caption>
+<tr><th scope="col">Clients</th><th scope="col">Open per read: reads/s, p50</th><th scope="col">Held: reads/s, p50</th><th scope="col">Server ops per 1,000 reads (open, held)</th><th scope="col">Server CPU ms per 1,000 reads (open, held)</th></tr>
+<tr><td>1</td><td>12,276, 0.53 ms</td><td>32,483, 0.28 ms</td><td>4,000, 0</td><td>169, 1.0</td></tr>
+<tr><td>2</td><td>17,517, 0.63 ms</td><td>61,392, 0.30 ms</td><td>4,000, 0</td><td>133, 0.6</td></tr>
+<tr><td>4</td><td>44,527, 1.03 ms</td><td>103,642, 0.40 ms</td><td>4,000, 0</td><td>114, 0.5</td></tr>
+<tr><td>8</td><td>41,398, 2.21 ms</td><td>139,479, 0.67 ms</td><td>4,000, 0</td><td>113, 0.5</td></tr>
+<tr><td>16</td><td>37,926, 4.77 ms</td><td>140,427, 1.56 ms</td><td>4,001, 0</td><td>117, 0.5</td></tr>
+</table></div>
+<p>Open per read reaches the server's ceiling at about four clients, after
+which throughput falls while latency keeps rising. Held descriptors send
+no operation after the first touch and scale until the shared host's CPU
+is the limit. With 8 MiB objects read directly from the data server, both
+arms become bandwidth-bound on this host, but open per read has close
+stalls of 0.86 to 3.3 s at p99 in every cell, and at one client reads 442
+objects per second against 865 held.</p>
+<p>One more finding concerns objects shared within one host. When a
+request names the same object twice and each read opens it, the client
+sends concurrent OPENs of one file. Lattice answers them with
+<code>NFS4ERR_DELAY</code> (148 times in 26 requests), the Linux client
+backs off at least 100 ms, and every request took about 108 ms. Held
+descriptors open each file once and avoid this.</p>
+<h3 id="vllm-results">vLLM through the LMCache MP server</h3>
+<p>This is the <a href="#vllm"><code>rpl2-vllm-pnfs-lab</code></a>
+profile: vLLM 0.30 serves Llama-3.1-8B-Instruct on the host's RTX 4090
+through LMCache's MP server, whose <code>fs_native</code> adapter keeps
+the KV cache on the pNFS lab. Every request loads its whole 8,192-token
+prefix, 32 objects of 32 MiB, from the lab, because LMCache's 8 GiB
+host-memory cache holds only half of the 16 GiB working set. The
+baseline (<code>held_fd_capacity</code> 0) sends 32 OPEN and 32 CLOSE
+calls per request, about 128 metadata-server operations; held
+descriptors (4096) send none, about one operation per request. Each
+phase ran for 60 seconds, twice per arm, in alternating order; each arm
+started a fresh LMCache server and a fresh vLLM.</p>
+<p>With the metadata server idle, time to first token does not change in
+either read mode: the adapter's workers open and read the 32 objects in
+parallel, so the opens are not on the critical path. In the busy rows
+eight other lab clients open per read in both arms, as fast as they can,
+so the metadata server handles 14,000 to 83,000 operations per second in
+both. The baseline vLLM then slows down and spreads out: at one request
+in flight its 90th percentile reaches 1.5 seconds, slower than
+recomputing the prefix (0.94 s). vLLM with held descriptors sends the
+busy server nothing and keeps its idle times.</p>
+<figure class="chart" id="chart-vllm-buf" data-unit="">
+<h3>vLLM time to first token, buffered reads</h3>
+<p class="cap">90th percentile in ms, median of two repeats; busy means eight other clients opening per read in both arms; recompute takes 944 ms at one request in flight</p>
+<ul class="legend" aria-hidden="true"></ul>
+<svg role="img" aria-labelledby="chart-vllm-buf-desc"></svg>
+<p id="chart-vllm-buf-desc" class="cap">Bar chart. With the metadata server idle, baseline and held are within 6 ms of each other. With it busy, the baseline's 90th percentile is 1,522 ms at one request in flight and 2,183 ms at four; held is 148 and 351 ms. The table below has every value.</p>
+<div class="tip" role="presentation"></div>
+</figure>
+<figure class="chart" id="chart-vllm-odir" data-unit="">
+<h3>vLLM time to first token, O_DIRECT reads</h3>
+<p class="cap">90th percentile in ms, median of two repeats; busy means eight other clients opening per read in both arms</p>
+<ul class="legend" aria-hidden="true"></ul>
+<svg role="img" aria-labelledby="chart-vllm-odir-desc"></svg>
+<p id="chart-vllm-odir-desc" class="cap">Bar chart. With the metadata server idle, baseline and held are within 13 ms of each other. With it busy, the baseline's 90th percentile is 1,493 ms at one request in flight and 2,982 ms at four; held is 258 and 621 ms. The table below has every value.</p>
+<div class="tip" role="presentation"></div>
+</figure>
+<div class="table-wrap"><table>
+<caption>Time to first token in ms and requests per second, baseline (held_fd_capacity 0) against held (4096)</caption>
+<tr><th scope="col">Reads</th><th scope="col">Metadata server</th><th scope="col">In flight</th><th scope="col">p50, baseline</th><th scope="col">p50, held</th><th scope="col">p90, baseline</th><th scope="col">p90, held</th><th scope="col">Requests/s, baseline</th><th scope="col">Requests/s, held</th></tr>
+<tr><td class="hi">Buffered</td><td>Idle</td><td>1</td><td>140&#8209;141</td><td>140</td><td>145</td><td>142</td><td>6.6</td><td>7.1</td></tr>
+<tr><td class="hi">Buffered</td><td>Idle</td><td>4</td><td>325&#8209;326</td><td>326&#8209;327</td><td>348</td><td>343</td><td>12.2</td><td>12.2</td></tr>
+<tr><td class="hi">Buffered</td><td>Busy</td><td>1</td><td>469&#8209;476</td><td>140&#8209;141</td><td>1,522</td><td>148</td><td>1.4</td><td>6.3</td></tr>
+<tr><td class="hi">Buffered</td><td>Busy</td><td>4</td><td>897&#8209;1,236</td><td>325&#8209;326</td><td>2,183</td><td>351</td><td>3.6</td><td>11.9</td></tr>
+<tr><td class="hi">O_DIRECT</td><td>Idle</td><td>1</td><td>175&#8209;178</td><td>175&#8209;176</td><td>185</td><td>183</td><td>5.1</td><td>5.6</td></tr>
+<tr><td class="hi">O_DIRECT</td><td>Idle</td><td>4</td><td>367&#8209;373</td><td>372&#8209;376</td><td>520</td><td>507</td><td>10.1</td><td>10.2</td></tr>
+<tr><td class="hi">O_DIRECT</td><td>Busy</td><td>1</td><td>300&#8209;645</td><td>174&#8209;176</td><td>1,493</td><td>258</td><td>1.4</td><td>5.1</td></tr>
+<tr><td class="hi">O_DIRECT</td><td>Busy</td><td>4</td><td>1,615&#8209;1,858</td><td>412&#8209;422</td><td>2,982</td><td>621</td><td>2.2</td><td>9.1</td></tr>
+</table></div>
+<p>p50 is shown as the range over the two repeats; p90 and requests per
+second are the median of the two. vLLM without LMCache, recomputing each
+prefix, takes 940 ms at one request in flight and 3,670 ms at four.
+Buffered reads never reached the server: the client page cache held the
+data. O_DIRECT reads went to the data server, which most likely answered
+from its own page cache. So this test, too, measures the metadata path
+and not the drive. Every request found its whole prefix cached, none
+failed, and first tokens matched the recompute run in 1,056 of 1,064
+requests; the eight differences are the same request in all eight
+measured arms, baseline and held alike.</p>
+<p>An earlier run let the load clients follow the arm: they opened per
+read in the baseline arm and held descriptors in the held arm, as a
+whole fleet that adopts the option would. The baseline was close to the
+run above. The held arm was slower than above, most with O_DIRECT reads
+(p90 1,392 against 621 ms at four in flight), most likely because the
+load clients, no longer limited by the metadata server, read 38,000 to
+111,000 objects per second and competed with vLLM for the data server
+and the host's CPU:</p>
+<div class="table-wrap"><table>
+<caption>Busy rows when the load clients follow the arm: time to first token in ms</caption>
+<tr><th scope="col">Reads</th><th scope="col">In flight</th><th scope="col">p50, baseline</th><th scope="col">p50, held</th><th scope="col">p90, baseline</th><th scope="col">p90, held</th><th scope="col">Load reads/s, baseline</th><th scope="col">Load reads/s, held</th></tr>
+<tr><td class="hi">Buffered</td><td>1</td><td>338&#8209;655</td><td>157</td><td>1,479</td><td>163</td><td>9,743</td><td>86,892</td></tr>
+<tr><td class="hi">Buffered</td><td>4</td><td>935&#8209;1,136</td><td>343</td><td>1,788</td><td>381</td><td>3,426</td><td>38,051</td></tr>
+<tr><td class="hi">O_DIRECT</td><td>1</td><td>408&#8209;544</td><td>347&#8209;348</td><td>1,575</td><td>372</td><td>16,186</td><td>111,326</td></tr>
+<tr><td class="hi">O_DIRECT</td><td>4</td><td>1,781&#8209;1,847</td><td>1,006&#8209;1,025</td><td>2,937</td><td>1,392</td><td>12,403</td><td>100,315</td></tr>
+</table></div>
+<h3>Plain NFS and a local disk</h3>
+<p>Between two desktop hosts over 1 Gb/s, NFSv4.2 to a Linux server that
+grants read delegations, 256 KiB page-cache reads: no NFS operation reached
+the server in either arm. Held descriptors still raised throughput by 13%,
+4% and 18% at 1, 4 and 16 reader processes, by removing the client's own
+open and close work. On local XFS the gain is 4.7%, 4.4% and 4.0% at 1, 4
+and 16 readers, against a bound of 6.6% of cycles for open and close.
+Only 9% of that open and close cost is XFS's own code; the rest is the
+generic file open path. These local and plain-NFS figures use the
+sharded-cache revision of the option described above; the first
+revision's single cache lock made one local reader 6% slower.</p>
+<p>The full record, including the read-pool profile, is on the
+<a href="lmcache-readplan-l2-results.html">results page</a>.</p>
+</section>
+
+<section id="validate">
+<h2>8. What the site profile measures</h2>
+<p>One profile runs the same measurements on a directory you already have,
+for example on a pNFS deployment with several data servers and many NVMe
+drives. It runs as an ordinary user and builds only LMCache's CPU
+extensions. It mounts, exports and reconfigures nothing, drops no cache,
+and writes only into one subdirectory, <code>rpl2-site</code>, of the
+directory you give; delete that subdirectory to undo the run. It needs
+about 1.1 GiB free there.</p>
+<pre><code>git clone https://github.com/mcgrof/knlp.git && cd knlp
+make defconfig-rpl2-site
+make RPL2P_ROOT=/disk/rpl2 RPL2_OUTPUT=$HOME/rpl2-records \
+     RPL2_SITE=/mnt/pnfs/scratch</code></pre>
+<p><code>RPL2P_ROOT</code> holds the LMCache build and must be on a disk
+filesystem; <code>RPL2_OUTPUT</code> receives the records. Before you
+run, record your deployment in the configuration
+(<code>make menuconfig</code> or the command line):
+<code>CONFIG_KNLP_RPL2_SITE_LABEL</code>,
+<code>CONFIG_KNLP_RPL2_SITE_DATA_SERVERS</code> and
+<code>CONFIG_KNLP_RPL2_SITE_DRIVES</code>. If you run Lattice, give its
+metrics endpoint in <code>CONFIG_KNLP_RPL2_SITE_MDS_METRICS</code> (for
+example <code>http://mds:9090/metrics</code>); the sweep then also counts
+server-side operations per read. Run it on a mount the run has to
+itself: the client's RPC counters are per mount, so other traffic on the
+same mount is counted too.</p>
+<div class="table-wrap"><table>
+<caption>Steps of the site profile and what to compare</caption>
+<tr><th scope="col">Step</th><th scope="col">What it records</th><th scope="col">Compare with</th></tr>
+<tr><td class="hi">doctor</td><td>Filesystem type, NFS mount options and pNFS layout driver, free space, and whether the mount accepts <code>O_DIRECT</code> and <code>RWF_NOWAIT</code></td><td>Confirms what you are testing</td></tr>
+<tr><td class="hi">fingerprint</td><td>NFS RPCs per object read, first touch and repeat, open per read against held, from the client's own counters</td><td>Repeat reads: OPEN and CLOSE per object with open per read, none held (pNFS lab)</td></tr>
+<tr><td class="hi">screen</td><td>Paired blocks of open per read against held, 1 and 16 objects of 8 MiB per request</td><td>The one-client table above; expect the same absolute saving per object and a share that depends on your payload time</td></tr>
+<tr><td class="hi">sweep</td><td>1 to 16 reader processes on this host, reads/s, latency, client CPU and RPCs per read, plus server operations with a metrics URL</td><td>The many-client table; note that here the processes share one client identity</td></tr>
+<tr><td class="hi">readmodes</td><td>The three read modes at 1, 4 and 16 requests in flight (next section)</td><td>The read-mode table on the results page</td></tr>
+<tr><td class="hi">kernel</td><td><code>nfs_open_scale</code> opens per second, when its binary is given (section 8)</td><td>The A/B table in section 8</td></tr>
+</table></div>
+<p>We ran the profile on the lab's own Lattice mount as a check. It
+reproduced the protocol counts: each repeated read with open per read sent
+an OPEN and a CLOSE, and the server counted 4,000 operations per 1,000
+reads, against 0.3 held. One 8 MiB object per request was 18.5% faster
+held in a single shortened block.</p>
+<p>The run ends with <code>site-summary.md</code>, which prints your
+figures beside ours with the scope of each. The most portable comparison
+is the operation count per read: if your metadata server answers each
+read's open and close, you see the same four operations, and held
+descriptors remove them. Throughput depends on your servers, drives and
+network, which our one-host lab does not model. To exercise many client
+identities, run the profile on several client hosts at once.</p>
+</section>
+
+<section id="read-mode">
+<h2>9. Compare the three read modes</h2>
+<p>Once an object is in the page cache, reading it is a memory copy.
+LMCache's read pool hands each object to a worker thread, which costs a
+wakeup and a contended lock per object. A new adapter setting,
+<code>read_mode</code>, chooses who copies cached objects:</p>
+<div class="table-wrap"><table>
+<caption>read_mode settings</caption>
+<tr><th scope="col">Setting</th><th scope="col">Who reads a cached object</th><th scope="col">What we measured</th></tr>
+<tr><td class="hi"><code>"pool"</code> (default)</td><td>A read worker, for every key</td><td>Lowest latency for a lone request; most CPU per object</td></tr>
+<tr><td class="hi"><code>"inline"</code></td><td>The worker that took the request, with <code>preadv2(RWF_NOWAIT)</code>; only uncached keys go to the pool</td><td>2-9 times less CPU per object; slower for a lone request, faster with several in flight</td></tr>
+<tr><td class="hi"><code>"adaptive"</code></td><td>The pool while fewer than <code>read_busy_target</code> reads (default 16) are in flight, inline above</td><td>Pool latency when idle; a request split between the two waits for the slower half</td></tr>
+</table></div>
+<pre><code>--l2-adapter '{"type": "fs_native", "base_path": "/mnt/pnfs/lmcache/l2",
+               "held_fd_capacity": 4096, "read_mode": "inline"}'</code></pre>
+<p>The mode never changes which bytes are read, only who copies them.
+With <code>use_odirect</code> on, every read goes to the device, so every
+mode behaves as <code>"pool"</code>. A filesystem that refuses
+<code>RWF_NOWAIT</code> also falls back to the pool after the first
+attempt: tmpfs refuses it, local XFS accepts it, and so far the Linux NFS
+client refuses it. On a Linux 7.3-rc2 client with an NFSv4.2 pNFS
+(flexible files) mount from the lab's Lattice server, a buffered
+<code>preadv2(RWF_NOWAIT)</code> fails with <code>EOPNOTSUPP</code>. The
+site profile's doctor step and the <code>inline_unsupported</code> counter
+in each read-mode record tell you which case you are in.</p>
+<p>On NFS the three modes therefore behave the same. In that lab, two
+runs at 1, 4 and 16 requests in flight put every mode between 417,475
+and 505,117 objects per second, with CPU per object within 9% of
+<code>"pool"</code> in each cell. A 15-second cell at 16 in flight sent 16
+OPENs for the 16 objects in each mode.</p>
+<p>An earlier build of the descriptor cache stalled here. It let readers
+that missed on the same file open it at the same time and kept one
+descriptor. At first touch the request workers' inline attempts and the
+read workers opened the same files at once. Lattice answers concurrent
+opens of one file from one client with <code>NFS4ERR_DELAY</code>, and the
+client's retry delay grows to seconds. At 16 requests in flight
+<code>"inline"</code> and <code>"adaptive"</code> fell to 7 and 14 objects
+per second, and one 15-second inline cell sent 95 OPENs and finished 17
+requests. The cache now opens each file once at a time (section 1), and
+the same cell finishes 459,213 requests. On local XFS the crossover points
+depend on how many copies run at once and on your CPU's cache layout, so
+compare the modes at your own load; the results page has our
+numbers.</p>
+</section>
+
+<section id="kernel">
+<h2>10. The NFS client change, and how to test it</h2>
+<p>Profiling plain NFSv4.2 opens showed a spin lock taking 10% of all
+cycles, under the client's state-owner code. A state owner is the NFSv4
+identity a client opens files under, one per credential. Two locks are
+involved: the per-server <code>clp-&gt;cl_lock</code>, which every open to
+that server from the host takes to find its state owner, and the state
+owner's own <code>so_lock</code>, which every open and close under one
+credential takes.</p>
+<p>Four Linux kernel commits address both locks and measure the
+result. They are public on the branch
+<a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/log/?h=2026-10-30-dmabuf-on-axboe-for-7.4-nfs">2026-10-30-dmabuf-on-axboe-for-7.4-nfs</a>
+(<a href="#source">section 2</a>):</p>
+<ol>
+<li><strong><a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/commit/?h=2026-10-30-dmabuf-on-axboe-for-7.4-nfs&amp;id=459e1050adb9d">selftests: filesystems: add an NFS open scaling test</a>.</strong>
+<code>nfs_open_scale</code> opens and closes a set of small files under an
+NFS directory from a growing number of threads and reports opens per
+second at each thread count. By default the threads share one credential
+and so one state owner. <code>-u</code> gives each thread its own uid (it
+needs root), so the client-wide and the per-owner locks can be told
+apart; <code>-r N</code> cycles N uids per thread to stress owner
+lifetime. Usage:
+<code>nfs_open_scale -d &lt;dir on NFS&gt; -t 1,2,4,8 -f 64 -s 4 [-u] [-r N] [-F]</code>,
+or the directory in <code>NFS_OPEN_SCALE_DIR</code>; <code>-F</code> allows
+a non-NFS directory for comparison.</li>
+<li><strong><a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/commit/?h=2026-10-30-dmabuf-on-axboe-for-7.4-nfs&amp;id=1fca17391efb5">NFSv4: find an in-use state owner without taking cl_lock</a>.</strong>
+The lookup walks the owner tree under RCU and takes a reference only
+on an owner already in use; idle owners still take the locked path.
+Owners are freed after an RCU grace period.</li>
+<li><strong><a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/commit/?h=2026-10-30-dmabuf-on-axboe-for-7.4-nfs&amp;id=170a7e01aa800">NFSv4: do not scan the state owner LRU on every open</a>.</strong>
+The idle-owner scan is skipped while the list is empty and otherwise runs
+at most once a second per server.</li>
+<li><strong><a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/commit/?h=2026-10-30-dmabuf-on-axboe-for-7.4-nfs&amp;id=83fb1363c2fa6">NFSv4: protect the open counts with a per-state lock</a>.</strong>
+Each open file's state gets its own lock for its open counts and mode,
+which the cached-open, open-stateid update and close paths took under
+the owner's <code>so_lock</code>. Opens of different files under one
+credential no longer share a lock. <code>so_lock</code> keeps protecting
+the owner's list of open files.</li>
+</ol>
+<p>We measured them as an A/B on one 8-vCPU virtual machine, NFSv4.2 over
+loopback to a Linux server in the same machine with read delegations
+granted, so no OPEN reached the server after the first open of each file.
+Boots alternated between three kernels, two boots each, three runs per
+boot: the base (v7.3-rc7 with the selftest), commits 2 and 3, and all
+four commits.</p>
+<figure class="chart" id="chart-kernel">
+<h3>Opens per second, threads sharing one credential</h3>
+<p class="cap">nfs_open_scale on an 8-vCPU virtual machine, median of six runs per bar</p>
+<ul class="legend" aria-hidden="true"></ul>
+<svg role="img" aria-labelledby="chart-kernel-desc"></svg>
+<p id="chart-kernel-desc" class="cap">Bar chart. At 8 threads the base kernel opens 1.32 million files per second, commits 2 and 3 1.27 million, and all four commits 2.16 million. At 1 to 4 threads the three kernels are within 6% of each other. The table below has every value.</p>
+<div class="tip" role="presentation"></div>
+</figure>
+<div class="table-wrap"><table>
+<caption>nfs_open_scale, opens per second, median of six runs [range]</caption>
+<tr><th scope="col">Credentials</th><th scope="col">Threads</th><th scope="col">Base</th><th scope="col">Commits 2-3</th><th scope="col">All four</th><th scope="col">All four vs base</th></tr>
+<tr><td>One shared</td><td>1</td><td>388,185</td><td>391,208</td><td>399,210</td><td>+2.8%</td></tr>
+<tr><td>One shared</td><td>2</td><td>706,205</td><td>713,240</td><td>721,212</td><td>+2.1%</td></tr>
+<tr><td>One shared</td><td>4</td><td>1,252,326</td><td>1,249,964</td><td>1,328,593</td><td>+6.1%</td></tr>
+<tr><td>One shared</td><td>8</td><td>1,321,686 [1.27-1.48M]</td><td>1,274,300 [0.91-1.46M]</td><td>2,163,788 [1.99-2.17M]</td><td>+63.7%</td></tr>
+<tr><td>One per thread</td><td>4</td><td>1,205,593</td><td>1,230,073</td><td>1,255,808</td><td>+4.2%</td></tr>
+<tr><td>One per thread</td><td>8</td><td>1,757,260 [1.06-1.95M]</td><td>2,060,338 [1.85-2.07M]</td><td>2,128,936 [2.09-2.15M]</td><td>+21.2%</td></tr>
+</table></div>
+<p><strong>With one shared credential, which is how an LMCache reader pool
+opens files, the per-state lock lifts opens per second 64% at 8
+threads</strong>, and the slowest of its six runs (1.99 million) beats the
+fastest base run (1.48 million). Commits 2 and 3 alone give nothing in
+that case. Profiles show why: on the kernel with commits 2 and 3, 20.6%
+of cycles at 8 threads are in the spin lock slow path, nearly all of it
+on <code>so_lock</code> (<code>nfs4_try_open_cached</code>,
+<code>nfs4_get_open_state</code>, <code>__nfs4_close</code>,
+<code>update_open_stateid</code>). With all four commits the slow path
+drops out of the top three symbols; what remains is the list insert and
+delete of an open state, about 3% of cycles. With a credential per thread
+there is no shared owner, and commits 2 and 3 give most of the gain by
+taking <code>cl_lock</code> off the lookup.</p>
+<p>A kernel with lock, RCU, memory and list debugging (lockdep, KASAN)
+ran owner churn, uid rotation, both credential modes and remounts with all
+four commits and reported nothing. Those runs open files only for read;
+opens for write and state recovery after a lease expiry are not yet
+tested.</p>
+<h3>On two 16-core hosts</h3>
+<p>We then repeated the A/B on two desktop hosts with 16 cores and 32
+threads each: one an NFS client of the Linux server on the same host,
+the other a client of that server over a 1 Gb/s link. Both mounts are
+NFSv4.2 with read delegations, so the opens stay on the client. Each
+kernel was booted fresh and idle and ran three times. The kernel without
+the commits is <a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/log/?h=2026-10-30-dmabuf-on-axboe-for-7.4">2026-10-30-dmabuf-on-axboe-for-7.4</a>;
+the kernel with them is <a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/log/?h=2026-10-30-dmabuf-on-axboe-for-7.4-nfs">2026-10-30-dmabuf-on-axboe-for-7.4-nfs</a>, the same tree
+plus the four commits.</p>
+<figure class="chart" id="chart-hw">
+<h3>Opens per second on a 16-core host, threads sharing one credential</h3>
+<p class="cap">nfs_open_scale, client on the same host as the NFS server, median of three runs on a fresh boot</p>
+<ul class="legend" aria-hidden="true"></ul>
+<svg role="img" aria-labelledby="chart-hw-desc"></svg>
+<p id="chart-hw-desc" class="cap">Line chart. Without the commits, opens per second rise to 1.66 million at 8 threads and fall to 0.91 million at 16 and 0.97 million at 32. With the four commits they reach 1.76 million at 8, 1.54 million at 16 and 1.74 million at 32. From 1 to 4 threads the two kernels are within 2%. The table below has both hosts.</p>
+<div class="tip" role="presentation"></div>
+</figure>
+<div class="table-wrap"><table>
+<caption>nfs_open_scale on hardware, opens per second, median of three runs on a fresh boot</caption>
+<tr><th scope="col">Client</th><th scope="col">Credentials</th><th scope="col">Threads</th><th scope="col">Without</th><th scope="col">With the four commits</th><th scope="col">Change</th></tr>
+<tr><td>Same host as the server</td><td>One shared</td><td>8</td><td>1.660M</td><td>1.760M</td><td>+6.0%</td></tr>
+<tr><td>Same host as the server</td><td>One shared</td><td>16</td><td>0.912M</td><td>1.537M</td><td>+68.5%</td></tr>
+<tr><td>Same host as the server</td><td>One shared</td><td>32</td><td>0.973M</td><td>1.735M</td><td>+78.4%</td></tr>
+<tr><td>Over 1 Gb/s</td><td>One shared</td><td>8</td><td>1.723M</td><td>1.865M</td><td>+8.2%</td></tr>
+<tr><td>Over 1 Gb/s</td><td>One shared</td><td>16</td><td>0.942M</td><td>1.511M</td><td>+60.5%</td></tr>
+<tr><td>Over 1 Gb/s</td><td>One shared</td><td>32</td><td>0.963M</td><td>1.673M</td><td>+73.7%</td></tr>
+<tr><td>Same host as the server</td><td>One per thread</td><td>16</td><td>1.130M</td><td>1.473M</td><td>+30.3%</td></tr>
+<tr><td>Same host as the server</td><td>One per thread</td><td>32</td><td>1.084M</td><td>1.367M</td><td>+26.1%</td></tr>
+<tr><td>Over 1 Gb/s</td><td>One per thread</td><td>16</td><td>1.105M</td><td>1.404M</td><td>+27.0%</td></tr>
+<tr><td>Over 1 Gb/s</td><td>One per thread</td><td>32</td><td>1.058M</td><td>1.329M</td><td>+25.6%</td></tr>
+</table></div>
+<p>Without the commits, opens under one credential collapse past 8
+threads: from 1.66-1.72 million per second at 8 threads to 0.91-0.97
+million at 16 and 32. With them, both hosts hold 1.51-1.74 million, and
+at 16 and 32 threads the slowest run with the commits beats the fastest
+run without them. Up to 4 threads nothing changes beyond 4%.</p>
+<p>For LMCache the effect is smaller and depends on where you measure.
+The connector, called directly with one open per read, completed 10-12%
+more reads with the commits. Through the MP server's storage manager the
+difference was within run-to-run noise (-1% to +2%), for the reason given
+at the top of this page: there the opens are a small part of each
+object's cost.</p>
+<p><strong>Test it on a client with more cores.</strong> A shared lock
+costs more as cores grow, and our clients have 16. A site can run the
+same A/B on its own clients against its Lattice or NFS mount:</p>
+<ol>
+<li>Build two client kernels from the same base, one without and one
+with the four commits; build the selftest from the patched tree
+(<code>make -C tools/testing/selftests TARGETS=filesystems/nfs</code>) and
+use the same binary on both kernels.</li>
+<li>Boot the base kernel and run, on a directory of the mount used by
+nothing else,
+<code>nfs_open_scale -d &lt;dir&gt; -t 1,2,4,8,16,32 -f 64 -s 4</code>
+three times, then the same as root with <code>-u</code>. The site
+profile's kernel step runs the first form when
+<code>CONFIG_KNLP_RPL2_SITE_KERNEL_SELFTEST</code> names the binary.</li>
+<li>Boot the patched kernel and repeat; alternate boots at least twice so
+each kernel has two boots.</li>
+<li>Record opens per second for each thread count and mode, the kernel
+release, the client's core count, whether the server grants read
+delegations, and one profile per kernel at the top thread count
+(<code>perf record -g</code>, then the callers of
+<code>native_queued_spin_lock_slowpath</code>).</li>
+</ol>
+<p>Compare the shared-credential rows with ours. A gain that grows with
+cores in those rows says the change is worth more on large clients than
+on our 16-core hosts; the per-thread rows separate the client-wide lock
+from the per-owner one. The site profile's records and these runs are
+what we would like to see from other clients.</p>
+</section>
+
+
+<section id="limits">
+<h2>11. Limits</h2>
+<p>Our pNFS figures come from one metadata server and one data server on
+one host (<a href="#testbed">the test system</a>), with a small RonDB
+configuration, one NVMe drive and a remote client at 1 Gb/s. The
+many-client plateau describes that shared host; a dedicated metadata
+server saturates at a different rate, but it still sees four operations
+per read from every client that opens per read. The first read of an
+object still sends LOOKUP and OPEN. We did not measure layout recall
+storms, the server-side cost of many held open states, or a serving
+engine at scale: the one time-to-first-token result is vLLM with one
+8B model on the lab host, with its KV data in host memory. The one measurement through LMCache's MP server used a Linux NFS
+server with read delegations and small cached objects, not pNFS. The
+kernel change is tested for opens for read only; opens for write and
+state recovery after a lease expiry are not yet tested.</p>
+</section>
+<section id="restore-architecture" aria-labelledby="restore-heading">
+<span class="eyebrow">Proposed scale-out architecture</span>
+<h2 id="restore-heading">12. Can pNFS keep KV restore faster than recompute in 2032?</h2>
+<p class="lead">Faster GPUs shorten the time available to restore a prompt’s
+key-value (KV) cache. This experiment tests whether reading from several
+servers in parallel still beats a fresh prefill under load.</p>
+
+<figure class="restore-map" aria-label="Proposed Flex Files cluster for a KV restore">
+  <div class="restore-box restore-meta">
+    <b>1 dedicated metadata server</b>
+    <strong>pNFS Flex Files</strong>
+    <small>Maps files to data servers and manages open state.</small>
+  </div>
+  <div class="restore-wire restore-layout">Layout<i aria-hidden="true"></i>Request &amp; reply</div>
+  <div class="restore-box restore-client">
+    <b>16–64 client hosts</b>
+    <strong>LMCache + vLLM</strong>
+    <small>Start with four GPU hosts and generate competing reads on the CPU hosts.</small>
+    <hr>
+    <b>Current client path</b>
+    <strong>NIC &rarr; host RAM &rarr; GPU</strong>
+    <em>Proposed direct placement</em>
+    <strong>NIC &rarr; GPU memory</strong>
+  </div>
+  <div class="restore-box">
+    <b>4–8 data servers</b>
+    <strong>XFS on local NVMe</strong>
+    <small>8–16 PCIe 5.0 SSDs per server. Distribute each prefix’s KV objects across servers.</small>
+  </div>
+  <div class="restore-wire">KV data<i aria-hidden="true"></i>TCP or RDMA</div>
+  <figcaption>The client asks the metadata server where to read, then fetches
+  objects in parallel from the data servers. Held descriptors can save
+  repeated opens. The KV bytes bypass the metadata server on this path.</figcaption>
+</figure>
+
+<p><strong>Size both ends of the network.</strong> A useful starting point is
+200–400 Gb/s per host over RDMA-capable Ethernet or InfiniBand. For a
+single restore above 50 GB/s, test two independent 400 Gb/s links
+on the receiving client and enough aggregate bandwidth on the storage side. Check the NIC and
+GPU PCIe paths and verify that traffic actually uses both links.</p>
+
+<h3>How much bandwidth does one restore need?</h3>
+<p>Take the <a href="https://kvcache.io/cache-reuse-projections.html">cache reuse
+projection</a> with an unchanged 80,000-token prefix and 71.2 MB of saved state.
+If effective GPU compute grows 50% a year from a 26 ms prefill in 2026,
+the same prefill takes <strong>2.28 ms in 2032</strong>. Allow 1 ms for lookup
+and setup and assume no replay work. That leaves 1.28 ms for the transfer.
+The year 2032 is a test scenario. The actual crossover depends on the workload and hardware.</p>
+<div class="restore-budget">
+  <div class="restore-control"><label for="restore-rate">Useful bandwidth per restore</label><output id="restore-speed" for="restore-rate">50 GB/s</output></div>
+  <input id="restore-rate" type="range" min="10" max="150" step="1" value="50" aria-describedby="restore-explanation">
+  <div class="restore-bar"><span>Recompute</span><div><i id="prefill-width" style="width:91.31%"></i></div><span>2.28 ms</span></div>
+  <div class="restore-bar"><span>Restore</span><div><i id="restore-width" style="width:96.96%"></i></div><span id="restore-time">2.42 ms</span></div>
+  <p id="restore-verdict" aria-live="polite">Recompute wins by 0.14 ms at 50 GB/s.</p>
+</div>
+<p id="restore-explanation">In this example, restore needs <strong>more than
+55.5 GB/s</strong> of useful data per request. A single 400 Gb/s port
+tops out at 50 GB/s before protocol overhead. Adding drives alone cannot
+close that gap. The slider models one cache hit. Enter the measured transfer rate
+after network, PCIe and memory contention.</p>
+
+<h3>Three paths to compare</h3>
+<ol class="experiment-steps">
+  <li><strong>Flex Files over TCP.</strong> Compare opening every object
+  with <a href="#configure">held descriptors</a> on the same mount.
+  Test the <a href="#kernel">Linux client patches</a> independently.</li>
+  <li><strong>Flex Files over RDMA.</strong> Keep the same files and
+  host staging. Have the metadata server advertise RDMA endpoints and
+  verify <a href="https://www.rfc-editor.org/rfc/rfc8267.html">NFS over RDMA</a>
+  on each data connection. The metadata mount alone cannot establish that.</li>
+  <li><strong>Direct placement into GPU memory.</strong> This path needs
+  development and verification. Our <a href="io-uring-dmabuf.html">local
+  DMA-BUF path</a> registers a GPU buffer against a local XFS file. Here, with
+  <a href="https://www.rfc-editor.org/rfc/rfc8435.html">Flex Files</a>,
+  XFS runs on a data server and LMCache opens an NFS file. Verify that the
+  client NIC can write into registered GPU memory and trace host copies
+  before claiming direct placement.</li>
+</ol>
+
+<h3>What would demonstrate a benefit?</h3>
+<p><strong>Scale clients first.</strong> Run the <a href="#quickstart">CPU site
+profile</a> on increasing numbers of hosts. Compare a hot set with a
+working set larger than aggregate server RAM. Record metadata operations,
+CPU time, per-server traffic and actual NVMe reads. Check whether a
+single prefix draws data from several servers.</p>
+<p><strong>Then scale GPUs per host.</strong> Run vLLM with LMCache’s
+multiprocess server and <code>fs_native</code>. Hold the model, precision,
+prefixes and arrival rate fixed. Verify equivalent outputs. Compare the
+time until KV is usable on the GPU against recomputing the same prefix,
+then report median and p99 time to first token at equal load. A cluster
+can serve more requests per second while an individual restore still
+loses to recompute.</p>
+</section>
+<nav class="page-nav" aria-label="ReadPlan pages"><a href="lmcache-readplan-l2-results.html">&larr; Results</a><a href="lmcache-readplan-l2-reproduce.html">Reproduce &rarr;</a></nav>
+<footer>
+<a href="lmcache-readplan-l2.html">ReadPlan overview</a>
+&nbsp;&middot;&nbsp; <a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/rpl2">Reproduction scripts</a>
+&nbsp;&middot;&nbsp; <a href="kmesh.html">KMesh</a>
+</footer>
+</main>
+<script>
+(() => {
+  const rate = document.getElementById("restore-rate");
+  function updateBudget() {
+    const speed = Number(rate.value);
+    const prefill = 26 / 1.5 ** 6;
+    const restore = 1 + 71.2 / speed;
+    const scale = Math.max(2.5, restore);
+    const delta = Math.abs(prefill - restore);
+    const winner = restore < prefill ? "Restore" : "Recompute";
+    rate.setAttribute("aria-valuetext", speed + " gigabytes per second");
+    document.getElementById("restore-speed").value = speed + " GB/s";
+    document.getElementById("restore-time").textContent = restore.toFixed(2) + " ms";
+    document.getElementById("prefill-width").style.width = 100 * prefill / scale + "%";
+    document.getElementById("restore-width").style.width = 100 * restore / scale + "%";
+    document.getElementById("restore-verdict").textContent =
+      winner + " wins by " + delta.toFixed(2) + " ms at " + speed + " GB/s.";
+  }
+  rate.addEventListener("input", updateBudget);
+  updateBudget();
+
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const fmt = v => v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : v >= 1e3 ? Math.round(v / 1e3) + "k" : String(v);
+  const full = v => v.toLocaleString("en-US");
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs, parent, text) => {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text !== undefined) e.textContent = text;
+    if (parent) parent.appendChild(e);
+    return e;
+  };
+  function frame(fig, series) {
+    const legend = fig.querySelector(".legend");
+    series.forEach(s => {
+      const li = document.createElement("li");
+      li.innerHTML = '<i style="background:' + css(s.color) + '"></i>' + s.name;
+      legend.appendChild(li);
+    });
+    const svg = fig.querySelector("svg");
+    // Draw in the container's own pixels so text stays 12px on a phone.
+    const W = Math.round(Math.max(320, Math.min(860, (fig.clientWidth - 36) || 860)));
+    return { svg, tip: fig.querySelector(".tip"), W, H: W < 600 ? 280 : 340, narrow: W < 600 };
+  }
+  function showTip(fig, tip, evt, html) {
+    const r = fig.getBoundingClientRect();
+    tip.innerHTML = html;
+    tip.style.display = "block";
+    let x = evt.clientX - r.left + 14, y = evt.clientY - r.top - 10;
+    if (x + tip.offsetWidth > r.width - 8) x = evt.clientX - r.left - tip.offsetWidth - 14;
+    tip.style.left = x + "px";
+    tip.style.top = y + "px";
+  }
+  function axes(svg, W, H, m, ymax, ticks, xs, xlabel, ylabel) {
+    const y = v => H - m.b - (v / ymax) * (H - m.t - m.b);
+    ticks.forEach(t => {
+      el("line", { x1: m.l, x2: W - m.r, y1: y(t), y2: y(t), stroke: css("--grid"), "stroke-width": 1 }, svg);
+      el("text", { x: m.l - 8, y: y(t) + 4, "text-anchor": "end" }, svg, fmt(t));
+    });
+    el("text", { x: (m.l + W - m.r) / 2, y: H - 4, "text-anchor": "middle" }, svg, xlabel);
+    el("text", { x: 12, y: m.t - 10 }, svg, ylabel);
+    return y;
+  }
+  function lineChart(id, xs, series, ymax, ticks, xlabel, ylabel) {
+    const fig = document.getElementById(id), { svg, tip, W, H, narrow } = frame(fig, series);
+    const m = { l: 48, r: narrow ? 78 : 110, t: 28, b: 42 };
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    const y = axes(svg, W, H, m, ymax, ticks, xs, xlabel, ylabel);
+    const x = i => m.l + (i / (xs.length - 1)) * (W - m.l - m.r);
+    xs.forEach((v, i) => el("text", { x: x(i), y: H - m.b + 18, "text-anchor": "middle" }, svg, v));
+    series.forEach(s => {
+      const d = s.values.map((v, i) => (i ? "L" : "M") + x(i) + " " + y(v)).join(" ");
+      el("path", { d, fill: "none", stroke: css(s.color), "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+      s.values.forEach((v, i) => el("circle", { cx: x(i), cy: y(v), r: 4.5, fill: css(s.color), stroke: css("--card"), "stroke-width": 2 }, svg));
+      const last = s.values.length - 1;
+      el("text", { x: x(last) + 10, y: y(s.values[last]) + 4, class: "lbl" }, svg, s.name.split(" ")[0] + " " + fmt(s.values[last]));
+    });
+    const cross = el("line", { y1: m.t, y2: H - m.b, stroke: css("--muted"), "stroke-width": 1, "stroke-dasharray": "3 3", visibility: "hidden" }, svg);
+    xs.forEach((v, i) => {
+      const w = (W - m.l - m.r) / (xs.length - 1);
+      const hit = el("rect", { x: x(i) - w / 2, y: m.t, width: w, height: H - m.t - m.b, fill: "transparent" }, svg);
+      hit.addEventListener("mousemove", e => {
+        cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+        showTip(fig, tip, e, "<b>" + v + " " + xlabel.toLowerCase().replace(/s$/, v === 1 ? "" : "s") + "</b><br>" +
+          series.map(s => '<span style="color:' + css(s.color) + '">&#9632;</span> ' + s.name + ": " + full(s.values[i])).join("<br>"));
+      });
+      hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); tip.style.display = "none"; });
+    });
+  }
+  function barChart(id, xs, series, ymax, ticks, xlabel, ylabel) {
+    const fig = document.getElementById(id), { svg, tip, W, H } = frame(fig, series);
+    const m = { l: 48, r: 12, t: 28, b: 42 };
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    const y = axes(svg, W, H, m, ymax, ticks, xs, xlabel, ylabel);
+    const group = (W - m.l - m.r) / xs.length, gap = 2, bw = Math.min(34, (group * 0.7 - gap * (series.length - 1)) / series.length);
+    xs.forEach((v, i) => {
+      const gx = m.l + i * group + (group - (bw * series.length + gap * (series.length - 1))) / 2;
+      el("text", { x: m.l + i * group + group / 2, y: H - m.b + 18, "text-anchor": "middle" }, svg, v);
+      series.forEach((s, j) => {
+        const val = s.values[i], top = y(val), bx = gx + j * (bw + gap), h = H - m.b - top, r = Math.min(4, h);
+        el("path", { d: "M" + bx + " " + (H - m.b) + "V" + (top + r) + "Q" + bx + " " + top + " " + (bx + r) + " " + top +
+          "H" + (bx + bw - r) + "Q" + (bx + bw) + " " + top + " " + (bx + bw) + " " + (top + r) + "V" + (H - m.b) + "Z", fill: css(s.color) }, svg);
+        if (i === xs.length - 1 && j === series.length - 1) el("text", { x: bx + bw / 2, y: top - 6, "text-anchor": "middle", class: "lbl" }, svg, val >= 1e5 ? fmt(val) : full(val));
+        const hit = el("rect", { x: bx - 1, y: m.t, width: bw + 2, height: H - m.t - m.b, fill: "transparent" }, svg);
+        hit.addEventListener("mousemove", e => showTip(fig, tip, e, "<b>" + v + (fig.dataset.unit === "" ? "" : " threads") + "</b><br>" + s.name + ": " + full(val)));
+        hit.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+      });
+    });
+  }
+  lineChart("chart-clients", [1, 2, 4, 8, 16], [
+    { name: "Open per read", color: "--s1", values: [12276, 17517, 44527, 41398, 37926] },
+    { name: "Held descriptors", color: "--s2", values: [32483, 61392, 103642, 139479, 140427] },
+  ], 150000, [0, 50000, 100000, 150000], "Clients", "reads/s");
+  barChart("chart-kernel", [1, 2, 4, 8], [
+    { name: "Base", color: "--s1", values: [388185, 706205, 1252326, 1321686] },
+    { name: "Commits 2-3", color: "--s2", values: [391208, 713240, 1249964, 1274300] },
+    { name: "All four commits", color: "--s3", values: [399210, 721212, 1328593, 2163788] },
+  ], 2500000, [0, 500000, 1000000, 1500000, 2000000, 2500000], "Threads", "opens/s");
+  const vllmX = ["Idle, 1", "Idle, 4", "Busy, 1", "Busy, 4"];
+  barChart("chart-vllm-buf", vllmX, [
+    { name: "Baseline (held 0)", color: "--s1", values: [145, 348, 1522, 2183] },
+    { name: "Held descriptors (4096)", color: "--s2", values: [142, 343, 148, 351] },
+  ], 3000, [0, 1000, 2000, 3000], "Metadata server, requests in flight", "ms");
+  barChart("chart-vllm-odir", vllmX, [
+    { name: "Baseline (held 0)", color: "--s1", values: [185, 520, 1493, 2982] },
+    { name: "Held descriptors (4096)", color: "--s2", values: [183, 507, 258, 621] },
+  ], 3000, [0, 1000, 2000, 3000], "Metadata server, requests in flight", "ms");
+  lineChart("chart-hw", [1, 2, 4, 8, 16, 32], [
+    { name: "Without the commits", color: "--s1", values: [383000, 642000, 1112000, 1660000, 912000, 973000] },
+    { name: "With the four commits", color: "--s3", values: [377000, 636000, 1128000, 1760000, 1537000, 1735000] },
+  ], 2000000, [0, 500000, 1000000, 1500000, 2000000], "Threads", "opens/s");
+})();
+</script>
+</body>
+</html>

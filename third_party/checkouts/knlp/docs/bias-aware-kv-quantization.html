@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bias-aware KV quantization: a repair with a serving cost | knlp</title>
+<meta name="description" content="Bias-aware FP8 repairs the tested long-context retrieval failure, but its kernel loses to K16/V8 in the equal-memory serving test. The negative result, limits, and measured comparison.">
+<link rel="canonical" href="https://knlp.io/bias-aware-kv-quantization.html">
+<link rel="stylesheet" href="assets/asymmetric-guide.css?v=20261019b">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+<a class="brand" href="./">knlp <span>/ bias-aware KV quantization</span></a>
+<nav aria-label="Main navigation">
+<a href="#prebias">Quality repair</a>
+<a href="#speed">Serving result</a>
+<a href="asymmetric-quantization.html">Asymmetric quantization</a>
+</nav>
+</header>
+<main id="main">
+<div class="hero">
+<p class="eyebrow">Completed research · negative serving result</p>
+<h1>Bias-aware FP8 repairs retrieval.<br>Its serving cost is too high.</h1>
+<p class="lead">Can we fix the key-quantization failure, keep both keys and values in FP8, and make the correction fast enough to serve? The tested pre-bias representation repairs retrieval. Its optimized kernel delivers <strong>35% fewer completed requests per second</strong> than asymmetric K16/V8 in the equal-memory test, with <strong>2.06× p95 request latency</strong>.</p>
+<p class="scope">This page covers that closed pre-bias experiment. Current asymmetric K16/V8 results, supported models, and installation are on the <a href="asymmetric-quantization.html">asymmetric quantization guide</a>.</p>
+<div class="hero-actions">
+<a class="button" href="asymmetric-quantization.html">Use asymmetric quantization <span aria-hidden="true">→</span></a>
+<a href="#speed">Read the negative result</a>
+</div>
+</div>
+
+<section id="prebias">
+<h2>The representation repairs the tested failure</h2>
+<p>Ordinary FP8 key storage destroys long-context retrieval on the tested Qwen2.5-7B model. Pre-bias stores bias-removed keys in FP8 and restores the position-dependent bias contribution inside attention. Values also remain in FP8. The correction recovers the information that ordinary key quantization loses.</p>
+<div class="table-wrap">
+<table>
+<caption>Qwen2.5-7B: needle-retrieval score at each tested input length. Higher is better.</caption>
+<thead><tr><th scope="col">KV representation</th><th scope="col">8,192 tokens</th><th scope="col">16,384 tokens</th><th scope="col">30,720 tokens</th></tr></thead>
+<tbody>
+<tr><th scope="row">Ordinary FP8 keys / FP8 values</th><td>0.00</td><td>0.00</td><td>0.00</td></tr>
+<tr><th scope="row">Pre-bias FP8 keys / FP8 values</th><td>1.00</td><td>1.00</td><td>1.00</td></tr>
+<tr><th scope="row">16-bit keys / FP8 values</th><td>1.00</td><td>1.00</td><td>1.00</td></tr>
+<tr><th scope="row">16-bit keys / 16-bit values</th><td>1.00</td><td>1.00</td><td>1.00</td></tr>
+</tbody>
+</table>
+</div>
+<p>The optimized correction also passes all eight clean mutation-test cases at the model's attention geometry; injected defects that affect that kernel are detected. Pre-bias provides <strong>1.50× the measured KV token capacity of K16/V8</strong>.</p>
+<p class="scope">These results establish retrieval rescue and tested kernel correctness. They do not establish general quality equivalence. The 200-problem GSM8K math screen reports 45.5% for pre-bias and 49.5% for the 16-bit reference; only aggregate scores were retained, so paired outcome analysis cannot be recovered.</p>
+</section>
+
+<section id="speed">
+<h2>More capacity does not produce more served work</h2>
+<p>The final test gives each method the same memory budget, then compares its capacity point: 32 concurrent requests for K16/V8 and 48 for pre-bias. It uses Qwen2.5-7B on one H100, identical seeded prompts, 30,720 input tokens and 128 fixed output tokens. Both arms use FlashInfer's generic kernel family.</p>
+<div class="table-wrap">
+<table>
+<caption>Equal-memory serving result. Ratios compare pre-bias with K16/V8; throughput uses the ratio of the two block means.</caption>
+<thead><tr><th scope="col">Metric</th><th scope="col">K16/V8</th><th scope="col">Pre-bias FP8</th><th scope="col">Pass rule</th></tr></thead>
+<tbody>
+<tr><th scope="row">Concurrent requests</th><td>32</td><td>48</td><td>Use each capacity point</td></tr>
+<tr><th scope="row">Completed requests / second</th><td>0.656167</td><td>0.428922</td><td>—</td></tr>
+<tr><th scope="row">Throughput ratio</th><td>1.000×</td><td><strong>0.654×</strong></td><td>At least 1.20×</td></tr>
+<tr><th scope="row">p95 request-latency ratio</th><td>1.000×</td><td><strong>2.056×</strong></td><td>At most 1.25×</td></tr>
+</tbody>
+</table>
+</div>
+<div class="callout"><strong>The optimized pre-bias kernel fails both serving conditions.</strong>Pre-bias remains near 0.43 requests per second at concurrencies 16, 24, 32, and 48. The sweep points to a prefill bottleneck: extra cache capacity adds waiting without increasing completed work.</div>
+<p>Separate kernel measurements also show a cost: pre-bias takes 1.687× the 16-bit-key kernel time at 4,096 tokens and 1.107× at 32,768 tokens. Five fresh processes confirm the pattern at the served geometry. Smaller storage alone does not guarantee faster attention.</p>
+<p class="scope">The serving evidence contains two agreeing interleaved blocks, rather than the five planned repetitions. Both throughput and latency miss their bounds by wide margins, so the review accepts the negative engineering decision. This is not a five-repetition performance certification or a claim about every future bias-aware implementation.</p>
+</section>
+
+<section id="history">
+<h2>Evidence and scope</h2>
+<p>The served geometry is 28 query heads, 4 key/value heads, and rotary base 1,000,000. The measured source versions are <a href="https://github.com/mcgrof/vllm/commit/8a1714108cb99878c707db838e182b46dc27e8d1">vLLM <code>8a1714108</code></a> and <a href="https://github.com/mcgrof/flashinfer/commit/6dfdc83359787176329e1d048ea4b33e78fc86c5">FlashInfer <code>6dfdc833</code></a>. These are the experimental pre-bias versions, not the current asymmetric installation recipe.</p>
+<details>
+<summary>Serving blocks behind the decision</summary>
+<div class="table-wrap">
+<table>
+<caption>Each block compares K16/V8 at concurrency 32 with pre-bias at concurrency 48.</caption>
+<thead><tr><th scope="col">Block</th><th scope="col">K16/V8 requests/s</th><th scope="col">Pre-bias requests/s</th><th scope="col">Throughput ratio</th><th scope="col">p95 latency ratio</th></tr></thead>
+<tbody>
+<tr><th scope="row">1</th><td>0.657397</td><td>0.428839</td><td>0.6523×</td><td>2.061×</td></tr>
+<tr><th scope="row">2</th><td>0.654936</td><td>0.429004</td><td>0.6550×</td><td>2.051×</td></tr>
+</tbody>
+</table>
+</div>
+</details>
+<p class="scope">The conclusion applies to this representation, kernel family, model, hardware, and workload. The quality repair and measured capacity remain valid results. Further tuning of this kernel line is closed; a materially different representation, kernel family, or hardware target would require a new study.</p>
+</section>
+
+<section id="remaining">
+<h2>Use the current asymmetric guide</h2>
+<p id="policy">K16/V8 keeps the keys at 16-bit precision and compresses values to FP8. Its current performance and quality claims are qualified per model and workload.</p>
+<div class="detail-links" id="picture">
+<a href="asymmetric-quantization.html"><span>Asymmetric quantization: value, models, and installation</span><span aria-hidden="true">→</span></a>
+<a id="tools" href="asymmetric-results.html"><span>Asymmetric results, measured data, and planning tools</span><span aria-hidden="true">→</span></a>
+<a href="fp8-kv-failure-atlas.html"><span>FP8 KV-cache failure mechanisms and model probes</span><span aria-hidden="true">→</span></a>
+<a href="fused-quant/fp8-attention-hardware-notes.md"><span>Attention kernel and hardware measurement notes</span><span aria-hidden="true">→</span></a>
+</div>
+</section>
+</main>
+<footer>knlp · Bias-aware symmetric FP8 experiment · Serving decision closed; retrieval and capacity findings retained.</footer>
+</body>
+</html>

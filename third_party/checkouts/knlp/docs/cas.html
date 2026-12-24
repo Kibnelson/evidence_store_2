@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cartridges at Scale: A LongHealth Reproduction</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #0a0e14; --bg2: #10151c; --bg3: #161d26;
+  --surface: #1a222e; --border: #2a3444; --border2: #3a4a5c;
+  --text: #c8d6e5; --text2: #7a8ea0; --text3: #4a5e70;
+  --green: #00e87c; --green2: #00b85f; --green-bg: #00e87c18;
+  --cyan: #00d4c8; --amber: #f0a030; --red: #e84040;
+  --purple: #a070e8; --blue: #4090e8; --orange: #e87840;
+  --mono: 'JetBrains Mono', monospace;
+  --sans: 'IBM Plex Sans', sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.7; }
+.container { max-width: 960px; margin: 0 auto; padding: 24px; }
+header { text-align: center; padding: 40px 0 32px; border-bottom: 1px solid var(--border); margin-bottom: 32px; }
+header h1 { font-family: var(--mono); font-size: 22px; font-weight: 600; color: var(--green); margin-bottom: 8px; }
+header p { color: var(--text2); font-size: 13px; max-width: 680px; margin: 0 auto 6px; }
+header a { color: var(--cyan); text-decoration: none; }
+header a:hover { text-decoration: underline; }
+section { margin-bottom: 40px; scroll-margin-top: 20px; }
+h2 { font-family: var(--mono); font-size: 17px; font-weight: 600; color: var(--text); margin-bottom: 16px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+h3 { font-family: var(--mono); font-size: 14px; font-weight: 500; color: var(--cyan); margin: 22px 0 10px; }
+p { margin-bottom: 14px; color: var(--text2); }
+strong { color: var(--text); font-weight: 600; }
+em { color: var(--amber); font-style: normal; }
+a { color: var(--cyan); text-decoration: none; }
+a:hover { text-decoration: underline; }
+ul { margin: 0 0 14px 20px; color: var(--text2); }
+li { margin-bottom: 8px; }
+.toc { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px; margin: 0 0 32px; columns: 2; column-gap: 32px; font-family: var(--mono); font-size: 12px; }
+.toc a { color: var(--text2); display: block; padding: 3px 0; }
+.toc a:hover { color: var(--green); text-decoration: none; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 20px 0; }
+.stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; text-align: center; }
+.stat .val { font-family: var(--mono); font-size: 26px; font-weight: 700; color: var(--green); }
+.stat .val.amber { color: var(--amber); }
+.stat .val.cyan { color: var(--cyan); }
+.stat .label { font-size: 10px; color: var(--text3); margin-top: 6px; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.4; }
+.table-wrap { overflow-x: auto; margin: 16px 0; }
+table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+th { text-align: left; padding: 10px 12px; color: var(--text3); border-bottom: 2px solid var(--border); font-weight: 500; text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px; white-space: nowrap; }
+td { padding: 8px 12px; border-bottom: 1px solid var(--border); color: var(--text2); }
+td.hi { color: var(--green); font-weight: 600; }
+td.warn { color: var(--amber); font-weight: 600; }
+td.bad { color: var(--red); font-weight: 600; }
+tr:hover td { background: var(--bg3); }
+.note { background: var(--green-bg); border-left: 3px solid var(--green); padding: 12px 16px; border-radius: 0 6px 6px 0; margin: 16px 0; font-size: 13px; }
+.note strong { color: var(--green); }
+.note.amber { background: #f0a03018; border-left-color: var(--amber); }
+.note.amber strong { color: var(--amber); }
+code { font-family: var(--mono); font-size: 12px; color: var(--cyan); background: var(--bg2); padding: 1px 5px; border-radius: 3px; }
+pre { overflow-x: auto; margin: 14px 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg2); color: var(--cyan); font: 12px/1.65 var(--mono); }
+footer { text-align: center; padding: 32px 0; border-top: 1px solid var(--border); margin-top: 40px; color: var(--text3); font-size: 12px; }
+footer a { color: var(--text2); }
+@media (max-width: 640px) { .toc { columns: 1; } }
+</style>
+</head>
+<body>
+<div class="container">
+
+<header>
+  <h1>Cartridges at Scale</h1>
+  <p>An independent reproduction on a frozen Qwen3-8B over the LongHealth
+  medical question-answering benchmark. With Qwen3's shipped sampler restored,
+  the faithful isolated recipe averages 0.580 across five H100-trained
+  cartridges at the paper's 2,048-token completion cap. This page reports the
+  isolated-cartridge results and controls.</p>
+  <p><a href="https://arxiv.org/abs/2606.04557">Cartridges at Scale (arXiv:2606.04557)</a>
+  &middot; <a href="cartridges_visualization.html">the base Cartridges technique</a>
+  &middot; <a href="cas-extensions.html">CAS extensions and R&amp;D</a>
+  &middot; <a href="cartridge-asymmetric-quantization.html">asymmetric cartridge quantization</a>
+  &middot; <a href="cartridges-ecosystem.html">deployment ecosystem roadmap</a>
+  &middot; <a href="https://github.com/mcgrof/knlp/tree/main/research/cartridges_cas">harness</a></p>
+</header>
+
+<div class="stat-grid">
+  <div class="stat"><div class="val">0.39</div><div class="label">No context<br>(paper 0.375)</div></div>
+  <div class="stat"><div class="val">0.855</div><div class="label">Full document<br>(paper 0.874)</div></div>
+  <div class="stat"><div class="val cyan">0.86</div><div class="label">Cartridge-path<br>ceiling</div></div>
+  <div class="stat"><div class="val amber">0.580</div><div class="label">Five cartridges<br>paper cap</div></div>
+  <div class="stat"><div class="val">0.683</div><div class="label">Patient 02<br>paper cap</div></div>
+  <div class="stat"><div class="val cyan">0.617</div><div class="label">Five cartridges<br>8,192-token diagnostic</div></div>
+</div>
+
+<div class="toc">
+  <a href="#what-cas-adds">1. What a cartridge is, and what CAS adds</a>
+  <a href="#validated">2. What is validated</a>
+  <a href="#recipe">3. The faithful isolated recipe</a>
+  <a href="#five-patient">4. Five-patient result</a>
+  <a href="#length">5. Completion-cap diagnostic</a>
+  <a href="#hardware">6. Training-run variation</a>
+  <a href="#cartridge-path-lossless">7. The cartridge path is lossless</a>
+  <a href="#stability">8. Training stability</a>
+  <a href="#code">9. Code and reproduction</a>
+  <a href="#serving">10. Serving</a>
+</div>
+
+<section id="what-cas-adds">
+<h2>1. What a cartridge is, and what CAS adds</h2>
+<p>A cartridge is a trained KV cache. Train it once per document offline, inject
+it into the model's KV cache at serving time, and skip prefill. The base
+technique trains that prefix by self-study context distillation: a teacher
+answers synthetic questions about the document, and the cartridge is trained to
+match the teacher's next-token distribution. One document, one cartridge, one
+prefix at serving time.</p>
+<p>Cartridges at Scale keeps that per-document cartridge and adds four things:</p>
+<ul>
+<li><strong>Scale to a collection.</strong> One cartridge per document, many
+resident on the GPU at once, any subset composed at request time.</li>
+<li><strong>A budget manager.</strong> During training, keep a fixed number of
+cartridges on the GPU and rotate the active set every few steps so a large
+collection trains within memory.</li>
+<li><strong>Mixed-visibility joint training.</strong> Independently trained
+cartridges interfere when placed in one cache. CAS co-trains them with a
+per-sample visibility rule so they learn to coexist.</li>
+<li><strong>Collapse and rescue.</strong> The CAS paper reports that isolated
+cartridges collapse toward the no-context floor when co-loaded and that the
+joint rule prevents it.</li>
+</ul>
+</section>
+
+<section id="validated">
+<h2>2. What is validated</h2>
+<p>The validated result is the isolated-cartridge reproduction. Accuracy uses the
+CAS Table-15 LongHealth protocol: option-text prompting, thinking enabled,
+temperature 0.6, a 2048-token generation budget, fuzzy option matching, all 20
+questions for each patient, and three generation runs per trained cartridge.</p>
+<div class="table-wrap">
+<table>
+<tr><th>Measurement</th><th>Ours</th><th>Paper</th><th>Status</th></tr>
+<tr><td>No-context baseline (question only)</td><td class="hi">0.390</td><td>0.375</td><td>matched anchor</td></tr>
+<tr><td>Full document in context</td><td class="hi">0.855</td><td>0.874</td><td>matched anchor</td></tr>
+<tr><td>Full-document KV through cartridge execution</td><td class="hi">0.860</td><td>&mdash;</td><td>path control</td></tr>
+<tr><td>Isolated cartridges, five-patient H100 mean</td><td class="warn">0.580</td><td>0.736</td><td>corrected sampler</td></tr>
+<tr><td>Patient 02, H100-trained cartridge</td><td>0.683 &plusmn; 0.029</td><td>&mdash;</td><td>corrected sampler, three runs</td></tr>
+<tr><td>Five-patient mean with an 8,192-token cap</td><td>0.617</td><td>&mdash;</td><td>length diagnostic</td></tr>
+</table>
+</div>
+<p>The no-context and full-document anchors reproduce the paper within about two
+percentage points. The exact full-document KV control proves that the alternate
+cache path itself does not explain the learned-cartridge gap. The five-patient
+number is a mean over five separately trained H100 cartridges. Each patient
+score averages three sampled generations of the same trained cartridge; those
+three generations do not measure training-to-training variation.</p>
+<p>This reproduction measures isolated-cartridge training only. It does not
+include cartridge co-loading or mixed-visibility joint-training results.</p>
+</section>
+
+<section id="recipe">
+<h2>3. The faithful isolated recipe</h2>
+<p>Holding the patient and data fixed, replacing the small-batch optimizer regime
+with the paper's global-batch-128 schedule raised patient 02 from 0.55 to
+<strong>0.65 &plusmn; 0.05</strong>. Batch size, learning rate, and schedule changed
+together, so this comparison establishes the value of the complete regime rather
+than attributing the gain to one component.</p>
+<div class="table-wrap">
+<table>
+<tr><th>Quantity</th><th>Faithful setting</th></tr>
+<tr><td>Model</td><td>Qwen3-8B, frozen BF16 weights</td></tr>
+<tr><td>Training data</td><td>about 4,400 self-study conversations per patient; teacher top-20 token distributions</td></tr>
+<tr><td>Cartridge length</td><td>ceil(document tokens &divide; 20); 632 positions for patient 02</td></tr>
+<tr><td>Patient 02 layout</td><td>one frozen sink + 631 trainable KV positions</td></tr>
+<tr><td>Initialization</td><td>KV of the document's first <em>p</em> tokens under the system template</td></tr>
+<tr><td>Optimization</td><td>80 epochs, global batch 128, Adam, BF16 cartridge</td></tr>
+<tr><td>Learning rate</td><td>linear warmup from 0.002 to 0.1 over 200 steps, then linear decay</td></tr>
+<tr><td>Schedule horizon</td><td>5,000 steps; epochs stop first at roughly 800&ndash;1,130 steps by patient</td></tr>
+<tr><td>Evaluation</td><td>Table-15 generation, 20 questions, three runs, 2,048-token cap</td></tr>
+</table>
+</div>
+<p>The schedule horizon is not the number of optimizer updates. For patient 02,
+80 epochs end at roughly 1,000 updates while the learning rate is still about
+0.083. The harness now stops explicitly at a requested step; the upstream
+trainer's <code>max_optimizer_steps</code> hook saves a checkpoint but does not
+otherwise stop training.</p>
+<div class="note"><strong>What the sink is.</strong> Position 0 is the frozen KV
+entry for the first system-template token, Qwen's
+<code>&lt;|im_start|&gt;</code>. Queries can place otherwise unhelpful attention mass
+on this stable slot instead of document-bearing slots. The model does attend to
+it; dropping it produces degenerate results.</div>
+</section>
+
+<section id="five-patient">
+<h2>4. Five-patient isolated result</h2>
+<p>Five separate cartridges were trained with the faithful H100 recipe. The
+2,048-token column follows the paper's completion limit. The 8,192-token column
+re-evaluates the same cartridge and questions with enough room for every answer
+to finish. Both columns use Qwen3's shipped top-k 20 and top-p 0.95 sampler.</p>
+<div class="table-wrap">
+<table>
+<tr><th>Patient</th><th>2,048-token accuracy</th><th>Cap hits</th><th>8,192-token accuracy</th><th>Change</th></tr>
+<tr><td>01</td><td>0.450</td><td>0 / 60</td><td>0.450</td><td>+0.000</td></tr>
+<tr><td>02</td><td class="hi">0.683</td><td>4 / 60</td><td>0.667</td><td>&minus;0.017</td></tr>
+<tr><td>03</td><td>0.600</td><td>21 / 60</td><td class="hi">0.783</td><td class="hi">+0.183</td></tr>
+<tr><td>05</td><td>0.617</td><td>6 / 60</td><td>0.617</td><td>+0.000</td></tr>
+<tr><td>06</td><td>0.550</td><td>5 / 60</td><td>0.567</td><td>+0.017</td></tr>
+<tr><td><strong>Mean</strong></td><td class="warn"><strong>0.580</strong></td><td>36 / 300</td><td><strong>0.617</strong></td><td>+0.037</td></tr>
+</table>
+</div>
+<p>The five-patient mean remains below the paper's isolated aggregate of 0.736.
+The comparison also shows that completion length is not one general explanation
+for the gap: patient 03 improves sharply, while the other four patients move by
+at most one answer across their 60 sampled generations.</p>
+</section>
+
+<section id="length">
+<h2>5. Completion-cap diagnostic</h2>
+<p>A completion counts as capped only when re-tokenizing its stored text reaches
+the configured token limit. The evaluator's older <code>truncated</code> field
+instead recorded whether the model closed its thinking block; treating that
+field as a cap counter incorrectly marked 17 patient-01 answers even though none
+reached 2,048 tokens.</p>
+<div class="table-wrap">
+<table>
+<tr><th>Observed behavior</th><th>Measured consequence</th></tr>
+<tr><td>Patient 03: 21 of 60 answers capped</td><td>Accuracy rises from 0.600 to 0.783 at 8,192 tokens</td></tr>
+<tr><td>Patients 02, 05, and 06: 4&ndash;6 capped</td><td>Each score moves by at most 0.017</td></tr>
+<tr><td>Patient 01: no answers capped</td><td>Accuracy remains 0.450</td></tr>
+<tr><td>Five-patient mean</td><td>Accuracy rises from 0.580 to 0.617</td></tr>
+</table>
+</div>
+<p>The longer cap recovers eleven answers for patient 03 and one for patient 06,
+while patient 02 loses one through ordinary sampling variation. It raises the
+five-patient mean by 0.037, leaving most of the distance to 0.736 unexplained.
+The paper synthesizes roughly 40,000 conversations per cartridge versus about
+4,400 here; these measurements do not isolate that data-scale difference.</p>
+</section>
+
+<section id="hardware">
+<h2>6. Training-run variation</h2>
+<p>Eight new patient-02 trainings isolate reproducibility from generation noise:
+two fixed-seed controls and six additional seeds. Every cartridge was evaluated
+in the same session with three 20-question runs and the corrected sampler.</p>
+<div class="table-wrap">
+<table>
+<tr><th>Training</th><th>Seed</th><th>Final reported loss</th><th>Accuracy</th><th>Per generation run</th></tr>
+<tr><td>New run 1</td><td>42</td><td>0.3028</td><td class="hi">0.783</td><td>0.70 / 0.80 / 0.85</td></tr>
+<tr><td>New run 2</td><td>42</td><td>0.3028</td><td class="hi">0.783</td><td>0.70 / 0.80 / 0.85</td></tr>
+<tr><td>New run 3</td><td>43</td><td>0.3118</td><td class="hi">0.750</td><td>0.70 / 0.75 / 0.80</td></tr>
+<tr><td>New run 4</td><td>44</td><td>0.3038</td><td class="hi">0.767</td><td>0.80 / 0.80 / 0.70</td></tr>
+<tr><td>New run 5</td><td>45</td><td class="bad">0.4333</td><td class="bad">0.400</td><td>0.45 / 0.35 / 0.40</td></tr>
+<tr><td>New run 6</td><td>46</td><td>0.2993</td><td class="hi">0.767</td><td>0.70 / 0.80 / 0.80</td></tr>
+<tr><td>New run 7</td><td>47</td><td>0.3044</td><td class="hi">0.800</td><td>0.80 / 0.85 / 0.75</td></tr>
+<tr><td>New run 8</td><td>48</td><td class="bad">0.4788</td><td class="bad">0.400</td><td>0.35 / 0.60 / 0.25</td></tr>
+</table>
+</div>
+<p>The two seed-42 runs produce byte-identical cartridge files and identical
+generations. Fixed-seed training is deterministic on this stack. Across the
+seven distinct seeds, however, five cartridges score 0.750&ndash;0.800 and two
+score 0.400, close to the paper's 0.375 no-context result. The mean is 0.667
+with a sample standard deviation of about 0.2. The two low-scoring runs also
+have clearly higher final training loss, identifying a failed training outcome
+rather than evaluation noise alone.</p>
+<h3>Common-session checks of existing cartridges</h3>
+<div class="table-wrap">
+<table>
+<tr><th>Existing cartridge</th><th>Training hardware</th><th>Accuracy</th><th>Per generation run</th></tr>
+<tr><td>Reference</td><td>H100</td><td>0.700</td><td>0.75 / 0.70 / 0.65</td></tr>
+<tr><td>Half learning rate</td><td>H100</td><td>0.717</td><td>0.75 / 0.60 / 0.80</td></tr>
+<tr><td>Prior same-recipe run</td><td>H100</td><td>0.750</td><td>0.65 / 0.80 / 0.80</td></tr>
+<tr><td>A100 run</td><td>A100</td><td>0.733</td><td>0.65 / 0.75 / 0.80</td></tr>
+</table>
+</div>
+<p>All four existing cartridges fall inside the observed seed range. The A100
+cartridge exceeds the reference by two correct answers out of 60 in this
+session, with overlapping generation spread. The earlier 0.833 score therefore
+does not establish a hardware effect. Likewise, the learning-rate and prior
+same-recipe differences are smaller than training-seed variation.</p>
+</section>
+
+<section id="cartridge-path-lossless">
+<h2>7. The cartridge path is lossless</h2>
+<p>The cartridge evaluator uses a custom FlexAttention Qwen3 forward, so the
+ordinary full-document anchor alone cannot validate it. The direct control
+prefills the complete roughly 12,000-token record, captures every exact K and V
+tensor, writes that full KV into cartridge format unchanged, and evaluates it
+through the cartridge path. It scores <strong>0.86</strong>, matching ordinary
+full-document inference at 0.855.</p>
+<div class="note"><strong>The path has no measurable loss.</strong> This rules
+out positional offsets, RoPE handling, serialization, reconstruction, and cache
+loading as explanations for the learned-cartridge gap. It does not say that a
+632-position learned cartridge is lossless; it says the execution path can carry
+the full document KV without loss. For patient 02, the full document is 12,628
+tokens. This control is distinct from the 631 document-derived trainable
+positions in the learned-cartridge initialization.</div>
+</section>
+
+<section id="stability">
+<h2>8. Training stability</h2>
+<h3>Training seed controls the failure mode</h3>
+<p>The seven-seed run finds two distinct outcomes. Five seeds finish near loss
+0.30 and score 0.75&ndash;0.80; two finish above loss 0.43 and score 0.40. Small
+single-cartridge ablations cannot be interpreted against that spread. Future
+comparisons need repeated trainings and a training-loss acceptance check; more
+documents are required to set a general threshold.</p>
+<h3>The clipping probe produced an unclipped replicate</h3>
+<p>The 0.1 peak learning rate uses plain Adam without gradient clipping. A
+210-step patient-02 probe logged every gradient norm but did not reproduce the
+loss excursion that motivated a clipping test. The resulting guard threshold
+never activated, so the completed run is an ordinary same-recipe replicate, not
+evidence for or against clipping. That replicate's 0.750 score instead exposed
+the larger training-run variation described above.</p>
+</section>
+
+<section id="code">
+<h2>9. Code and reproduction</h2>
+<p>The public
+<a href="https://github.com/mcgrof/knlp/tree/main/research/cartridges_cas">research/cartridges_cas</a>
+harness contains the synthesis, isolated and joint trainers, Table-15 evaluator,
+cache-path parity control, prompt-grouped validation split, and checkpoint
+controls.</p>
+<p>Three rules are load-bearing:</p>
+<ul>
+<li><strong>Generated-target validity.</strong> The writer enforces real token IDs
+and uniqueness within each row's top-k support.</li>
+<li><strong>Cache reconstruction.</strong> An isolated checkpoint consists of one
+frozen sink plus trainable KV. A joint checkpoint's frozen region contains
+distractors; an oracle read consists of the target's trainable region and its
+sink representation.</li>
+<li><strong>Protocol calibration.</strong> Interpretable cartridge evaluations
+place no-context near 0.39 and full-document inference near 0.855. The reported
+values average at least three runs because a single 20-question run is noisy.</li>
+</ul>
+<p>Compiled FlexAttention on CUDA sm&ge;80 gives about a 16&times; training
+speedup over the raw path. The target flattener also preserves the full available
+top-k when cumulative probability does not reach its threshold, instead of
+silently falling back to top-1.</p>
+<h3>Five-patient H100 reproduction</h3>
+<p><code>cas-paper</code> is the profile for the result on this page. It trains
+patients 01, 02, 03, 05, and 06, evaluates each cartridge at the 2,048- and
+8,192-token caps, and runs exact full-document KV through the cartridge path.</p>
+<pre>make defconfig-cas-paper
+CUDA_VISIBLE_DEVICES=0 \
+PAPER_DATA_DIR=/path/to/per_patient \
+RECORDS_DIR=/path/to/records \
+OUT_DIR=/path/to/cas-output \
+CART_ROOT=/path/to/cartridges \
+PYTHON=/path/to/python \
+HF_HUB_OFFLINE=1 make</pre>
+<h3>Eight-training seed spread</h3>
+<p><code>cas-training-spread-h100</code> launches the two seed-42 controls and
+seeds 43 through 48 across eight H100s, evaluates all eight artifacts in the
+same software session, checks repeated-seed byte identity, and writes the
+summary to <code>OUT_DIR/training_spread/results.json</code>.</p>
+<pre>make defconfig-cas-training-spread-h100
+PAPER_DATA_DIR=/path/to/per_patient \
+RECORDS_DIR=/path/to/records \
+OUT_DIR=/path/to/cas-output \
+CART_ROOT=/path/to/cartridges \
+PYTHON=/path/to/python \
+HF_HUB_OFFLINE=1 make</pre>
+<p>The spread profile regenerates the eight new training rows above. The
+reference, half-learning-rate, prior-run, and A100 comparison rows require their
+separately archived cartridges. Use <code>cas-paper-regime-a100</code> for a new
+single-patient A100 control.</p>
+</section>
+
+<section id="serving">
+<h2>10. Serving</h2>
+<p>The serving side is already built. A cartridge injects as a
+<code>KVConnectorBase_V1</code> plugin into vLLM with no core modifications, and on
+this record the time-to-first-token drops from 757 ms (re-prefilling the ~12K-token
+document every query) to 81 ms (loading the 611-token KV prefix), a 677 ms median
+saving per query at equal decode throughput. The connector, the multi-cartridge
+router, GPU residency and eviction, and an asymmetric-KV storage codec have all
+been implemented and tested against vLLM and LMCache.</p>
+<p>CAS makes that plumbing broadly useful: a document collection can be compiled
+once, kept resident under a budget, and selected per request without repeatedly
+prefilling each retrieved document. Quantization of the stored cartridge is a
+separate serving R&amp;D result and is intentionally documented separately from
+this training reproduction.</p>
+</section>
+
+<footer>
+<a href="cartridges_visualization.html">&larr; Cartridges: pre-trained KV caches</a>
+&nbsp;&middot;&nbsp;
+<a href="cas-extensions.html">CAS extensions and R&amp;D</a>
+&nbsp;&middot;&nbsp;
+<a href="cartridges-ecosystem.html">Deployment ecosystem roadmap</a>
+&nbsp;&middot;&nbsp;
+<a href="learned_prefix_caches.html">Learned Prefix Caches</a>
+&nbsp;&middot;&nbsp;
+<a href="https://github.com/mcgrof/knlp/tree/main/research/cartridges_cas">Reproduction harness</a>
+&nbsp;&middot;&nbsp;
+<a href="https://kvcache.io/cartridge-economics.html">Cartridge economics</a>
+</footer>
+
+</div>
+</body>
+</html>

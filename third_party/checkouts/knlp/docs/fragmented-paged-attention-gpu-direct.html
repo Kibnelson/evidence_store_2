@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Direct storage-to-GPU transfers — knlp</title>
+<meta name="description" content="Synthetic DMA-BUF tests, small segments and the cost of avoiding host staging.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-gpu-direct.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 10 / 17</p></div>
+<section id="gpu-direct">
+<h1>Without host memory in the path</h1>
+<p>All four tested engines stage storage I/O through host memory. A direct
+NVMe-to-GPU path can remove that buffer and the host-to-GPU copy. We tested
+this path separately, without an inference engine, using a development
+kernel that lets io_uring register GPU memory exported as a dma-buf. See
+the <a href="fragmented-paged-attention-software.html#stack">kernel branch</a> and the
+<a href="io-uring-dmabuf.html">io_uring + DMA-BUF guide</a>.
+The test read one conversation (1.41 GiB) from a raw drive into scattered
+regions of one registered GPU buffer, then checked every region against
+the drive contents. The table reports seconds per conversation.</p>
+<div class="scroll"><table>
+<caption>Seconds to read one conversation (1.41 GiB) straight into GPU memory, by piece size and reads in flight</caption>
+<thead>
+<tr>
+<th scope="col">Transfer read in place</th>
+<th scope="col">Reads</th>
+<th scope="col">1 in flight</th>
+<th scope="col">4</th>
+<th scope="col">16</th>
+<th scope="col">64</th>
+<th scope="col">256</th>
+<th scope="col">CPU time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4 KiB: a 1-token page of one layer</td>
+<td>368,640</td>
+<td></td>
+<td></td>
+<td></td>
+<td>0.414</td>
+<td>0.327</td>
+<td>0.28 s</td>
+</tr>
+<tr>
+<td>64 KiB: a 16-token page of one layer</td>
+<td>23,040</td>
+<td>0.471</td>
+<td>0.415</td>
+<td>0.230</td>
+<td>0.230</td>
+<td>0.230</td>
+<td>0.032 s</td>
+</tr>
+<tr>
+<td>256 KiB: a 64-token page of one layer</td>
+<td>5,760</td>
+<td>0.420</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.009 s</td>
+</tr>
+<tr>
+<td>18 MiB: a 128-token block of all layers</td>
+<td>80</td>
+<td>0.235</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.001 s</td>
+</tr>
+<tr>
+<td>36 MiB: a 256-token chunk, needs a scatter after</td>
+<td>40</td>
+<td>0.232</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.001 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>The fastest measured transfer took 0.229 s. Scattered and contiguous GPU
+destinations had the same throughput; writes from scattered GPU pages
+showed the same pattern. Large blocks approached this rate with one read
+outstanding. Transfers of 64 to 256 KiB needed 4 to 16 reads outstanding
+on an otherwise idle drive. The <a href="fragmented-paged-attention-contention.html#shared-drive">shared-drive test</a>
+measures contention. Transfers of 4 KiB remained slower and consumed
+roughly one CPU core.</p>
+<h2 id="split-pieces">Transfer sizes for an 8-way tensor-parallel model</h2>
+<p>For this model, 8-way tensor parallelism puts one KV head on each GPU
+and reduces each transfer segment to one eighth of its original size.
+We tested those sizes on <strong>one GPU</strong>, reading 1.51 GB: one rank's
+KV for 81,920 tokens. This was not an eight-GPU serving run.
+<em>Reads</em> counts read calls, <em>N in flight</em> is the number of
+outstanding reads, and <em>CPU time</em> is the reading process's CPU time.
+Transfer times are in seconds.</p>
+<div class="scroll"><table>
+<caption>Seconds to read 1.51 GB straight into GPU memory at the piece sizes of an 8-way split</caption>
+<thead>
+<tr>
+<th scope="col">Transfer per GPU</th>
+<th scope="col">Reads</th>
+<th scope="col">1 in flight</th>
+<th scope="col">4</th>
+<th scope="col">16</th>
+<th scope="col">64</th>
+<th scope="col">256</th>
+<th scope="col">CPU time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8 KiB: a 16-token page of one layer</td>
+<td>184,320</td>
+<td>2.06</td>
+<td>0.443</td>
+<td>0.414</td>
+<td>0.232</td>
+<td>0.232</td>
+<td>0.16 to 0.26 s</td>
+</tr>
+<tr>
+<td>32 KiB: a 64-token page of one layer</td>
+<td>46,080</td>
+<td>1.92, not steady</td>
+<td>0.416</td>
+<td>0.237</td>
+<td>0.230</td>
+<td>0.230</td>
+<td>0.05 to 0.06 s</td>
+</tr>
+<tr>
+<td>2.25 MiB: a 128-token block of all layers</td>
+<td>640</td>
+<td>0.269</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.003 s</td>
+</tr>
+<tr>
+<td>4.5 MiB: a 256-token chunk, needs a scatter after</td>
+<td>320</td>
+<td>0.249</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.002 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>An all-layer block reached 0.229 s with four reads outstanding and about
+1% of a CPU core. Per-layer transfers needed deeper queues: 16 reads at
+32 KiB and 64 reads at 8 KiB. The reader used 0.05 to 0.06 CPU-seconds at 32 KiB and
+0.16 to 0.26 CPU-seconds at 8 KiB, for the single simulated rank. In these runs, total bytes outstanding
+explained much of the throughput. With at least four reads and 32 to
+256 KiB outstanding, transfers from 4 to 64 KiB took 0.41 to 0.44 s.
+Transfers of at least 8 KiB reached the measured drive limit with
+512 KiB outstanding.</p>
+<p>
+The 32 KiB result at queue depth one was unstable across three runs:
+0.84 to 1.93 s into a dma-buf, versus a steady 0.72 s into a host buffer.
+A 2-microsecond delay before each read removed the slowdown. The host-buffer
+path showed the same slow state at 36 and 40 KiB. For sequential reads
+of 32 to 48 KiB at queue depth one, command latency clustered around
+15 or 45 microseconds depending on arrival timing. This points to
+drive behavior; the queue-depth-one results should not be treated as a
+general DMA-BUF penalty.</p>
+<h2 id="gather">A gather inside GPU memory</h2>
+<p>A GPU staging buffer trades extra GPU memory and a local copy for fewer
+storage requests. Gathering scattered pages into a contiguous GPU buffer
+ran at 300 to 450 GB/s on both GPUs: 3 to 5 ms per conversation.
+Scattering the data back took 4 to 12 ms. The GPU kernels performed this
+step much faster than the tested batched driver copy, which fell to
+2.7 GB/s for 4 KiB segments. LMCache and SGLang already have GPU staging
+steps. The tested vLLM native offload path uses per-layer pages without
+such a GPU staging step and routes storage transfers through host memory.</p>
+<h2 id="host-stage-cost">The same transfer through host memory</h2>
+<p>The engines read KV into host memory and then copy it to the GPU. A separate test measured that second hop by itself, in two orders. The native replay of <a href="d-paged-bench.html">d-paged-bench</a> moved one conversation of the serving tests (1.37 GiB) over four routes in one job on the serving host, whose GPU is a 24 GiB NVIDIA GPU on a PCIe 4.0 x16 link. Two routes read into pinned host memory and move the bytes to GPU memory with driver copies. The first starts the copies after the last read, as vLLM does. The second starts the copy of each read when that read completes, beside the reads that are still in flight, as MAX does (<a href="fragmented-paged-attention-storage.html#restore-pipeline">the two orders in the serving tests</a>). The third route reads straight into GPU memory through a DMA-BUF. The fourth stops in host memory. The source was an XFS file on the NVMe drive, read with direct I/O in reads of 4 MiB, 16 in flight. The time ends when the driver reports the copies done. The host memory was pinned before the timing. An exporter outside this repository supplied the DMA-BUF of this GPU.</p>
+<div class="scroll"><table>
+<caption>One conversation of 1.37 GiB from an NVMe file to GPU memory, by route: median of two runs of 10 repetitions</caption>
+<thead>
+<tr>
+<th scope="col">Route</th><th scope="col">Time</th><th scope="col">Useful rate</th><th scope="col">CPU time</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>Host memory, driver copies after the last read</td><td>155 ms</td><td>8.8 GiB/s</td><td>60.5 ms</td></tr>
+<tr><td>Host memory, a driver copy as each read completes</td><td>100 ms</td><td>13.7 GiB/s</td><td>6.3 ms</td></tr>
+<tr><td>Straight into GPU memory</td><td>100 ms</td><td>13.7 GiB/s</td><td>2.0 ms</td></tr>
+<tr><td>Host memory only, nothing reaches the GPU</td><td>101 ms</td><td>13.6 GiB/s</td><td>4.9 ms</td></tr>
+</tbody>
+</table></div>
+<p><em>Time</em> is the wall time of one conversation. <em>Useful rate</em> is 1.37 GiB divided by that time. <em>CPU time</em> is the CPU time of the reading process for one conversation.</p>
+<p>With the copies after the last read, the route through host memory took 1.55 times as long as the reads straight into GPU memory. The reads took the same 100 ms into either memory. The driver copies added 55 ms, which is 26.6 GB/s, and the two times add up to the total. The thread that waited for the copies also used a CPU core for those 55 ms; the replay keeps the driver's default way to wait.</p>
+<p>With a copy as each read completes, the same route took the time of the reads in place: 100.3 ms against 99.9 ms. The copy of a 4 MiB read at 26.6 GB/s ends before the next reads complete at 14.7 GB/s. So only the last copy is left to wait for, and that wait was 0.2 ms. The CPU time fell to 6.3 ms, because the thread sleeps while it waits for reads. With 64 reads in flight the route took 113 ms against 105 ms in place; the two runs of each differ by 6 and 10 ms, so that difference is not resolved. So the 55 ms belong to the order of the copies, not to host memory. That agrees with the serving tests, where MAX reached its first token 0.059 s before vLLM with nearly the same time on the drive. An engine that reads everything first can take the time back without kernel support. What the reads in place still save is the pinned host buffer of the size of the restore, and 4 ms of CPU time for a conversation.</p>
+<div class="scroll"><table>
+<caption>Driver copies from pinned host memory to GPU memory after the last read, by the size of each copy</caption>
+<thead>
+<tr>
+<th scope="col">One copy for each</th><th scope="col">Bytes moved</th><th scope="col">Copies</th><th scope="col">Time</th><th scope="col">Rate</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>4 MiB read</td><td>1.37 GiB</td><td>351</td><td>55.4 ms</td><td>26.6 GB/s</td></tr>
+<tr><td>64 KiB piece: one layer of a 16-token page</td><td>1.37 GiB</td><td>22,464</td><td>90.0 ms</td><td>16.4 GB/s</td></tr>
+<tr><td>4 KiB piece: one layer of a 1-token page</td><td>16 MiB</td><td>4,096</td><td>6.4 ms</td><td>2.6 GB/s</td></tr>
+</tbody>
+</table></div>
+<p>A driver copy cost about 1.5 microseconds for each call, plus its bytes at 26 GB/s. With one copy for each 64 KiB piece, started as its read completes, the route took 100 ms for the conversation, against 115 ms for reads in place: host memory takes vectored reads, 351 for the conversation, where a DMA-BUF needs one read for each piece. For 4 KiB pieces the order of the copies changed little, 7.1 against 7.7 ms for 16 MiB, because the 4,096 calls are the cost; block reads straight into GPU memory took 1.2 ms. The engines avoid that cost with a gather kernel or with larger pieces; the <a href="fragmented-paged-attention-copy.html">copy tests</a> measure both. This replay route has driver copies only.</p>
+<p>The test has one stream, one GPU and one drive that reads 14.7 GB/s. Storage that reads faster than the link copies would leave the copies behind the reads; that case was not measured. Neither was the host memory traffic of the second hop on a host that needs its memory bandwidth for other work.</p>
+<h2 id="beside-inference">Beside a running engine</h2>
+<p>The tests above ran with no inference on the GPU. A further test ran this path beside an engine on the serving host, whose GPU is a 24 GiB NVIDIA GPU. SGLang 0.5.23 served a decode load: 32 streams that generate tokens all the time. Beside it, a second process restored conversations of 1.37 GiB from an XFS file on the NVMe drive at a set rate, straight into memory of the same GPU through a DMA-BUF that io_uring registered. The engine did not use these bytes and no request waited for them. So the test measures what the transport takes from inference, not a complete restore. An exporter outside this repository supplied the DMA-BUF of this GPU. The <a href="https://github.com/mcgrof/knlp/blob/3b5dad5b2dad87e98f233a8ac12401fbe1c595c1/tools/reproduce/paged_kv_offload/README.md#inference-beside-restores">overlap harness</a> runs the reads as a side load: <a href="https://github.com/mcgrof/knlp/blob/3b5dad5b2dad87e98f233a8ac12401fbe1c595c1/tools/reproduce/paged_kv_offload/overlap_side_native.py">a wrapper</a> paces the native replay of <a href="d-paged-bench.html">d-paged-bench</a>.</p>
+<div class="scroll"><table>
+<caption>Tokens per second of 32 decode streams within both latency targets, while a second process restores KV from storage at the offered rate</caption>
+<thead>
+<tr>
+<th scope="col">Offered restores</th><th scope="col">Blocks read in place</th><th scope="col">Pages read in place</th><th scope="col">Staging region, then a GPU scatter</th><th scope="col">Host memory only</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>0 GiB/s</td><td>2,659</td><td>2,661</td><td>2,653</td><td>2,661</td></tr>
+<tr><td>1 GiB/s</td><td>2,656</td><td>2,656</td><td>2,648</td><td>2,659</td></tr>
+<tr><td>2 GiB/s</td><td>2,651</td><td>2,650</td><td>2,639</td><td>2,659</td></tr>
+<tr><td>4 GiB/s</td><td>2,645</td><td>2,640</td><td>2,618</td><td>2,661</td></tr>
+<tr><td>8 GiB/s</td><td>2,627</td><td>2,622</td><td>2,570</td><td>2,659</td></tr>
+<tr><td>Lost at 8 GiB/s</td><td>1.2%</td><td>1.4%</td><td>3.1%</td><td>0.1%</td></tr>
+</tbody>
+</table></div>
+<p>A stream request counts when its first token came within 1.0 s and the 95th percentile of the gaps between its tokens was at most 0.1 s; every request met both in these cells. <em>Blocks read in place</em> uses reads of 18 MiB, 16 in flight. <em>Pages read in place</em> issues one read for each 64 KiB page of one layer, 64 in flight. The third route reads into a staging region of GPU memory, and one GPU kernel scatters the pages. <em>Host memory only</em> reads the same bytes into host memory and stops there. Each cell is one window of 20 s.</p>
+<p>Reading 8 GiB/s into GPU memory took 1.2 to 1.4% from the decode load, with large blocks and with one read for each page alike. The scatter kernel raised that to 3.1% in its one window. One restore took 101 to 110 ms, which is the rate of the drive (12.5 to 13.6 GiB/s), and 108 to 117 ms with the scatter, with 4 streams and with 32 streams alike. None of the 798 restores of a route ended later than 136 ms after it was due.</p>
+<p>One window does not separate 3.1% from 1.4%. A later job repeated the cell with 32 streams three times for each route, without restores and at 8 GiB/s. It added two routes. One reads into pinned host memory and then moves the bytes to the GPU with driver copies after the last read, which is <a href="#host-stage-cost">the order of an engine that reads everything first</a>. The other reads into a DMA-BUF in host memory from the system heap.</p>
+<div class="scroll"><table>
+<caption>32 decode streams beside six transport routes at 8 GiB/s: mean of three windows of 20 s, with the range of the loss</caption>
+<thead>
+<tr>
+<th scope="col">Route</th><th scope="col">No restores</th><th scope="col">8 GiB/s</th><th scope="col">Lost</th><th scope="col">One restore</th><th scope="col">CPU of the transport</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>Blocks read straight into GPU memory</td><td>2,661</td><td>2,626</td><td>1.3%</td><td>111 ms</td><td>0.01</td></tr>
+<tr><td>Pages read straight into GPU memory</td><td>2,661</td><td>2,622</td><td>1.4 to 1.6%</td><td>112 ms</td><td>0.20</td></tr>
+<tr><td>Host memory, then driver copies to the GPU</td><td>2,661</td><td>2,624</td><td>1.3 to 1.5%</td><td>166 ms</td><td>0.36</td></tr>
+<tr><td>Staging region in GPU memory, then a GPU scatter</td><td>2,661</td><td>2,569</td><td>3.4 to 3.6%</td><td>118 ms</td><td>0.05</td></tr>
+<tr><td>DMA-BUF in host memory, nothing reaches the GPU</td><td>2,660</td><td>2,661</td><td>−0.1 to 0.0%</td><td>111 ms</td><td>0.01</td></tr>
+<tr><td>Host memory only, nothing reaches the GPU</td><td>2,662</td><td>2,661</td><td>0.0%</td><td>111 ms</td><td>0.03</td></tr>
+</tbody>
+</table></div>
+<p><em>No restores</em> and <em>8 GiB/s</em> give tokens per second within both latency targets, as the mean of three windows. <em>Lost</em> gives the lowest and the highest loss of the three windows at 8 GiB/s against the mean without restores; one number means that the three agree, and a value below zero is a window above that mean. <em>One restore</em> is the median time to move 1.37 GiB. <em>CPU of the transport</em> is the CPU time of the second process as a share of one core. The three windows of a cell differed by at most 0.2% of their mean, every request met both targets, and none of the 423 restores of a route was late.</p>
+<p>Every route that ends in GPU memory without a kernel took 1.3 to 1.6% from the decode load. It made no difference whether the bytes came straight from the drive or through host memory and driver copies. The two routes that stop in host memory took nothing. So what costs the decode load is the write of 8 GiB/s into GPU memory, by either mechanism; the reads and the work on the host cost it nothing. The scatter kernel took 3.4 to 3.6%, about 2 points more, in each of its three windows. That scatter ran in the second process, so the GPU switched between two processes for each one. A scatter inside the engine's own process may cost less; this test does not measure it. Inside SGLang, the copy kernel and the batched driver copy cost the streams the same in <a href="fragmented-paged-attention-lmcache-mp.html#measured-overlap">the serving test</a>.</p>
+<p>The route through host memory therefore keeps the same inference as the reads in place. With the copies after the last read it pays in two other places. A restore took 166 ms against 111 ms, because the driver copies add 55 ms after the reads; they took the same 55 ms beside the engine as with no engine. And the transport used 0.36 of a CPU core against 0.01.</p>
+<p>A third job put the two copy orders of that route side by side, with blocks read in place as the control, again with three windows for each cell.</p>
+<div class="scroll"><table>
+<caption>32 decode streams beside the two copy orders of the host-memory route at 8 GiB/s: mean of three windows of 20 s, with the range of the loss</caption>
+<thead>
+<tr>
+<th scope="col">Route</th><th scope="col">No restores</th><th scope="col">8 GiB/s</th><th scope="col">Lost</th><th scope="col">One restore</th><th scope="col">CPU of the transport</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>Blocks read straight into GPU memory</td><td>2,659</td><td>2,627</td><td>1.1 to 1.3%</td><td>111 ms</td><td>0.01</td></tr>
+<tr><td>Host memory, driver copies after the last read</td><td>2,661</td><td>2,624</td><td>1.3 to 1.5%</td><td>167 ms</td><td>0.35</td></tr>
+<tr><td>Host memory, a driver copy as each read completes</td><td>2,661</td><td>2,624</td><td>1.3 to 1.4%</td><td>111 ms</td><td>0.04</td></tr>
+</tbody>
+</table></div>
+<p>With a copy as each read completes, the route through host memory restored in 111 ms beside the engine, the time of the reads in place, and its process used 0.04 of a CPU core. It took the same 1.3 to 1.4% from the decode load. So on this GPU a restore path gains no inference by avoiding host memory, and against a host stage that copies beside its reads it gains no restore time either. It saves the pinned host buffer.</p>
+<p>Beside a prefill-heavy load, with 1 or 2 new prompts of 2,250 tokens each second, no route took anything from the engine at 8 GiB/s, and every route kept its pace. A restore took 111 ms with block reads and 112 ms with one read for each 64 KiB page, in each of three windows at both load levels. The page reads took the same 112 ms into GPU memory, into a DMA-BUF in host memory and into ordinary host memory; the longest of 846 restores of a route took 126 ms, and none was late. The reader used 0.19 of a CPU core for the page reads, against 0.01 for block reads. Page reads into ordinary memory reach the drive as 3,573 requests for a conversation, because the block layer merges them; reads into a DMA-BUF do not merge, so the same reads into GPU memory are 22,464 requests. The harness recorded the whole host in this run: other processes used about 1.5 CPU cores in every window.</p>
+<p>An earlier run of this test gave the page route a much worse result: 120 to 156 ms for a restore, and in one window 35 of 116 restores more than 1.0 s late. That run fell in an hour in which another workload used the host's CPU and memory. The block routes in the same hour kept 111 to 122 ms. So 22,464 reads for a conversation suffered from a heavy workload on the host where 78 block reads did not. That is one case with a workload that the test did not control.</p>
+<p>The same engine lost 57% of that decode throughput when 8 GiB/s of conversations returned through its own cache. <a href="fragmented-paged-attention-lmcache-mp.html#measured-overlap">The serving test</a> divides that loss: 40% comes from serving the returning requests, which no transport removes, and 17 points from the way the engine fits the restore into its batches. So the link, the GPU memory and the GPU's compute have room for these restores beside inference. An engine that used this route would still need a way to give the restored KV to a request without stopping its decode batches. No such path was tested.</p>
+<h2 id="kernel-limits">Kernel limits on small transfers</h2>
+<p>The tested kernel has two relevant DMA-BUF restrictions. The block layer
+does not merge these reads and writes: the 4 KiB sweep issued 2.2 million
+NVMe commands, versus 426,000 with an ordinary registered buffer.
+Vectored reads into a dma-buf are also rejected, so the test cannot use
+one vectored request to fill separate GPU pages.</p>
+<p>
+For transfers of at least 64 KiB, the DMA-BUF path used less CPU time.
+It could issue NVMe commands up to 2 MiB, while the ordinary path on this
+system was limited to 128 KiB. With large transfers and a deep queue,
+the ordinary path took 0.29 to 0.30 s; DMA-BUF took 0.229 s.</p>
+
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-contention.html">← Competing traffic on the drive</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-page-cost.html">The cost of larger pages →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WY / UT — Why Householder Blocking Keeps Reappearing</title>
+  <meta name="description" content="A first-principles guide to rank-one updates, Householder reflectors, QR factorization, EISPACK, LINPACK, BLAS, LAPACK, the WY and compact-WY representations, the UT transform, and their return in chunked DeltaNet and linear attention.">
+  <meta name="keywords" content="WY representation, compact WY, UT transform, Householder reflector, QR factorization, blocked QR, EISPACK, LINPACK, BLAS, LAPACK, DeltaNet, linear attention, Level 3 BLAS, GEMM">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root { --bg:#0f172a; --panel:#111827; --line:#334155; --text:#e2e8f0; --muted:#94a3b8; --dim:#64748b;
+      --blue:#60a5fa; --green:#34d399; --amber:#fbbf24; --violet:#a78bfa; --rose:#fb7185; --cyan:#22d3ee; }
+    html { scroll-behavior:smooth; } body { background:var(--bg); color:var(--text); }
+    .card { background:linear-gradient(145deg,rgba(30,41,59,.95),rgba(17,24,39,.95)); border:1px solid var(--line); }
+    .formula { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; background:#09111f; border:1px solid #263449; border-radius:.5rem; padding:.75rem 1rem; overflow-x:auto; color:#dbeafe; }
+    .kbd { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; background:#09111f; border:1px solid #334155; border-radius:.35rem; padding:.08rem .35rem; color:#cbd5e1; white-space:nowrap; }
+    .proseish p { margin:.8rem 0; line-height:1.72; color:var(--muted); } .proseish strong { color:var(--text); }
+    .proseish a { color:var(--blue); text-decoration:underline; text-decoration-color:#315b88; text-underline-offset:3px; }
+    .anchor { scroll-margin-top:5rem; } .eyebrow { color:var(--violet); letter-spacing:.12em; text-transform:uppercase; font-size:.72rem; font-weight:700; }
+    .callout { border-left:4px solid var(--blue); background:#09111f; border-radius:.5rem; padding:1rem; }
+    .timeline { border-left:2px solid #293548; margin-left:.45rem; padding-left:1.5rem; } .tick { position:relative; margin-bottom:1.3rem; }
+    .tick:before { content:""; width:.7rem; height:.7rem; border-radius:999px; background:var(--violet); position:absolute; left:-1.88rem; top:.35rem; border:2px solid var(--bg); }
+    table { border-collapse:collapse; } th { color:#cbd5e1; font-weight:600; } td,th { border-bottom:1px solid #263449; vertical-align:top; }
+    .mini { color:var(--dim); font-size:.8rem; } svg { max-width:100%; height:auto; }
+  </style>
+</head>
+<body class="min-h-screen">
+  <nav class="bg-gray-950/95 border-b border-gray-800 sticky top-0 z-50 backdrop-blur">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap justify-center gap-2">
+      <a href="index.html" class="px-3 py-1.5 bg-gray-800 hover:bg-gray-700 rounded text-sm text-gray-300">&larr; Home</a>
+      <a href="linear_attention.html" class="px-3 py-1.5 bg-gray-800 hover:bg-violet-600 rounded text-sm text-gray-300">Linear Attn</a>
+      <a href="least_squares_lineage.html" class="px-3 py-1.5 bg-gray-800 hover:bg-cyan-700 rounded text-sm text-gray-300">Least Squares</a>
+      <a href="wy_ut.html" class="px-3 py-1.5 bg-indigo-600 rounded text-sm text-white">WY/UT</a>
+      <a href="fp8-kv-failure-atlas.html" class="px-3 py-1.5 bg-gray-800 hover:bg-amber-600 rounded text-sm text-gray-300">FP8 Atlas</a>
+      <a href="kvsplice_visualization.html" class="px-3 py-1.5 bg-gray-800 hover:bg-orange-600 rounded text-sm text-gray-300">KVSplice</a>
+      <a href="ra_visualization.html" class="px-3 py-1.5 bg-gray-800 hover:bg-cyan-600 rounded text-sm text-gray-300">RA</a>
+    </div>
+  </nav>
+
+  <main class="max-w-5xl mx-auto px-5 py-12">
+    <header class="mb-10">
+      <div class="eyebrow mb-3">Numerical linear algebra → GPU kernels</div>
+      <h1 class="text-4xl md:text-6xl font-bold tracking-tight leading-tight">WY / UT: from Householder reflectors to linear attention</h1>
+      <p class="text-lg text-slate-400 mt-5 max-w-4xl leading-relaxed">
+        Why does a modern linear-attention paper suddenly talk about Householder matrices, triangular solves, and blocked kernels?
+        Because the same systems problem keeps returning: <strong class="text-slate-200">many small dependent matrix updates are mathematically convenient, but hardware prefers fewer large matrix operations.</strong>
+        WY and UT are ways to bridge that gap.
+      </p>
+    </header>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="map">
+      <div class="eyebrow">The map first</div>
+      <h2 class="text-2xl font-bold mt-2">From Householder reflections to linear attention</h2>
+      <div class="grid md:grid-cols-5 gap-3 mt-5 text-sm">
+        <div class="rounded-lg border border-emerald-900/60 bg-emerald-950/20 p-4"><div class="text-emerald-300 font-semibold">1958</div><div class="mt-1 text-slate-300">Householder reflection</div><div class="mini mt-2">A stable way to zero selected matrix entries.</div></div>
+        <div class="rounded-lg border border-slate-700 bg-slate-950/30 p-4"><div class="text-slate-400 font-semibold">next</div><div class="mt-1 text-slate-300">Triangular factorization</div><div class="mini mt-2">Repeated reflections turn A into an upper triangle.</div></div>
+        <div class="rounded-lg border border-blue-900/60 bg-blue-950/20 p-4"><div class="text-blue-300 font-semibold">1987–89</div><div class="mt-1 text-slate-300">WY / compact WY</div><div class="mini mt-2">Represent many reflectors as one block operation.</div></div>
+        <div class="rounded-lg border border-amber-900/60 bg-amber-950/20 p-4"><div class="text-amber-300 font-semibold">1988 / 2006</div><div class="mt-1 text-slate-300">UT transform</div><div class="mini mt-2">Closely related bookkeeping using a triangular solve.</div></div>
+        <div class="rounded-lg border border-violet-900/60 bg-violet-950/20 p-4"><div class="text-violet-300 font-semibold">2020s</div><div class="mt-1 text-slate-300">Linear attention</div><div class="mini mt-2">The same block-the-small-updates move, now over tokens.</div></div>
+      </div>
+    </section>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="rank-one">
+      <div class="eyebrow">1. The primitive</div>
+      <h2 class="text-2xl font-bold mt-2">Start smaller than Householder: a rank-one update</h2>
+      <p>Take a column vector <span class="kbd">u</span> and a row vector <span class="kbd">vᵀ</span>. Their outer product <span class="kbd">uvᵀ</span> is a matrix, but a very constrained one: it reads one direction and writes one direction. Its rank is one.</p>
+      <div class="formula">A = I − uvᵀ</div>
+      <p><span class="kbd">I</span> is the identity matrix, so it means “leave the input alone.” The term <span class="kbd">uvᵀ</span> adds one structured correction. The interesting part starts when you multiply many such factors.</p>
+      <div class="formula">(I − u₁v₁ᵀ)(I − u₂v₂ᵀ)<br>= I − u₁v₁ᵀ − u₂v₂ᵀ + u₁(v₁ᵀu₂)v₂ᵀ</div>
+      <p>The last term is the interaction between the two updates. With a long sequence there are many ordered interactions. WY and UT are ways to collect them in a compact object instead of replaying every small update against a large matrix.</p>
+    </section>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="reflector">
+      <div class="eyebrow">2. The classical special case</div>
+      <h2 class="text-2xl font-bold mt-2">A Householder reflector is an actual mirror</h2>
+      <div class="formula">H = I − 2vvᵀ / (vᵀv)</div>
+      <p>Pick a vector <span class="kbd">v</span>. The matrix <span class="kbd">H</span> flips the component parallel to <span class="kbd">v</span> and leaves every perpendicular component unchanged. Geometrically, it is a reflection across the hyperplane perpendicular to <span class="kbd">v</span>.</p>
+      <p>It is also an <strong>orthogonal matrix</strong>: <span class="kbd">HᵀH = I</span>. That means it preserves lengths instead of stretching some directions while shrinking others.</p>
+
+      <h3 class="text-xl font-semibold mt-7">QR factorization</h3>
+      <p><a href="https://en.wikipedia.org/wiki/QR_decomposition"><strong>QR factorization</strong></a> rewrites a matrix <span class="kbd">A</span> as</p>
+      <div class="formula">A = QR</div>
+      <p><span class="kbd">Q</span> is orthogonal. <span class="kbd">R</span> is upper triangular, meaning everything below its main diagonal is zero. Triangular systems are easy to solve by substitution, so the factorization turns a general matrix problem into a simpler triangular one.</p>
+      <p>Householder reflections give a practical way to build this factorization. Choose the first reflector so the first column of <span class="kbd">A</span> is mapped onto the first coordinate axis. That zeros every entry below the first diagonal element. Then do the same to the second column, then the third, and so on. After the sweep, the transformed matrix is <span class="kbd">R</span>; the accumulated reflections make <span class="kbd">Q</span>.</p>
+
+      <div class="callout mt-5" style="border-left-color:var(--green)">
+        <strong>Rank-one update versus Householder reflector.</strong> A rank-one update is the broad shape. <span class="kbd">I − βkkᵀ</span> is Householder-shaped. It is a true Householder reflector only when the coefficient makes the matrix orthogonal. DeltaNet uses the broader shape, not generally an exact reflection.
+      </div>
+    </section>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="history">
+      <div class="eyebrow">3. Numerical use</div>
+      <h2 class="text-2xl font-bold mt-2">Householder reflectors became numerical infrastructure</h2>
+      <p>Householder worked at Oak Ridge during the transition from hand and electromechanical computation to electronic machines. Matrix problems were real machine workloads. His 1958 work gave a stable orthogonal route to triangularizing a nonsymmetric matrix.</p>
+      <p>By 1965, Businger and Golub had published Householder-based least-squares software. Least squares appears whenever measurements outnumber unknown parameters: fit the model parameters that best explain noisy data. The application asks for the fitted orbit, calibration, survey, or regression coefficients. It does not care that a chain of reflections produced them.</p>
+      <p>The same squared-error objective also produced a separate online-learning branch: Widrow and Hoff's delta rule updates weights one observation at a time instead of factoring the full data matrix. <a href="least_squares_lineage.html">The least-squares lineage</a> follows both branches from Householder QR and ADALINE through their reunion in DeltaNet.</p>
+    </section>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="software-history">
+      <div class="eyebrow">4. Numerical software stack</div>
+      <h2 class="text-2xl font-bold mt-2">EISPACK, LINPACK, BLAS, and LAPACK solve different parts of the stack</h2>
+      <div class="overflow-x-auto mt-5">
+        <table class="w-full text-sm min-w-[820px]">
+          <thead><tr><th class="text-left py-3 pr-5">Thing</th><th class="text-left py-3 pr-5">What it was</th><th class="text-left py-3 pr-5">Main job</th><th class="text-left py-3">Why it matters here</th></tr></thead>
+          <tbody class="text-slate-400">
+            <tr><td class="py-4 pr-5"><strong>EISPACK</strong><div class="mini">1972</div></td><td class="py-4 pr-5">Portable Fortran routines built from the Wilkinson–Reinsch eigensystem tradition.</td><td class="py-4 pr-5">Eigenvalues and eigenvectors.</td><td class="py-4">Shows the pre-blocking style of carefully engineered numerical software.</td></tr>
+            <tr><td class="py-4 pr-5"><strong>LINPACK</strong><div class="mini">Users' Guide 1979</div></td><td class="py-4 pr-5">A Fortran package by Dongarra, Bunch, Moler, and Stewart.</td><td class="py-4 pr-5">Linear systems, least squares, dense factorizations.</td><td class="py-4">Built around relatively fine-grained vector operations appropriate to its machines.</td></tr>
+            <tr><td class="py-4 pr-5"><strong>BLAS</strong><div class="mini">Level 1 → 2 → 3</div></td><td class="py-4 pr-5">Standard interfaces for common linear-algebra kernels, with reference and tuned implementations.</td><td class="py-4 pr-5">Vector, matrix-vector, then matrix-matrix work.</td><td class="py-4">Lets numerical algorithms hand hot kernels to machine-specific implementations.</td></tr>
+            <tr><td class="py-4 pr-5"><strong>LAPACK</strong><div class="mini">project began 1987</div></td><td class="py-4 pr-5">The successor that reorganized and extended LINPACK/EISPACK functionality.</td><td class="py-4 pr-5">Dense solves, least squares, eigenproblems, SVD.</td><td class="py-4">Designed around block algorithms so expensive work becomes Level-3 BLAS.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="text-xl font-semibold mt-7">BLAS is the contract between algorithms and hardware</h3>
+      <div class="grid md:grid-cols-3 gap-3 mt-5">
+        <div class="rounded-xl border border-slate-700 bg-slate-950/40 p-4"><div class="text-cyan-300 font-semibold">Level 1</div><div class="text-slate-300 mt-1">vector × vector</div><div class="mini mt-2">dot, scale, AXPY</div></div>
+        <div class="rounded-xl border border-slate-700 bg-slate-950/40 p-4"><div class="text-blue-300 font-semibold">Level 2</div><div class="text-slate-300 mt-1">matrix × vector</div><div class="mini mt-2">limited data reuse</div></div>
+        <div class="rounded-xl border border-amber-900/60 bg-amber-950/20 p-4"><div class="text-amber-300 font-semibold">Level 3</div><div class="text-slate-300 mt-1">matrix × matrix</div><div class="mini mt-2">high reuse; GEMM territory</div></div>
+      </div>
+      <p>Matrix-matrix multiplication can reuse loaded tiles many times. That is why the move from Level 2 to Level 3 matters: it changes how much arithmetic the machine can do per byte moved.</p>
+      <div class="callout mt-5" style="border-left-color:var(--amber)">
+        <strong>Why WY is needed.</strong> Householder QR naturally generates one reflector at a time. LAPACK wants the expensive update of the large trailing matrix to happen as a block matrix operation. WY is the representation that lets both things be true.
+      </div>
+      <p><strong>LINPACK package versus LINPACK benchmark.</strong> The package provides numerical routines. The benchmark grew from timing a standard solve in the LINPACK Users' Guide and later became a machine-comparison tradition.</p>
+    </section>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="wy">
+      <div class="eyebrow">5. The 1987 systems complaint</div>
+      <h2 class="text-2xl font-bold mt-2">Accumulate reflectors before updating the trailing matrix</h2>
+      <p>Suppose a narrow group of columns has produced <span class="kbd">b</span> Householder reflectors, and all of them must update a much larger matrix <span class="kbd">C</span>.</p>
+      <div class="grid md:grid-cols-2 gap-4 mt-5">
+        <div class="rounded-xl border border-rose-900/60 bg-rose-950/20 p-5">
+          <div class="text-rose-300 font-semibold">One at a time</div>
+          <div class="formula mt-3">C ← H₁C<br>C ← H₂C<br>⋮<br>C ← H_bC</div>
+          <p class="text-sm text-slate-400 mt-3">Touch the large target over and over for rank-one work.</p>
+        </div>
+        <div class="rounded-xl border border-emerald-900/60 bg-emerald-950/20 p-5">
+          <div class="text-emerald-300 font-semibold">Accumulate, then apply</div>
+          <div class="formula mt-3">Q = H₁H₂…H_b = I + WYᵀ<br><br>QC = C + W(YᵀC)</div>
+          <p class="text-sm text-slate-400 mt-3">Represent the product once, then do matrix-matrix work.</p>
+        </div>
+      </div>
+      <p>Bischof and Van Loan's 1987 WY representation was motivated by exactly this change in granularity. <strong>W and Y are just matrix names, not acronyms.</strong></p>
+    </section>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="family">
+      <div class="eyebrow">6. Same accumulation problem, different bookkeeping</div>
+      <h2 class="text-2xl font-bold mt-2">WY, compact WY, and UT</h2>
+      <div class="overflow-x-auto mt-5">
+        <table class="w-full text-sm min-w-[820px]">
+          <thead><tr><th class="text-left py-3 pr-5">Form</th><th class="text-left py-3 pr-5">Name</th><th class="text-left py-3 pr-5">Stored objects</th><th class="text-left py-3">Point</th></tr></thead>
+          <tbody class="text-slate-400">
+            <tr><td class="py-4 pr-5"><span class="kbd">Q = I + WYᵀ</span></td><td class="py-4 pr-5"><strong>WY</strong><div class="mini">Bischof &amp; Van Loan, 1987</div></td><td class="py-4 pr-5">Two skinny matrices.</td><td class="py-4">Turn a product of reflectors into block matrix operations.</td></tr>
+            <tr><td class="py-4 pr-5"><span class="kbd">Q = I + YTYᵀ</span></td><td class="py-4 pr-5"><strong>compact WY</strong><div class="mini">Schreiber &amp; Van Loan, 1989</div></td><td class="py-4 pr-5">The reflector vectors plus a small triangular matrix <span class="kbd">T</span>.</td><td class="py-4">Same idea with less extra storage.</td></tr>
+            <tr><td class="py-4 pr-5"><span class="kbd">Q = I − VTVᵀ</span></td><td class="py-4 pr-5"><strong>LAPACK-style compact form</strong></td><td class="py-4 pr-5"><span class="kbd">V</span> plus triangular <span class="kbd">T</span>.</td><td class="py-4">The form many programmers encounter inside block-reflector routines.</td></tr>
+            <tr><td class="py-4 pr-5"><span class="kbd">Q = I − UT⁻¹Uᵀ</span></td><td class="py-4 pr-5"><strong>UT</strong><div class="mini">Walker, 1988; revisited 2006</div></td><td class="py-4 pr-5"><span class="kbd">U</span> plus triangular <span class="kbd">T</span>.</td><td class="py-4">Apply through matrix products and a small triangular solve; do not form the inverse explicitly.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The signs and exact definitions vary between papers and libraries. The common shape is the part worth remembering: <strong>skinny factors plus a small triangular object summarize a long ordered product.</strong></p>
+      <p>Why triangular? Because dependence has an order. An earlier transform can affect what a later transform sees; a later one cannot go backward and change how the earlier one was formed.</p>
+    </section>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="blocked-qr">
+      <div class="eyebrow">7. What blocked QR actually does</div>
+      <h2 class="text-2xl font-bold mt-2">WY accelerates the expensive application; it does not erase every dependency</h2>
+      <p>A blocked QR implementation works in three stages:</p>
+      <ol class="list-decimal pl-6 text-slate-400 space-y-2">
+        <li><strong>Factor a narrow panel.</strong> Generate its Householder reflectors. This part is still partly sequential because each new reflector sees the panel after the previous ones.</li>
+        <li><strong>Accumulate the panel's reflectors.</strong> Build the compact block representation, including the small triangular factor.</li>
+        <li><strong>Apply the block to the trailing matrix.</strong> This is the large update, now expressed as Level-3 BLAS instead of a pile of rank-one passes.</li>
+      </ol>
+      <p>A <strong>panel</strong> is the narrow block of columns currently being factored. The <strong>trailing matrix</strong> is the larger block to its right that still needs updating.</p>
+      <p>In LAPACK, routines such as <span class="kbd">xLARFT</span> form the triangular factor and <span class="kbd">xLARFB</span> apply the block reflector. This is why WY became invisible: it turned into library plumbing.</p>
+    </section>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="ml">
+      <div class="eyebrow">8. The modern recurrence</div>
+      <h2 class="text-2xl font-bold mt-2">DeltaNet has the same identity-minus-rank-one shape</h2>
+      <p>DeltaNet keeps a fixed-size matrix state <span class="kbd">S</span>. For token <span class="kbd">t</span>, let <span class="kbd">kₜ</span> be the key direction, <span class="kbd">vₜ</span> the value to write, and <span class="kbd">βₜ</span> the learned write strength. One orientation of the update is:</p>
+      <div class="formula">Sₜ = Sₜ₋₁ (I − βₜ kₜkₜᵀ) + βₜ vₜkₜᵀ</div>
+      <p>The factor <span class="kbd">I − βₜkₜkₜᵀ</span> is Householder-shaped, but it is generally not an orthogonal reflection because <span class="kbd">βₜ</span> is learned rather than fixed to the reflector coefficient.</p>
+      <div class="callout mt-5" style="border-left-color:var(--cyan)">
+        <strong>Why these branches meet here.</strong> DeltaNet did not begin as a Householder algorithm; its update comes from the Widrow&ndash;Hoff delta rule, a streaming least-squares gradient correction. Rewriting that matrix-valued correction exposes the Householder-shaped factor above. <a href="least_squares_lineage.html">The least-squares lineage page</a> derives this reunion from Householder QR and ADALINE before the WY machinery enters.
+      </div>
+      <p>The 2024 DeltaNet parallelization work groups consecutive tokens into chunks and compacts their ordered state transitions. The expensive operations become matrix multiplies instead of a strictly token-by-token state update.</p>
+      <div class="overflow-x-auto mt-5">
+        <table class="w-full text-sm min-w-[760px]">
+          <thead><tr><th class="text-left py-3 pr-5">Classical blocked QR</th><th class="text-left py-3 pr-5">Chunked DeltaNet</th><th class="text-left py-3">Same systems idea</th></tr></thead>
+          <tbody class="text-slate-400">
+            <tr><td class="py-4 pr-5">Householder vector</td><td class="py-4 pr-5">token key + write strength</td><td class="py-4">parameterize a structured rank-one transition</td></tr>
+            <tr><td class="py-4 pr-5">panel</td><td class="py-4 pr-5">token chunk</td><td class="py-4">small group whose internal interactions are summarized</td></tr>
+            <tr><td class="py-4 pr-5">block reflector</td><td class="py-4 pr-5">chunk transition</td><td class="py-4">avoid replaying every fine-grained update against the large state</td></tr>
+            <tr><td class="py-4 pr-5">Level-3 BLAS</td><td class="py-4 pr-5">GPU GEMMs / tiled kernels</td><td class="py-4">turn small dependent work into high-throughput matrix work</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Modern code often says “WY/UT” because both descriptions are useful around this chunked kernel family: WY describes the compact product; UT emphasizes the triangular reorganization used to construct or apply the dependent factors.</p>
+    </section>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="boundary">
+      <div class="eyebrow">9. Where the trick stops</div>
+      <h2 class="text-2xl font-bold mt-2">Exact chunking depends on the state update staying affine</h2>
+      <p>An update is <strong>affine in the state</strong> when it has the form</p>
+      <div class="formula">S' = SA + B</div>
+      <p>where <span class="kbd">A</span> and <span class="kbd">B</span> are determined without depending on the current value of <span class="kbd">S</span>. Affine maps compose into affine maps, so a whole chunk can still be represented by fixed factors.</p>
+      <p>If the coefficients themselves depend nonlinearly on the current state, that closure disappears. The specific WY/UT factorization above no longer gives the exact recurrence. A model can still choose an approximation, for example by linearizing around the state at the start of a chunk, but that is a different computation.</p>
+      <p>This is the exact connection to the <a href="linear_attention.html#training-semantics">Trellis training discussion</a>: its chunk-parallel forward freezes the nonlinear state at the chunk boundary to recover a locally linear problem.</p>
+    </section>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="timeline">
+      <div class="eyebrow">10. The chronology</div>
+      <h2 class="text-2xl font-bold mt-2">From Householder to DeltaNet</h2>
+      <div class="timeline mt-5 text-sm text-slate-400">
+        <div class="tick"><strong class="text-emerald-300">1958 · Householder</strong><br>Orthogonal triangularization using reflections.</div>
+        <div class="tick"><strong class="text-emerald-300">1965 · Businger &amp; Golub</strong><br>Householder least-squares software makes the method a practical fitting engine.</div>
+        <div class="tick"><strong class="text-slate-300">1972 · EISPACK</strong><br>Portable eigensystem routines.</div>
+        <div class="tick"><strong class="text-slate-300">1979 · LINPACK + Level-1 BLAS era</strong><br>Dense solve/factorization software built around standardized vector kernels.</div>
+        <div class="tick"><strong class="text-blue-300">1987 · Bischof &amp; Van Loan</strong><br>WY: accumulate Householder products so the expensive application becomes matrix-matrix work.</div>
+        <div class="tick"><strong class="text-slate-300">1987 · LAPACK project begins</strong><br>Rebuild dense numerical software around block algorithms and higher-level BLAS.</div>
+        <div class="tick"><strong class="text-amber-300">1988 · Walker</strong><br>A Householder accumulation form later discussed as UT appears in GMRES work.</div>
+        <div class="tick"><strong class="text-blue-300">1989 · Schreiber &amp; Van Loan</strong><br>Compact WY reduces storage by reusing the reflector vectors.</div>
+        <div class="tick"><strong class="text-amber-300">2006 · Joffrain et al.</strong><br>Revisit the accumulation history and put the UT description back in view.</div>
+        <div class="tick"><strong class="text-violet-300">2021–2024 · fast weights → DeltaNet</strong><br>The same algebraic shape reappears in fixed-state sequence models and chunked GPU kernels.</div>
+      </div>
+    </section>
+
+    <section class="card rounded-2xl p-6 md:p-8 mb-8 proseish anchor" id="refs">
+      <div class="eyebrow">Primary trail</div>
+      <h2 class="text-2xl font-bold mt-2">References</h2>
+      <ul class="list-disc pl-6 text-slate-400 space-y-2 text-sm mt-4">
+        <li>A. S. Householder, <a href="https://dl.acm.org/doi/10.1145/320941.320947">Unitary Triangularization of a Nonsymmetric Matrix</a>, 1958.</li>
+        <li>P. Businger and G. H. Golub, <a href="https://pages.stat.wisc.edu/~bwu62/771/businger1965.pdf">Linear Least Squares Solutions by Householder Transformations</a>, 1965.</li>
+        <li>C. Bischof and C. Van Loan, <a href="https://epubs.siam.org/doi/10.1137/0908009">The WY Representation for Products of Householder Matrices</a>, 1987.</li>
+        <li>R. Schreiber and C. Van Loan, <a href="https://epubs.siam.org/doi/10.1137/0910005">A Storage-Efficient WY Representation for Products of Householder Transformations</a>, 1989.</li>
+        <li>T. Joffrain et al., <a href="https://www.cs.utexas.edu/~flame/pubs/p169-joffrain.pdf">Accumulating Householder Transformations, Revisited</a>, 2006.</li>
+        <li><a href="https://www.netlib.org/lapack/faq.html">LAPACK FAQ</a> and <a href="https://www.netlib.org/blas/">Netlib BLAS</a>.</li>
+        <li>S. Yang et al., <a href="https://arxiv.org/abs/2406.06484">Parallelizing Linear Transformers with the Delta Rule over Sequence Length</a>, 2024.</li>
+      </ul>
+    </section>
+
+    <footer class="text-center text-slate-600 text-sm border-t border-slate-800 pt-8 mt-4">
+      <p><a href="least_squares_lineage.html" class="hover:text-slate-400">least-squares lineage</a> · <a href="linear_attention.html" class="hover:text-slate-400">linear-attention study</a> · <a href="https://github.com/mcgrof/knlp" class="hover:text-slate-400">knlp</a> · <a href="index.html" class="hover:text-slate-400">Home</a></p>
+      <p class="mt-2">Many small ordered updates → compact block representation → large matrix operations. That is the reusable idea.</p>
+    </footer>
+  </main>
+</body>
+</html>

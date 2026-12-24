@@ -1,0 +1,47 @@
+# Core ML/Training Dependencies
+# NOTE: For AMD GPUs (W7900), use PyTorch+ROCm instead of CUDA version
+# Install from TheRock build: pip install /data/TheRock/external-builds/pytorch/pytorch/dist/torch-*.whl
+# Or official ROCm wheels: pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm6.2
+torch>=2.0.0
+torchvision
+numpy
+transformers
+datasets
+accelerate
+
+# Experiment Tracking
+wandb>=0.15.0
+weave
+trackio>=0.1.0
+
+# Data Processing
+tokenizers
+tiktoken
+safetensors
+scikit-learn  # For incremental PCA in image tokenizers
+gymnasium  # Environment API for the rl/ scaffolding
+
+# Visualization & Monitoring
+matplotlib
+seaborn
+plotly
+rich
+psutil
+pynvml  # GPU monitoring for W&B (NVIDIA GPUs)
+
+# Development & Quality
+black
+isort
+flake8
+pytest
+
+# Configuration Management
+kconfiglib
+
+# Utilities
+tqdm
+pyyaml
+requests
+
+kconfiglib
+lm-eval

@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Asymmetric KV quantization for trained cartridges</title>
+<meta name="description" content="Quality, memory, and fused H100 serving results for BF16-key, FP8-value trained cartridges in BF16 and globally asymmetric vLLM deployments.">
+<link rel="canonical" href="https://knlp.io/cartridge-asymmetric-quantization.html">
+<style>
+:root{
+  --bg:#070b09;--bg2:#0b120e;--card:#101914;--card2:#0c1410;--line:#203128;
+  --text:#e2ece5;--muted:#93a59a;--dim:#62736a;--green:#2ae6a3;
+  --cyan:#62dce5;--amber:#f0b65c;--red:#f17878;--violet:#ae94ff;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif
+}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:radial-gradient(circle at 78% -10%,rgba(42,230,163,.08),transparent 34%),var(--bg);color:var(--text);font:15px/1.67 var(--sans)}
+a{color:var(--cyan);text-decoration:none}a:hover{text-decoration:underline}
+header{position:sticky;top:0;z-index:10;background:rgba(7,11,9,.94);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
+nav{max-width:1180px;margin:auto;padding:13px 24px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.logo{font:700 14px var(--mono);letter-spacing:.1em;color:var(--green)}.spacer{flex:1}nav a{font:12px var(--mono);color:var(--muted)}
+main{max-width:1180px;margin:auto;padding:66px 24px 90px}.hero{padding-bottom:58px}
+.eyebrow{font:700 11px var(--mono);letter-spacing:.15em;text-transform:uppercase;color:var(--green)}
+h1{font-size:clamp(42px,7vw,78px);line-height:.99;letter-spacing:-.05em;max-width:1100px;margin:16px 0 24px}
+.lead{max-width:990px;color:var(--muted);font-size:19px}.lead strong{color:var(--text)}
+.decision{margin-top:30px;padding:22px 24px;border:1px solid rgba(42,230,163,.42);border-left:4px solid var(--green);border-radius:10px;background:linear-gradient(110deg,rgba(42,230,163,.08),rgba(98,220,229,.03))}
+.decision b{display:block;font:700 11px var(--mono);letter-spacing:.12em;color:var(--green);text-transform:uppercase;margin-bottom:8px}.decision span{font-size:18px}
+.badges{display:flex;gap:8px;flex-wrap:wrap;margin-top:22px}.badge{padding:5px 9px;border:1px solid var(--line);border-radius:4px;font:700 10px var(--mono);letter-spacing:.06em}.green{color:var(--green);border-color:rgba(42,230,163,.45)}.cyan{color:var(--cyan);border-color:rgba(98,220,229,.45)}.amber{color:var(--amber);border-color:rgba(240,182,92,.45)}
+section{padding:54px 0;border-top:1px solid var(--line)}h2{font-size:29px;letter-spacing:-.02em;margin:0 0 12px}.sub{color:var(--muted);max-width:960px;margin:0 0 28px}
+.grid2{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:15px}
+.card{background:linear-gradient(145deg,var(--card),var(--card2));border:1px solid var(--line);border-radius:10px;padding:21px}.card h3{margin:4px 0 9px;font-size:18px}.card p{color:var(--muted);margin:8px 0}.kicker{font:700 10px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--green)}
+.metric{font:700 clamp(25px,4vw,40px)/1.1 var(--mono);margin:11px 0}.metric.good{color:var(--green)}.metric.warn{color:var(--amber)}.metric.bad{color:var(--red)}
+.rule{border-left:3px solid var(--line)}.rule.good{border-left-color:var(--green)}.rule.warn{border-left-color:var(--amber)}.rule.bad{border-left-color:var(--red)}.rule strong{display:block;font:700 11px var(--mono);letter-spacing:.06em;margin-bottom:8px}.rule.good strong{color:var(--green)}.rule.warn strong{color:var(--amber)}.rule.bad strong{color:var(--red)}
+.scroll{overflow-x:auto;border-radius:9px}table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);font-variant-numeric:tabular-nums}th,td{padding:12px 13px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}th{font:700 10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}td{color:var(--muted)}td:first-child{color:var(--text);font-weight:650}tr:last-child td{border-bottom:0}.yes{color:var(--green)!important}.no{color:var(--red)!important}.conditional{color:var(--amber)!important}
+.note{margin-top:19px;padding:15px 17px;border-left:3px solid var(--amber);background:rgba(240,182,92,.06);color:var(--muted)}.note strong{color:var(--text)}.note.good{border-left-color:var(--green);background:rgba(42,230,163,.06)}.note.bad{border-left-color:var(--red);background:rgba(241,120,120,.06)}
+.flow{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.flow div{position:relative;background:var(--card);border:1px solid var(--line);border-radius:9px;padding:17px}.flow b{display:block;color:var(--green);font:700 10px var(--mono);letter-spacing:.1em;text-transform:uppercase}.flow span{display:block;color:var(--muted);margin-top:7px}.flow div:not(:last-child):after{content:"→";position:absolute;right:-10px;top:50%;z-index:2;color:var(--dim);background:var(--bg);padding:0 3px}
+.steps{counter-reset:step;display:grid;gap:11px}.step{counter-increment:step;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px 17px 16px 58px;position:relative}.step:before{content:counter(step);position:absolute;left:17px;top:15px;width:25px;height:25px;border:1px solid var(--green);color:var(--green);border-radius:50%;display:grid;place-items:center;font:700 11px var(--mono)}.step strong{display:block;margin-bottom:4px}.step span{color:var(--muted)}
+.map{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.map a{display:block;border:1px solid var(--line);border-radius:9px;padding:17px;background:var(--card)}.map a:hover{border-color:rgba(98,220,229,.5);text-decoration:none}.map b{display:block;color:var(--text);margin-bottom:5px}.map span{color:var(--muted)}
+.explain-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:30px 0 34px}.chart-card{margin:0;padding:18px;background:linear-gradient(145deg,var(--card),var(--card2));border:1px solid var(--line);border-radius:10px}.chart-card figcaption b{display:block;color:var(--text);font-size:16px}.chart-card figcaption span{display:block;color:var(--muted);font-size:12px;margin-top:3px}.chart-body{margin-top:18px}.delta-row,.loss-row,.retain-row,.size-row{display:grid;grid-template-columns:66px 1fr 62px;gap:8px;align-items:center;margin:12px 0}.loss-row{grid-template-columns:66px 1fr 94px}.size-row{grid-template-columns:66px 1fr 78px}.delta-row>span:first-child,.loss-row>span:first-child,.retain-row>span:first-child,.size-row>span:first-child{font:700 11px var(--mono);color:var(--text)}.delta-row>span:last-child,.loss-row>span:last-child,.retain-row>span:last-child,.size-row>span:last-child{text-align:right;font:700 11px var(--mono)}.delta-track,.loss-track,.retain-track,.size-track{position:relative;height:14px;border-radius:3px;background:#17231c;overflow:hidden}.delta-track:before{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--dim);z-index:2}.delta-fill,.retain-fill{position:absolute;top:3px;height:8px;border-radius:2px;min-width:3px}.delta-fill.pos{left:50%;background:var(--green)}.delta-fill.neg{right:50%;background:var(--red)}.loss-range{position:absolute;top:6px;height:2px}.loss-range:before,.loss-range:after{content:"";position:absolute;top:-3px;width:2px;height:8px;background:inherit}.loss-range:before{left:0}.loss-range:after{right:0}.loss-range.good,.loss-dot.good{background:var(--green)}.loss-range.bad,.loss-dot.bad{background:var(--red)}.loss-dot{position:absolute;top:3px;width:8px;height:8px;border-radius:50%;transform:translateX(-50%)}.size-fill{display:block;height:8px;margin-top:3px;border-radius:2px}.size-fill.base{background:var(--cyan)}.size-fill.good{background:var(--green)}.size-fill.bad{background:var(--red)}.chart-axis{display:grid;grid-template-columns:1fr 1fr 1fr;color:var(--dim);font:11px var(--mono);margin:5px 62px 0 74px}.loss-axis{margin-right:102px}.size-axis{margin-right:86px}.chart-axis span:nth-child(2){text-align:center}.chart-axis span:last-child{text-align:right}.range-key{display:flex;gap:14px;flex-wrap:wrap;color:var(--dim);font-size:11px;margin:10px 0 0 74px}.range-key i{display:inline-block;position:relative;width:16px;height:2px;background:var(--red);vertical-align:middle;margin-right:5px}.range-key .dot{width:7px;height:7px;border-radius:50%}.chart-read{color:var(--muted);font-size:12px;margin:15px 0 0}.chart-read strong{color:var(--text)}.retain-track:before,.retain-track:after{content:"";position:absolute;top:0;bottom:0;width:1px;z-index:2}.retain-track:before{left:44.4%;background:var(--amber)}.retain-track:after{left:84.4%;background:var(--violet)}.retain-fill{left:0;background:var(--cyan)}.retain-legend{display:flex;gap:15px;flex-wrap:wrap;color:var(--muted);font-size:11px;margin-top:12px}.retain-legend i{display:inline-block;width:10px;height:2px;vertical-align:middle;margin-right:5px}.retain-legend .standard{background:var(--amber)}.retain-legend .high{background:var(--violet)}
+code{font-family:var(--mono);font-size:.92em;color:#c8b6ff}.fine{font-size:12px;color:var(--dim)}
+footer{border-top:1px solid var(--line);padding:28px 24px;color:var(--dim);font:11px var(--mono)}
+@media(max-width:900px){.grid2,.grid3,.flow,.map,.explain-grid{grid-template-columns:1fr}.flow div:not(:last-child):after{content:"↓";right:auto;left:22px;top:auto;bottom:-15px}.spacer{display:none}}
+</style>
+</head>
+<body>
+<header><nav>
+<a class="logo" href="./">KNLP</a><span class="spacer"></span>
+<a href="#performance">serving result</a><a href="#quality">quality</a>
+<a href="#kernel">fused kernel</a><a href="#implementation">implementation</a>
+<a href="#limits">limits</a><a href="bias-aware-kv-quantization.html">main KV policy</a>
+</nav></header>
+<main>
+<div class="hero">
+<div class="eyebrow">Trained cartridges · asymmetric KV · fused serving</div>
+<h1>Compress the shared cartridge.<br>Keep the keys.</h1>
+<p class="lead"><strong>MMLU (Massive Multitask Language Understanding) samples many academic subjects to test broad knowledge and reasoning; GSM8K (Grade School Math 8K) uses math word problems to test multi-step reasoning.</strong> Together they are useful, complementary checks of general model quality, although these benchmark runs do not by themselves certify cartridge quality.</p>
+<p class="lead"><strong>Cartridges expose a quantization penalty that those ordinary checks miss.</strong> In ordinary Qwen3-8B inference&mdash;no cartridge, unchanged model weights, and only the runtime KV cache changed&mdash;symmetric FP8 raises the measured MMLU score from 77.360% to 77.458%: a tiny <span class="yes">+0.099 percentage-point improvement</span> in this run. It lowers GSM8K <span class="no">from 93.0% to 91.5% (&minus;1.5 points)</span>. Apply the same symmetric FP8 fake quantization after training to an existing cartridge, however, and its evaluation loss is <span class="no">0.873&ndash;1.303% higher</span> than the same cartridge in BF16. Quantizing the keys causes almost all of this penalty. K16/V8 keeps keys in BF16 and quantizes only values, holding the loss increase to <span class="yes">0.029&ndash;0.038%</span> while <span class="yes">reducing the raw KV payload by 25%</span>.</p>
+<div class="note"><strong>What cartridge evaluation loss measures.</strong> During self-study, Qwen3-8B reads the full source document and answers synthetic questions about it. At each answer position, the run saves the probabilities the model assigns to possible next tokens. The full-document run is the <em>teacher</em>; those saved next-token probabilities are the <em>teacher targets</em>. Evaluation gives the same frozen model the cartridge instead of the full document and measures how closely its probabilities reproduce the saved ones. Lower loss means a closer match. This is a paired, post-training, in-sample score&mdash;not MMLU or GSM8K accuracy and not the trainer's final logged loss. The +0.099-point MMLU movement and the +1.303% cartridge-loss increase use different units; they are not endpoints on one percentage scale.</div>
+<div class="explain-grid">
+<figure class="chart-card">
+<figcaption><b>1 · Ordinary Qwen3-8B inference</b><span>Symmetric FP8 K8/V8 runtime KV versus BF16 K16/V16. No cartridge; model weights stay unchanged. Bars show benchmark-score change in percentage points.</span></figcaption>
+<div class="chart-body">
+<div class="delta-row"><span>MMLU</span><div class="delta-track" role="img" aria-label="MMLU increases by 0.099 percentage points"><i class="delta-fill pos" style="width:3.3%"></i></div><span class="yes">+0.099</span></div>
+<div class="delta-row"><span>GSM8K</span><div class="delta-track" role="img" aria-label="GSM8K decreases by 1.5 percentage points"><i class="delta-fill neg" style="width:50%"></i></div><span class="no">&minus;1.500</span></div>
+<div class="chart-axis"><span>&minus;1.5</span><span>BF16</span><span>+1.5 pp</span></div>
+</div>
+<p class="chart-read"><strong>MMLU moves slightly upward.</strong> +0.099 points is roughly one additional correct answer per 1,000 questions if interpreted literally; one run does not establish that FP8 improves the model. GSM8K records three fewer correct answers out of 200.</p>
+</figure>
+<figure class="chart-card">
+<figcaption><b>2 · Existing cartridges expose the penalty</b><span>Post-training loss increase from fake-quantizing each saved BF16 cartridge. Lower is better.</span></figcaption>
+<div class="chart-body">
+<div class="loss-row"><span>V8 only</span><div class="loss-track" role="img" aria-label="Across three cartridges, quantizing values increases loss by 0.029 to 0.038 percent, with a 0.033 percent mean"><i class="loss-range good" style="left:2.15%;width:.67%"></i><i class="loss-dot good" style="left:2.42%"></i></div><span class="yes">0.029&ndash;0.038%</span></div>
+<div class="loss-row"><span>K8 only</span><div class="loss-track" role="img" aria-label="Across three cartridges, quantizing keys increases loss by 0.837 to 1.271 percent, with a 1.083 percent mean"><i class="loss-range bad" style="left:62%;width:32.15%"></i><i class="loss-dot bad" style="left:80.2%"></i></div><span class="no">0.837&ndash;1.271%</span></div>
+<div class="loss-row"><span>K8 + V8</span><div class="loss-track" role="img" aria-label="Across three cartridges, quantizing keys and values increases loss by 0.873 to 1.303 percent, with a 1.118 percent mean"><i class="loss-range bad" style="left:64.67%;width:31.85%"></i><i class="loss-dot bad" style="left:82.79%"></i></div><span class="no">0.873&ndash;1.303%</span></div>
+<div class="chart-axis loss-axis"><span>0%</span><span>+0.675%</span><span>+1.35%</span></div>
+<div class="range-key"><span><i></i>three-cartridge range</span><span><i class="dot"></i>mean</span></div>
+</div>
+<p class="chart-read"><strong>The ordinary benchmarks above hide this cartridge-specific cost.</strong> Symmetric K8/V8 raises loss on every cartridge and reaches +1.303%; K8 alone lands in nearly the same range, so keys cause almost all the damage.</p>
+</figure>
+<figure class="chart-card">
+<figcaption><b>3 · Cartridge object size</b><span>Raw payload for one 632-position Qwen3-8B cartridge. Scale and serialization metadata excluded.</span></figcaption>
+<div class="chart-body">
+<div class="size-row"><span>BF16</span><div class="size-track" role="img" aria-label="BF16 K16/V16 cartridge: 88.875 mebibytes, the 100 percent baseline"><i class="size-fill base" style="width:100%"></i></div><span>88.875 MiB</span></div>
+<div class="size-row"><span>K16/V8</span><div class="size-track" role="img" aria-label="Asymmetric K16/V8 cartridge: 66.656 mebibytes, 25 percent smaller than BF16"><i class="size-fill good" style="width:75%"></i></div><span class="yes">66.656 MiB</span></div>
+<div class="size-row"><span>K8/V16</span><div class="size-track" role="img" aria-label="Reverse asymmetric K8/V16 cartridge: 66.656 mebibytes, 25 percent smaller than BF16 but with quantized keys"><i class="size-fill bad" style="width:75%"></i></div><span class="no">66.656 MiB</span></div>
+<div class="size-row"><span>K8/V8</span><div class="size-track" role="img" aria-label="Symmetric K8/V8 cartridge: 44.438 mebibytes, 50 percent smaller than BF16 but with quantized keys"><i class="size-fill bad" style="width:50%"></i></div><span class="no">44.438 MiB</span></div>
+<div class="chart-axis size-axis"><span>0</span><span>44.4</span><span>88.9 MiB</span></div>
+</div>
+<p class="chart-read"><strong>K16/V8 saves <span class="yes">22.219 MiB (25%)</span> per cartridge.</strong> Green marks the selected layout that retains BF16 keys. Red marks layouts that quantize keys and incur the loss penalty shown in panel 2.</p>
+</figure>
+</div>
+<p class="lead"><strong>This is post-training quantization.</strong> Start with an existing BF16 cartridge, leave its keys unchanged, and convert only its values to FP8 E4M3. The fake-quant experiment measures the numerical effect of that conversion on already-trained cartridges. The fused serving path stores the values as actual eight-bit data and converts them inside attention. Cartridge training is unchanged.</p>
+<p class="lead">The deployment path is real, not fake quantization: a shared K16/V8 cartridge stays outside every request's live cache, and one FlashInfer FA3 kernel attends over the cartridge and live suffix with one online-softmax state. After correcting the JIT source binding and an odd-boundary warp bug, the native path passes every tested cartridge length and edges out ordinary BF16 cartridge injection in the controlled batch-1 and batch-16 runs.</p>
+<div class="decision"><b>Deployment result</b><span>Use a shared K16/V8 cartridge over an otherwise BF16 cache. On Qwen3-8B with the 615-position patient-01 cartridge, native K16/V8 raises median output throughput by <span class="yes">0.42% at batch 1</span> and <span class="yes">0.52% at batch 16</span>, while median TTFT falls by <span class="yes">2.92%</span> and <span class="yes">3.96%</span>. Treat these as modest measured wins, not a broad GPU or workload guarantee.</span></div>
+<div class="badges"><span class="badge green">ONE ATTENTION PASS</span><span class="badge cyan">PREFILL + DECODE</span><span class="badge green">20 / 20 SHAPE CASES PASS</span><span class="badge amber">H100 / SM90</span></div>
+</div>
+
+<section id="performance">
+<h2>The fused path wins against a regular BF16 cartridge</h2>
+<p class="sub">Qwen3-8B on one NVIDIA H100 80 GB, CUDA 12.9, the exact 615-position patient-01 cartridge, vLLM eager mode, and FlashInfer FA3. Generate 32 tokens per request, run one warmup, then report the median of three timed repetitions. Both arms use the same model, prompts, live BF16 KV cache, and exact cartridge length; only the cartridge representation and attention path change.</p>
+<div class="grid2">
+<div class="card"><div class="kicker">Batch 1</div><div class="metric good">+0.42%</div><p>BF16 injection reaches 88.27 output tok/s; native K16/V8 reaches 88.64. Median TTFT improves from 25.01 to 24.28 ms (<span class="yes">&minus;2.92%</span>).</p></div>
+<div class="card"><div class="kicker">Batch 16</div><div class="metric good">+0.52%</div><p>BF16 injection reaches 1,162.55 output tok/s; native K16/V8 reaches 1,168.57. Median TTFT improves from 77.94 to 74.85 ms (<span class="yes">&minus;3.96%</span>).</p></div>
+</div>
+<div class="scroll" style="margin-top:22px"><table>
+<thead><tr><th>batch</th><th>ordinary BF16 cartridge</th><th>shared K16/V8 cartridge</th><th>tok/s delta</th><th>ordinary TTFT p50</th><th>shared TTFT p50</th><th>TTFT delta</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>88.27 tok/s</td><td>88.64 tok/s</td><td class="yes">+0.42%</td><td>25.01 ms</td><td>24.28 ms</td><td class="yes">&minus;2.92%</td></tr>
+<tr><td>16</td><td>1,162.55 tok/s</td><td>1,168.57 tok/s</td><td class="yes">+0.52%</td><td>77.94 ms</td><td>74.85 ms</td><td class="yes">&minus;3.96%</td></tr>
+</tbody></table></div>
+<div class="note good"><strong>Read the result against the correct baseline.</strong> This table compares a shared K16/V8 cartridge plus BF16 live KV with ordinary BF16 cartridge injection plus BF16 live KV. The fused path wins on both reported throughput and TTFT, although the margin is small enough that additional GPUs and workloads remain necessary before making it a serving default.</div>
+<div class="grid2" style="margin-top:20px">
+<div class="card"><div class="kicker">Long decode check</div><div class="metric good">82.23 tok/s</div><p>One batch-1 request sustains 82.23 output tok/s across 1,024 generated tokens. This confirms stable long decode; no matching BF16 long-run control was collected, so it is not a speedup claim.</p></div>
+<div class="card"><div class="kicker">Peak allocated HBM</div><div class="metric good">&minus;27.1 MiB</div><p>The measured engine peak is 71,129,956,864 bytes for native K16/V8 versus 71,158,363,648 bytes for BF16 injection after warmup. Allocator-wide peaks are nearly identical; the object-level 25% cartridge saving remains the precise capacity result.</p></div>
+</div>
+
+<h3>When the live cache already uses K16/V8</h3>
+<p>The same fused kernel accepts FP8 values in each request's live cache as well as in the shared cartridge. Prefill and decode pass for FP8 live values at all five deployed cartridge lengths. That establishes numerical execution coverage, not a throughput result. The corrected source-bound kernel has not yet received a controlled performance rerun against the ordinary global-K16/V8 engine, so this page makes no speed claim for the globally asymmetric configuration.</p>
+</section>
+
+<section id="quality">
+<h2>Keys carry the cartridge quantization loss</h2>
+<p class="sub">Qwen3-8B has 36 layers, eight KV heads, and head dimension 128. The patient-02 cartridge has 632 positions: one frozen attention sink&mdash;a fixed leading KV position that every later token can attend to&mdash;and 631 trainable positions. Report raw KV payloads without scale or serialization metadata.</p>
+<div class="note"><strong>What loss means here.</strong> During self-study, Qwen3-8B sees the full source document and records the probabilities it assigns to possible next tokens while answering synthetic questions. That full-document run is the teacher, and its saved probability distributions are the teacher targets. After training, run the frozen model with the saved cartridge instead of the full document over a fixed slice of the same conversations. The distillation loss increases when the cartridge-run probabilities move away from the saved full-document probabilities, so smaller is better. This is a separate post-training evaluation, not the final loss value printed during training. These cartridges trained on the full self-study file, so the slice is in-sample, not held out. The BF16-versus-quantized comparison remains paired: each row evaluates the same cartridge on the same conversations.</div>
+<div class="scroll"><table>
+<thead><tr><th>layout</th><th>bytes / token</th><th>full 12,628-token KV</th><th>632-position cartridge</th><th>capacity</th><th>in-sample eval loss increase</th></tr></thead>
+<tbody>
+<tr><td>BF16 K16/V16</td><td>144 KiB</td><td>1.734 GiB</td><td>88.875 MiB</td><td>1.00&times;</td><td>baseline</td></tr>
+<tr><td>Asymmetric K16/V8</td><td>108 KiB</td><td>1.301 GiB</td><td>66.656 MiB</td><td class="yes">1.333&times;</td><td class="yes">+0.031%, +0.029%, +0.038%</td></tr>
+<tr><td>Reverse asym. K8/V16</td><td>108 KiB</td><td>1.301 GiB</td><td>66.656 MiB</td><td>1.333&times;</td><td class="no">+0.837%, +1.271%, +1.140%</td></tr>
+<tr><td>Symmetric K8/V8</td><td>72 KiB</td><td>0.867 GiB</td><td>44.438 MiB</td><td>2.00&times;</td><td class="no">+0.873%, +1.303%, +1.177%</td></tr>
+</tbody></table></div>
+<div class="grid3" style="margin-top:20px">
+<div class="card"><div class="kicker">V8 only</div><div class="metric good">+0.033%</div><p>Mean relative objective increase across the three separately trained cartridge checkpoints.</p></div>
+<div class="card"><div class="kicker">K8 only</div><div class="metric bad">+1.083%</div><p>Quantizing keys causes essentially all of the measured cartridge loss.</p></div>
+<div class="card"><div class="kicker">K8 + V8</div><div class="metric bad">+1.118%</div><p>Symmetric FP8 gains 2&times; payload capacity but misses the cartridge quality knee.</p></div>
+</div>
+
+<h3>What the three loss values mean</h3>
+<div class="scroll"><table>
+<thead><tr><th>trained cartridge</th><th>BF16 eval loss</th><th>K16/V8 increase</th><th>K8/V8 eval loss</th><th>K8/V8 increase</th></tr></thead>
+<tbody>
+<tr><td>CAS cartridge run 1</td><td>0.016542</td><td>+0.031%</td><td>0.016687</td><td>+0.873%</td></tr>
+<tr><td>Half-learning-rate ablation</td><td>0.016799</td><td>+0.029%</td><td>0.017018</td><td>+1.303%</td></tr>
+<tr><td>CAS cartridge run 2</td><td>0.016932</td><td>+0.038%</td><td>0.017131</td><td>+1.177%</td></tr>
+</tbody></table></div>
+<p class="fine" style="margin-top:10px">These are three separately trained cartridge artifacts, not three samples from one inference run. The half-learning-rate arm is an ablation; run 2 is a second CAS-regime cartridge. All loss values in this table are post-training, in-sample evaluations.</p>
+
+<h3>Why ordinary inference did not warn us</h3>
+<div class="scroll"><table>
+<thead><tr><th>measurement</th><th>BF16 K16/V16</th><th>asymmetric K16/V8</th><th>symmetric K8/V8</th></tr></thead>
+<tbody>
+<tr><td>Regular inference MMLU</td><td>77.360%</td><td>77.393% (+0.033 pp)</td><td>77.458% (+0.099 pp)</td></tr>
+<tr><td>Regular inference GSM8K (n=200)</td><td>93.0%</td><td>92.5% (&minus;0.5 pp)</td><td>91.5% (&minus;1.5 pp)</td></tr>
+<tr><td>In-sample cartridge eval loss</td><td>baseline</td><td class="yes">+0.029% to +0.038%</td><td class="no">+0.873% to +1.303%</td></tr>
+</tbody></table></div>
+<p>The ordinary full-model benchmarks do not reveal the cartridge-specific penalty. In this run, symmetric FP8 moves the measured MMLU score upward by 0.099 points&mdash;too little evidence to conclude that quantization improves the model&mdash;while GSM8K loses three correct answers out of 200. The paired cartridge evaluation consistently detects the cost of quantizing keys. Treat a cartridge as its own quantization qualification workload; ordinary generation scores alone do not establish cartridge safety.</p>
+
+<h3>Five-patient fake-quant generation gate</h3>
+<p class="sub">Score 20 deterministic LongHealth multiple-choice questions for each of five already-trained cartridges. These arms use BF16 execution; the fake-quant arms first round the stored cartridge to the named FP8 layout and then reconstruct the rounded values in BF16. This tests numerical sensitivity, not physical FP8 storage or the fused kernel.</p>
+<div class="scroll"><table>
+<thead><tr><th>arm</th><th>patient 01</th><th>patient 02</th><th>patient 03</th><th>patient 05</th><th>patient 06</th><th>total</th><th>vs BF16</th></tr></thead>
+<tbody>
+<tr><td>BF16 K16/V16</td><td>10 / 20</td><td>14 / 20</td><td>13 / 20</td><td>12 / 20</td><td>14 / 20</td><td>63 / 100</td><td>baseline</td></tr>
+<tr><td>Fake K16/V8, per-tensor scale</td><td>9 / 20</td><td>15 / 20</td><td>13 / 20</td><td>12 / 20</td><td>11 / 20</td><td>60 / 100</td><td>&minus;3</td></tr>
+<tr><td>Fake K16/V8, unit scale</td><td>11 / 20</td><td>13 / 20</td><td>11 / 20</td><td>12 / 20</td><td>11 / 20</td><td>58 / 100</td><td>&minus;5</td></tr>
+<tr><td>Fake K8/V8, per-tensor scale</td><td>10 / 20</td><td>13 / 20</td><td>12 / 20</td><td>11 / 20</td><td>14 / 20</td><td>60 / 100</td><td>&minus;3</td></tr>
+</tbody></table></div>
+<div class="note"><strong>The 100-question accuracy gate is coarser than the paired loss measurement.</strong> Per-tensor K16/V8 and K8/V8 both land at 60 / 100 here, while the continuous teacher-target loss cleanly separates their numerical damage: about +0.03% for K16/V8 versus +0.9&ndash;1.3% for K8/V8. Use the loss study to identify the key-side effect and the generation gate as a small downstream behavior check.</div>
+
+<h3>The corrected native path matches the BF16 decisions</h3>
+<p class="sub">Run the already-trained 615-position patient-01 cartridge through real vLLM generation. The native arm stores its values as FP8 E4M3 and dequantizes them inside the fused attention kernel; the fake arms reconstruct FP8-rounded values in BF16 containers before serving. Score the same 20 LongHealth multiple-choice questions with deterministic greedy decoding.</p>
+<div class="scroll"><table>
+<thead><tr><th>patient-01 arm</th><th>storage / execution</th><th>LongHealth</th><th>exact sequence vs fixed native</th><th>same correct / incorrect decision</th></tr></thead>
+<tbody>
+<tr><td>BF16 cartridge</td><td>BF16 K / BF16 V injection</td><td>10 / 20</td><td>12 / 20</td><td class="yes">20 / 20</td></tr>
+<tr><td>Fake K16/V8, per-tensor scale</td><td>FP8-rounded V reconstructed in BF16</td><td>9 / 20</td><td>11 / 20</td><td>19 / 20</td></tr>
+<tr><td>Fake K16/V8, unit scale</td><td>FP8-rounded V reconstructed in BF16</td><td>11 / 20</td><td class="yes">15 / 20</td><td>19 / 20</td></tr>
+<tr><td>Fake K8/V8, per-tensor scale</td><td>FP8-rounded K and V reconstructed in BF16</td><td>10 / 20</td><td>3 / 20</td><td>16 / 20</td></tr>
+<tr><td>Native fused K16/V8</td><td>BF16 K / physical FP8 V</td><td class="yes">10 / 20</td><td>reference</td><td>reference</td></tr>
+</tbody></table></div>
+<div class="note good"><strong>The native run is deterministic and restores BF16-level decisions on this slice.</strong> A warm rerun reproduces all 20 native token sequences exactly. Native and BF16 produce different wording on eight questions, but they mark the same ten questions correct and the same ten incorrect. This is one patient's 20-question slice, not the full five-patient quality gate.</div>
+<div class="note"><strong>Separate compilation time from generation time.</strong> The first corrected native run takes 137.56 seconds because it compiles the FlashInfer JIT kernel inside the timed region. The warm rerun takes 23.13 seconds; the BF16 run takes 23.50 seconds. Their generated lengths differ&mdash;2,851 native tokens versus 3,787 BF16 tokens&mdash;so those wall times validate warm execution but do not form a throughput comparison.</div>
+
+<h3>What counts as an acceptable accuracy tradeoff?</h3>
+<p>There is no universal point budget. Set the limit per workload, using enough samples to resolve the difference, and require the deployment benefit to justify it. Two public industry examples put the numbers in perspective.</p>
+<div class="grid2">
+<div class="card">
+<div class="kicker">Industry benchmark yardstick</div>
+<h3>MLPerf uses 99% and 99.9% accuracy gates</h3>
+<p><a href="https://github.com/mlcommons/inference_policies/blob/master/inference_rules.adoc">MLPerf Inference</a> sets workload-specific floors. Its Mixtral question-answering, math, and code workload&mdash;which includes GSM8K&mdash;requires 99% of the FP16 reference. Several other workloads provide both 99% and stricter 99.9% tracks.</p>
+<p>Borrow that rule only as an illustrative bar for these Qwen3-8B results; this is not an MLPerf submission.</p>
+<div class="retain-row"><span>MMLU K8/V8</span><div class="retain-track" role="img" aria-label="MMLU retains 100.13 percent of the BF16 score"><i class="retain-fill" style="width:94.6%"></i></div><span class="yes">100.13%</span></div>
+<div class="retain-row"><span>GSM K16/V8</span><div class="retain-track" role="img" aria-label="GSM8K K16/V8 retains 99.46 percent of the BF16 score"><i class="retain-fill" style="width:65%"></i></div><span class="yes">99.46%</span></div>
+<div class="retain-row"><span>GSM K8/V8</span><div class="retain-track" role="img" aria-label="GSM8K K8/V8 retains 98.39 percent of the BF16 score"><i class="retain-fill" style="width:17.2%"></i></div><span class="no">98.39%</span></div>
+<div class="retain-legend"><span><i class="standard"></i>99% reference</span><span><i class="high"></i>99.9% reference</span></div>
+<p class="fine">Scale spans 98% to 100.25% of each BF16 score. On this borrowed yardstick, K16/V8 clears 99% on both benchmarks; symmetric K8/V8 misses it on GSM8K.</p>
+</div>
+<div class="card">
+<div class="kicker">Released mobile-model tradeoff</div>
+<h3>Meta released a mobile model with larger point drops</h3>
+<p>Meta's released Llama 3.2 3B SpinQuant model moves <a href="https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct-SpinQuant_INT4_EO8#benchmarks---english-text">MMLU from 63.4 to 62.0</a> (&minus;1.4 points) and GSM8K from 77.7 to 75.7 (&minus;2.0 points).</p>
+<div class="scroll"><table>
+<thead><tr><th>OnePlus 12 result</th><th>SpinQuant vs BF16</th></tr></thead>
+<tbody>
+<tr><td>Decode rate</td><td class="yes">2.6&times;</td></tr>
+<tr><td>Model file</td><td class="yes">60.3% smaller</td></tr>
+<tr><td>Resident memory</td><td class="yes">49.8% lower</td></tr>
+</tbody></table></div>
+<p><a href="https://ai.meta.com/blog/meta-llama-quantized-lightweight-models/">Meta reports</a> that tradeoff for constrained on-device inference. It quantizes weights and activations, so it is a concrete industry precedent, not a directly comparable KV-only result.</p>
+</div>
+</div>
+<div class="note good"><strong>Decision for this cartridge path.</strong> The symmetric-FP8 GSM8K result is only three answers out of 200 and needs a larger run before treating &minus;1.5 points as stable. Even if that ordinary-model drop proved acceptable, symmetric FP8 still raises cartridge evaluation loss by 0.9&ndash;1.3%. K16/V8 is the stronger measured trade: 25% fewer cartridge bytes, about 0.03% higher cartridge loss, and a 0.5-point GSM8K change that clears the illustrative 99% bar.</div>
+<div class="note bad"><strong>The full-document entries report size, not quality.</strong> The 1.734, 1.301, and 0.867 GiB entries are byte accounting for a 12,628-token KV cache. The quality experiment quantizes trained cartridges, not the full document KV. The earlier 631-token initialization control used only the document's first 631 trainable positions and therefore does not measure full-document cache quality.</div>
+
+<h3>What fake quantization does with the other eight bits</h3>
+<p>The loss study rounded each BF16 value to the nearest FP8-E4M3 representable value, then stored that reconstructed number in a BF16 tensor so the existing model code could consume it. The BF16 container still occupies 16 bits, but the lower precision bits contain no independent information. They are fixed by the exact FP8 value represented in BF16; the conversion does not invent eight bits of new attention data.</p>
+<p>The arithmetic uses the reconstructed numerical value. It does not ignore half of a BF16 register, but only the FP8-level information survives the round trip. Therefore fake quantization measures numerical damage and saves no memory. The serving kernel below stores a real eight-bit V payload and converts it while loading into the attention pipeline.</p>
+</section>
+
+<section id="kernel">
+<h2>One kernel spans cartridge and live KV</h2>
+<p class="sub">Avoid the original two-attention-call design and its exact LSE merge. Present the shared cartridge and each request's paged live suffix as one logical sequence, then feed both regions into FlashInfer's existing register-resident online softmax.</p>
+<div class="flow">
+<div><b>Shared prefix</b><span>Read dense BF16 keys and packed FP8-E4M3 values from one resident cartridge.</span></div>
+<div><b>Boundary</b><span>Select cartridge or live storage only in the tile that crosses the cartridge's exact length.</span></div>
+<div><b>Live suffix</b><span>Read ordinary paged BF16 KV or paged K16/V8 KV for each request.</span></div>
+<div><b>One output</b><span>Keep max, normalization sum, and output accumulator in registers; write once.</span></div>
+</div>
+<div class="grid2" style="margin-top:20px">
+<div class="card rule good"><strong>DENSE CARTRIDGE TILES</strong><p>Bypass page-table division and index loads. Issue FP8 value reads before conversion and shared-memory stores to expose memory-level parallelism.</p></div>
+<div class="card rule good"><strong>ONE ONLINE SOFTMAX</strong><p>One attention launch avoids a second output, an LSE tensor, a temporary merge buffer, and a separate merge kernel. This specialization also disables internal split-KV partial outputs.</p></div>
+<div class="card rule good"><strong>DECODE GEOMETRY</strong><p>Use a 64&times;128 tile with one consumer warpgroup. Give producer and consumer 216 registers each; the final kernel uses 32 bytes of stack.</p></div>
+<div class="card rule good"><strong>PREFILL GEOMETRY</strong><p>Retain the 128&times;96 prefill tile. The custom dtype pair and mixed-source planning cover both prefill and decode.</p></div>
+</div>
+
+<h3>Two fixes made the native result real</h3>
+<div class="grid2">
+<div class="card rule good"><strong>BIND JIT TO THE TESTED SOURCE TREE</strong><p>The editable FlashInfer installation on gpu1 still pointed its JIT include and source symlinks at an obsolete July checkout. The benchmark driver came from the fused branch, but runtime compilation consumed headers that predated the cartridge-aware mainloop. Binding the JIT paths to the same <code>68153db5</code>-based tree makes the compiled kernel match the code under test.</p></div>
+<div class="card rule good"><strong>CONVERGE THE ODD-BOUNDARY SHUFFLE</strong><p>A 615-token boundary splits a warp between cartridge values and live values. The cartridge-value offset used <code>__shfl_sync(FULL_MASK)</code> only inside the cartridge branch, so lanes named by the mask did not all execute the shuffle and the warp could deadlock. Compute both source offsets before the branch; every lane now executes both full-mask shuffles.</p></div>
+</div>
+<div class="note good"><strong>Exact lengths now work.</strong> The kernel passes prefill and decode with both BF16 and FP8 live values at the aligned 632-token/page-8 shape and the odd 615-token/page-1 shape: 8 / 8 cases. Repeating that four-way matrix for all five deployed lengths&mdash;615, 632, 644, 506, and 566&mdash;passes 20 / 20 production-shape cases.</div>
+
+<h3>Memory behavior</h3>
+<div class="grid3">
+<div class="card"><div class="kicker">Packed cartridge</div><div class="metric good">66.656 MiB</div><p>K16/V8 payload for one 632-position Qwen3-8B cartridge, down from 88.875 MiB BF16.</p></div>
+<div class="card"><div class="kicker">Avoided at batch 64</div><div class="metric good">5.49 GiB</div><p>One shared cartridge replaces 64 copies of an 88.875 MiB BF16 prefix in the requests' ordinary caches.</p></div>
+<div class="card"><div class="kicker">Global K16/V8 pool</div><div class="metric good">+33.33%</div><p>Reported live KV-token capacity rises from 365,200 to 486,928 when the whole cache uses K16/V8.</p></div>
+</div>
+</section>
+
+<section id="implementation">
+<h2>The implementation is split between FlashInfer and vLLM</h2>
+<p class="sub">FlashInfer owns dtype-specialized attention and the fused mixed-source kernel. vLLM owns cartridge residency, scheduler allocation, exact-length planning, backend dispatch, and the end-to-end benchmark. The odd-boundary repair changes only FlashInfer; the existing vLLM integration runs unchanged once its JIT points at the repaired FlashInfer tree.</p>
+<div class="grid2">
+<div class="card">
+<div class="kicker">FlashInfer · 3-commit cartridge series</div>
+<h3><a href="https://github.com/mcgrof/flashinfer/tree/20260919-fused-cartridge-boundary-fix">Review the repaired FlashInfer branch</a></h3>
+<p><code>8b3608e6</code> lets custom decode and prefill modules compile distinct key and value dtypes.</p>
+<p><code>68153db5</code> fuses the dense shared cartridge with paged live KV inside one Hopper FA3 attention pass.</p>
+<p><code>fd1a21de</code> keeps full-mask source-offset shuffles converged across odd cartridge boundaries and adds the 615-token regression shape.</p>
+</div>
+<div class="card">
+<div class="kicker">vLLM · 5-commit serving series</div>
+<h3><a href="https://github.com/mcgrof/vllm/tree/20260918-cartridge-exact-length">Review the exact-length vLLM branch</a></h3>
+<p><code>1dfe7de2e0</code> preserves split K and V planes in GPU residency.</p>
+<p><code>c04e7137d1</code> releases cache blocks owned by the external cartridge.</p>
+<p><code>0ec079cdf1</code> plans and serves the cartridge and live suffix in one pass.</p>
+<p><code>a7cb3769f5</code> adds the fresh-process four-layout benchmark and summary.</p>
+<p><code>627eea6875</code> preserves exact cartridge lengths with one-token FlashInfer pages, including the 615-, 644-, 506-, and 566-position artifacts that do not divide by eight.</p>
+</div>
+</div>
+<div class="note good"><strong>No KNLP runtime patch is required.</strong> KNLP holds the research harness and public analysis. The executing code lives in the FlashInfer and vLLM branches above.</div>
+
+<h3>Validation gates</h3>
+<div class="scroll"><table>
+<thead><tr><th>gate</th><th>coverage</th><th>result</th></tr></thead>
+<tbody>
+<tr><td>FlashInfer boundary matrix</td><td>prefill/decode &times; BF16/FP8 live V; aligned token-632/page-8 and odd token-615/page-1 boundaries</td><td class="yes">8 / 8 pass</td></tr>
+<tr><td>Deployed-length matrix</td><td>the same four cases at 615, 632, 644, 506, and 566 cartridge positions</td><td class="yes">20 / 20 pass</td></tr>
+<tr><td>vLLM connector, core, fused attention</td><td>residency, allocation, routing, planning, backend dispatch</td><td class="yes">81 / 81 pass</td></tr>
+<tr><td>Static checks</td><td>Ruff, formatter, git diff whitespace</td><td class="yes">pass</td></tr>
+<tr><td>Real vLLM generation</td><td>patient-01, 20 deterministic LongHealth questions; compare native K16/V8 with BF16 injection</td><td class="yes">10 / 20 each; decisions match 20 / 20</td></tr>
+<tr><td>Native reproducibility</td><td>repeat the corrected native patient-01 run from a warm cache</td><td class="yes">20 / 20 token sequences match</td></tr>
+</tbody></table></div>
+<p class="fine" style="margin-top:10px">The three-checkpoint objective study remains the strongest measured quantization signal. The patient-01 generation result validates native execution against BF16 on one 20-question slice; a corrected five-patient native rerun remains necessary for a full generation-quality estimate.</p>
+</section>
+
+<section id="limits">
+<h2>Keep the result inside its tested envelope</h2>
+<div class="grid3">
+<div class="card rule warn"><strong>HOPPER ONLY</strong><p>The fused specialization targets SM90 / FlashInfer FA3. An AMD W7900 can reproduce the fake-quant numerical study, but it cannot compile or execute this CUDA/Hopper kernel. Ampere and ROCm performance remains unmeasured.</p></div>
+<div class="card rule warn"><strong>EAGER EXECUTION</strong><p>The current vLLM path excludes CUDA graphs. Measure graph-compatible integration separately.</p></div>
+<div class="card rule warn"><strong>ONE HOMOGENEOUS CARTRIDGE</strong><p>Routing supports a singleton shared cartridge per request group. Multi-cartridge composition is not implemented in this specialization.</p></div>
+<div class="card rule good"><strong>EXACT PREFIX LENGTHS</strong><p>One-token FlashInfer pages preserve non-divisible lengths. The tested 615-, 632-, 644-, 506-, and 566-position cartridges all pass prefill and decode with BF16 and FP8 live values.</p></div>
+<div class="card rule warn"><strong>NO DCP OR SPECULATION</strong><p>Data-context parallelism and speculative decoding are outside the current contract.</p></div>
+<div class="card rule warn"><strong>FP8 E4M3 VALUES</strong><p>The packed cartridge path supports BF16 keys and FP8-E4M3 values. Other value formats need their own numerical and performance gates.</p></div>
+</div>
+<div class="note"><strong>Next qualification target.</strong> Repeat the controlled batch sweep against ordinary global K16/V8 with the repaired source-bound kernel, then run the corrected native arm across all five LongHealth patients. Those two measurements decide whether shared asymmetric cartridges should become the default when the model's live cache is already asymmetric.</div>
+</section>
+
+<section id="related">
+<h2>Read the result in context</h2>
+<div class="map">
+<a href="bias-aware-kv-quantization.html"><b>Bias-aware KV quantization</b><span>The model-level deployment policy: classify key fragility, then select BF16, K16/V8, or K8/V8.</span></a>
+<a href="cas.html"><b>Cartridges at Scale reproduction</b><span>The faithful training recipe, five-patient LongHealth result, controls, implementation, and measured findings.</span></a>
+<a href="cas-extensions.html"><b>CAS extensions and R&amp;D</b><span>Meta-initialization, reverse-KL, and deployment experiments kept separate from the paper reproduction.</span></a>
+<a href="cartridges_visualization.html"><b>Cartridges</b><span>The base learned-KV technique and why a trained prefix can replace repeated document prefill.</span></a>
+<a href="paper_memory_decode.html"><b>Asymmetric KV decode study</b><span>The broader K16/V8 kernel and end-to-end serving evidence outside the cartridge workload.</span></a>
+</div>
+</section>
+</main>
+<footer>KNLP · asymmetric KV quantization for trained cartridges · measured scope and public implementation links</footer>
+</body>
+</html>

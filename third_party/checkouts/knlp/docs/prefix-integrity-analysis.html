@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prefix Integrity Analysis — when a cache hit reuses the wrong KV | knlp</title>
+  <meta name="description" content="One vLLM instance is enough: query-dependent KV token dropping can discard information a later request needs. See how this differs from quantization, what LMCache must preserve, and the measured reuse results.">
+  <meta name="theme-color" content="#111816">
+  <link rel="canonical" href="https://knlp.io/prefix-integrity-analysis.html">
+  <style>
+    :root{color-scheme:dark;--bg:#111816;--panel:#18221e;--panel2:#1e2b25;--line:#34443b;--ink:#eef2e9;--muted:#b4bfb5;--dim:#95a599;--green:#b7efc5;--teal:#8dd5c7;--coral:#ffb199;--gold:#e7d59c;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--sans:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    *{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:96px}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 var(--sans)}
+    a{color:var(--green);text-decoration-thickness:1px;text-underline-offset:4px}a:hover{color:white}button,select{font:inherit}button{cursor:pointer}button:disabled{cursor:default}button,select,a,summary{-webkit-tap-highlight-color:transparent}
+    :focus-visible{outline:3px solid var(--gold);outline-offset:5px}::selection{background:var(--green);color:var(--bg)}.wrap{width:min(1160px,calc(100% - 64px));margin-inline:auto}
+    .skip{position:absolute;top:-100px;left:20px;z-index:40;padding:10px 20px;background:var(--green);color:var(--bg)}.skip:focus{top:10px}
+    .masthead{border-bottom:1px solid var(--line);background:#111816f5;position:sticky;top:0;z-index:20;backdrop-filter:blur(12px)}.masthead .wrap{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:24px}
+    .brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:25px;font-weight:800;letter-spacing:-1.5px;text-decoration:none}.brand img{width:32px;height:32px;object-fit:contain}.nav{display:flex;flex-wrap:wrap;gap:24px;font-size:13px}.nav a{color:var(--muted);text-decoration:none}.nav a:hover{color:var(--green)}
+    p{margin:0 0 18px}h1,h2,h3{margin:0;line-height:1.12;letter-spacing:-.045em}h1{font-size:clamp(45px,5.9vw,76px);font-weight:650}h2{font-size:clamp(30px,3.8vw,45px);font-weight:600}h3{font-size:22px;font-weight:600;letter-spacing:-.025em}strong{font-weight:650;color:var(--ink)}
+    .eyebrow{font:600 11px/1.6 var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--green);margin-bottom:20px}.eyebrow.dim{color:var(--dim)}.accent{color:var(--green)}.coral{color:var(--coral)}.muted{color:var(--muted)}.small{font-size:13px;color:var(--muted);line-height:1.8}.note{font-size:14px;color:var(--muted);max-width:850px}.lead{font-size:19px;line-height:1.8;color:var(--muted)}
+    .hero{padding:78px 0 52px;display:grid;grid-template-columns:1.15fr 1fr;align-items:center;gap:55px}.hero h1{margin-bottom:26px}.hero .lead{max-width:620px}.hero .lead strong{color:var(--ink)}.actions{display:flex;flex-wrap:wrap;gap:14px;margin-top:29px;align-items:center}
+    .button{padding:12px 19px;border:1px solid var(--line);border-radius:7px;text-decoration:none;font-size:13px;font-weight:650;color:var(--ink);display:inline-flex;align-items:center;gap:20px}.button.primary{background:var(--green);border-color:var(--green);color:var(--bg)}.button:hover{border-color:var(--green)}.button.primary:hover{background:#d4f6dc}.text-link{font-size:13px;text-decoration:none}
+    .hero-art{margin:0;border:1px solid #435749;border-radius:14px;background:radial-gradient(ellipse at top right,#31513b44,transparent 70%),var(--panel);padding:30px;box-shadow:0 24px 60px #0002}.art-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:26px}.art-top .eyebrow{margin:0}.status{display:inline-flex;align-items:center;gap:7px;font:11px var(--mono);color:var(--green)}.status::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+    .question{font-size:21px;line-height:1.45;font-weight:550;letter-spacing:-.02em}.art-document{padding:20px;background:#101813;border:1px solid var(--line);border-radius:8px;margin:22px 0}.doc-label{display:block;font:10px/1.6 var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--dim);margin-bottom:16px}.fact{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 14px;border:1px solid #45614b;background:#253a2b;border-radius:5px;font-size:14px}.fact+.fact{margin-top:10px}.fact b{font-size:10px;letter-spacing:.07em;text-transform:uppercase;font-weight:600;color:var(--green)}.fact.lost{border:1px dashed #8b6657;background:#30251f;color:var(--coral)}.fact.lost b{color:var(--coral)}.fact.lost .fact-value{text-decoration:line-through;text-decoration-thickness:1px}.hero-art figcaption{font-size:13px;line-height:1.75;color:var(--muted)}.hero-art figcaption strong{color:var(--coral)}
+    .takeaway{display:grid;grid-template-columns:auto 1fr;gap:28px;align-items:center;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:24px 0;margin-bottom:8px}.takeaway .eyebrow{margin:0;white-space:nowrap}.takeaway p{font-size:16px;margin:0;color:var(--muted)}
+    .section{padding:68px 0;border-bottom:1px solid var(--line)}.section-head{display:grid;grid-template-columns:1.1fr 1fr;gap:60px;align-items:end;margin-bottom:34px}.section-head .eyebrow{margin-bottom:13px}.section-head p{margin:0;color:var(--muted);font-size:16px;max-width:510px}.section-head.single{display:block}.section-head.single p{max-width:800px;margin-top:18px}.section-head h2{max-width:660px}.section-intro{max-width:840px;color:var(--muted)}
+    .mechanism{display:grid;grid-template-columns:190px 1fr 1fr;gap:36px;padding:28px 0;border-top:1px solid var(--line);align-items:start}.mechanism h3{margin:0 0 10px}.mechanism p{color:var(--muted);font-size:14px;margin:0}.mechanism .label{font:10px/1.5 var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--dim);display:block;margin-bottom:10px}.token-strip{display:flex;gap:5px;margin:14px 0 10px;height:26px;align-items:center}.token-strip i{display:block;flex:1;height:26px;background:#a5dcb6;border:1px solid #c3e4c9;border-radius:3px}.token-strip.fewer-bits i{height:14px;background:#729f82}.token-strip.drop i:nth-child(2),.token-strip.drop i:nth-child(4),.token-strip.drop i:nth-child(5){border-style:dashed;border-color:#bc8d79;background:transparent}.token-strip.route i{background:#274437;border-color:#5c8f73}.token-strip.route i:nth-child(2),.token-strip.route i:nth-child(5){background:#b7efc5}.mechanism.focus{border-left:3px solid var(--coral);padding-left:21px;margin-left:-24px}.mechanism.focus h3{color:var(--coral)}
+    .callout{border-left:3px solid var(--gold);padding:16px 22px;margin-top:24px;background:#e7d59c08;color:var(--muted);font-size:14px}.callout p:last-child{margin-bottom:0}.callout.success{border-left-color:var(--green);background:#b7efc508}.callout strong{color:var(--ink)}
+    .lab{border:1px solid #435749;border-radius:12px;background:var(--panel);overflow:hidden}.lab-toolbar{padding:24px 28px;border-bottom:1px solid var(--line);display:flex;gap:24px;align-items:center;justify-content:space-between;flex-wrap:wrap}.lab-toolbar .eyebrow{margin:0 0 4px}.lab-toolbar p{font-size:12px;color:var(--muted);margin:0}.segmented{display:inline-flex;flex-wrap:wrap;gap:5px;padding:5px;border:1px solid var(--line);background:#101713;border-radius:8px}.segmented button{border:0;border-radius:4px;background:transparent;color:var(--muted);padding:9px 14px;font-size:12px;line-height:1.6}.segmented button[aria-pressed="true"]{background:var(--green);color:#102217;font-weight:650}.segmented button[data-storage="pruned"][aria-pressed="true"]{background:var(--coral);color:#2c1b15}.segmented button:hover{box-shadow:inset 0 0 0 1px var(--dim)}
+    .lab-body{display:grid;grid-template-columns:1fr 1fr;gap:0}.timeline{padding:30px 32px 28px;margin:0;list-style:none;border-right:1px solid var(--line)}.timeline li{position:relative;padding:0 0 26px 40px}.timeline li::before{content:attr(data-step);position:absolute;left:0;top:1px;width:25px;height:25px;border:1px solid #5b7562;border-radius:50%;display:grid;place-items:center;color:var(--green);font:11px var(--mono);background:var(--panel)}.timeline li:not(:last-child)::after{content:"";position:absolute;left:12px;top:30px;bottom:5px;border-left:1px solid var(--line)}.timeline li:last-child{padding-bottom:0}.timeline h3{font-size:16px;letter-spacing:0;margin:2px 0 8px}.timeline p{font-size:13px;color:var(--muted);margin:0}.timeline .inline-facts{margin-top:8px;color:var(--ink);font-size:13px}.lab-state{padding:29px 30px}.lab-state .eyebrow{margin:0 0 14px}.lab-state .fact{margin-bottom:10px}.question-picker{margin:25px 0 20px}.question-picker label{display:block;font-size:12px;color:var(--muted);margin-bottom:8px}select{max-width:100%;padding:10px 34px 10px 12px;border:1px solid #57715f;border-radius:5px;background:#111b15;color:var(--ink);font-size:14px}.outcome{border-top:1px solid var(--line);padding-top:20px;min-height:135px}.outcome h3{color:var(--coral);font-size:21px;line-height:1.25;margin-bottom:10px}.outcome.ok h3{color:var(--green)}.outcome p{font-size:13px;color:var(--muted);margin:0}.lab-foot{padding:16px 28px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);background:#111b15}.lab-foot strong{color:var(--gold)}
+    .two-col{display:grid;grid-template-columns:1fr 1fr;gap:40px}.two-col>*,.lab-body>*,.section-head>*,.hero>*{min-width:0}.explanation h3{margin:0 0 15px}.explanation p{color:var(--muted);font-size:15px}.subhead{margin-top:36px}.design-list{counter-reset:design;list-style:none;padding:0;margin:30px 0 0}.design-list li{counter-increment:design;display:grid;grid-template-columns:35px 220px 1fr;gap:15px;border-top:1px solid var(--line);padding:20px 0;color:var(--muted);font-size:14px}.design-list li::before{content:"0" counter(design);color:var(--green);font:12px/1.9 var(--mono)}.design-list strong{font-size:15px}
+    .chart-card{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:30px}.chart-controls{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-bottom:30px}.chart-controls label{font-size:12px;color:var(--muted);display:flex;gap:10px;align-items:center}.chart-title{font-size:18px;letter-spacing:0;margin-bottom:10px}.chart-subtitle{font-size:12px;color:var(--muted);margin-bottom:25px}.bar-row{display:grid;grid-template-columns:205px minmax(0,1fr) 48px;gap:20px;align-items:center;margin:18px 0;font-size:13px}.bar-row .track{height:26px;background:#2a372e;border-radius:3px;overflow:hidden;background-image:linear-gradient(90deg,transparent calc(100% - 1px),#50604f99 calc(100% - 1px));background-size:25% 100%}.bar-row .fill{height:100%;width:var(--value);background:var(--green);border-radius:3px;transition:width .25s}.bar-row.dense .fill{background:#83998b}.bar-row.reuse .fill{background:var(--coral)}.bar-row.positional .fill{background:var(--gold)}.bar-row output{font:600 15px var(--mono);text-align:right}.bar-row.reuse output{color:var(--coral)}.axis{margin-left:225px;margin-right:68px;display:flex;justify-content:space-between;color:var(--dim);font:10px var(--mono);padding-top:4px}.chart-caption{margin:27px 0 0;padding-top:20px;border-top:1px solid var(--line);font-size:15px;color:var(--muted)}.chart-caption strong{color:var(--green)}.chart-caption .reuse-value{color:var(--coral)}.chart-note{font-size:12px;color:var(--muted);margin:20px 0 0;max-width:920px}.chart-card figure{margin:0}
+    details{border-top:1px solid var(--line);padding:0;margin-top:20px}summary{display:flex;align-items:center;justify-content:space-between;gap:22px;cursor:pointer;list-style:none;padding:21px 0;color:var(--ink);font-size:16px;font-weight:550}summary::-webkit-details-marker{display:none}summary::after{content:"+";font:24px/1 var(--mono);color:var(--green);flex-shrink:0}details[open]>summary::after{content:"−"}.detail-body{padding:0 0 24px;color:var(--muted);font-size:14px}.detail-body p{max-width:940px}.detail-body h3{margin:26px 0 15px;font-size:20px}.detail-body>h3:first-child{margin-top:0}.detail-body figure{margin:25px 0}.detail-body img{display:block;max-width:100%;height:auto;border:1px solid var(--line);border-radius:8px}.detail-body figcaption{font-size:12px;color:var(--muted);margin-top:12px}.detail-body .mini-note,.detail-body .mini-note-warn{border-left:2px solid var(--line);padding:12px 18px;margin:22px 0}.detail-body ul{padding-left:22px}.detail-body li{margin-bottom:7px}
+    .table-wrap{overflow-x:auto;max-width:100%;border:1px solid var(--line);border-radius:7px;margin:20px 0;background:#141e18}.table-wrap:focus-visible{outline-offset:2px}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px;font-variant-numeric:tabular-nums}caption{text-align:left;padding:14px 17px;color:var(--ink);font-size:13px;border-bottom:1px solid var(--line)}th{padding:13px 16px;background:#223028;color:#ccdacd;font:500 11px/1.6 var(--sans);vertical-align:bottom}td{padding:12px 16px;border-top:1px solid var(--line);vertical-align:top;line-height:1.6;color:var(--muted)}td:first-child{color:var(--ink)}.good{color:var(--green)}.warn{color:var(--gold)}.bad{color:var(--coral)}.info{color:var(--teal)}td .good,td .bad,td .info,td .warn{overflow-wrap:anywhere}tr:hover td{background:#b7efc504}
+    code{font:12px/1.7 var(--mono);overflow-wrap:anywhere;color:#d3e5d5}p code,li code{background:#24342a;padding:2px 5px;border-radius:3px}.code-block{border:1px solid var(--line);border-radius:7px;margin:18px 0 25px;background:#0d1510;overflow:hidden}.code-title{font:11px/1.8 var(--mono);color:var(--muted);padding:10px 16px;border-bottom:1px solid var(--line);background:#1c2920}pre{margin:0;padding:18px;overflow-x:auto;font:12px/1.9 var(--mono);color:#d3e5d5}.str{color:var(--green)}.nm{color:var(--teal)}.num{color:var(--gold)}.cm{color:var(--dim)}
+    .checks{display:grid;grid-template-columns:1fr 1fr;gap:26px;margin:28px 0}.check{border-top:2px solid var(--green);padding:23px 0}.check.quality{border-color:var(--teal)}.check .eyebrow{color:var(--dim);margin-bottom:12px}.check p{font-size:15px;color:var(--muted);margin:16px 0 0}.stages{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:26px;margin:10px 0 24px}.stage{padding:20px 0;border-top:1px solid var(--line)}.stage .eyebrow{margin-bottom:10px}.stage h3{font-size:18px;margin-bottom:12px;letter-spacing:-.015em}.stage p{font-size:13px;color:var(--muted);margin:0}.reading-links{display:grid;grid-template-columns:1fr 1fr 1fr;gap:24px;margin-top:34px}.reading-links a{border:1px solid var(--line);padding:22px;border-radius:8px;text-decoration:none;font-size:15px}.reading-links a:hover{border-color:var(--green)}.reading-links span{display:block;font-size:12px;color:var(--muted);margin-top:8px}
+    footer{padding:30px 0 44px;display:flex;align-items:center;justify-content:space-between;gap:25px;color:var(--dim);font-size:12px}footer p{margin:0}footer a{color:var(--muted)}.enhancement-only[hidden]{display:none}
+    @media(min-width:1250px){.hero h1{font-size:76px}}
+    @media(max-width:1000px){.hero{gap:28px;grid-template-columns:1.1fr 1fr}.hero-art{padding:23px}.hero h1{font-size:56px}.section-head{gap:35px}.mechanism{grid-template-columns:155px 1fr 1fr;gap:24px}.lab-toolbar{gap:16px}.timeline,.lab-state{padding:25px}.bar-row{grid-template-columns:180px minmax(0,1fr) 42px;gap:15px}.axis{margin-left:195px;margin-right:57px}}
+    @media(max-width:760px){.wrap{width:calc(100% - 40px)}.masthead .wrap{min-height:67px}.nav{gap:14px;font-size:12px}.nav .wide{display:none}.hero{grid-template-columns:1fr;padding:44px 0 34px;gap:30px}.hero h1{font-size:clamp(43px,8vw,62px);max-width:600px}.hero .lead{font-size:17px}.hero-art{max-width:600px;width:100%}.hero-art .art-document{margin:18px 0}.takeaway{grid-template-columns:1fr;gap:10px;padding:21px 0}.takeaway p{font-size:14px}.section{padding:44px 0}.section-head{grid-template-columns:1fr;gap:18px;margin-bottom:26px}.section-head p{max-width:none;font-size:15px}.mechanism{grid-template-columns:130px 1fr;gap:20px}.mechanism>div:last-child{grid-column:2}.mechanism h3{font-size:20px}.mechanism.focus{margin-left:0;padding-left:15px}.lab-body,.two-col,.checks{grid-template-columns:1fr;gap:25px}.lab-body{gap:0}.timeline{border-right:0;border-bottom:1px solid var(--line)}.lab-toolbar{padding:21px}.lab-state{padding:25px}.lab-foot{padding:18px 24px}.design-list li{grid-template-columns:28px 1fr;gap:8px 12px}.design-list li span{grid-column:2}.stages{grid-template-columns:1fr;gap:0}.checks{gap:0;margin-bottom:0}.check{padding:22px 0 28px}.chart-card{padding:22px}.chart-controls{gap:18px;margin-bottom:24px}.bar-row{grid-template-columns:1fr 44px;gap:5px 12px;margin:20px 0}.bar-label{grid-column:1/-1}.bar-row .track{height:23px}.axis{margin-left:0;margin-right:56px}.chart-caption{font-size:14px}.chart-title{font-size:17px}.reading-links{grid-template-columns:1fr;gap:12px}footer{align-items:flex-start;flex-direction:column;gap:10px}.segmented button{padding:9px 11px}}
+    @media(max-width:420px){.wrap{width:calc(100% - 32px)}.nav{gap:11px}.brand{font-size:23px}.brand img{width:27px;height:27px}.hero h1{font-size:44px}.eyebrow{font-size:10px}.hero-art{padding:20px}.mechanism{grid-template-columns:1fr;gap:16px}.mechanism>div:last-child{grid-column:auto}.mechanism>div:first-child{display:flex;align-items:center;justify-content:space-between;gap:16px}.mechanism .token-strip{width:120px;flex-shrink:0;margin:0}.lab-toolbar .segmented{width:100%}.lab-toolbar .segmented button{flex:1;font-size:11px;padding:10px 7px}.chart-card{padding:18px}.chart-controls{align-items:flex-start}.fact{font-size:13px;padding:12px}.takeaway .eyebrow{white-space:normal}}
+    .out-link-icon{width:12px;height:12px;vertical-align:-1px;margin-left:2px}
+    @media(max-width:760px){.lab-state{grid-row:1;border-bottom:1px solid var(--line)}.timeline{grid-row:2;border-bottom:0}}
+    @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.bar-row .fill{transition:none}}
+    @media print{body{background:white;color:#17231b}.masthead{position:static}.nav,.actions,.enhancement-only{display:none}.wrap{width:100%}.hero{padding-top:20px}h1{font-size:40px!important}h2{font-size:28px}details .detail-body{display:block}.section{break-inside:avoid}.muted,p,td,th,.lead,.section-head p{color:#26382b!important}}
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead"><div class="wrap">
+    <a class="brand" href="index.html" aria-label="knlp home"><img src="images/knlp-logo.png" alt="" width="32" height="32">knlp</a>
+    <nav class="nav" aria-label="Page navigation"><a href="#one-instance">The failure</a><a href="#reuse-results">The evidence</a><a href="#safe-reuse">The fix</a><a class="wide" href="#lmcache">LMCache</a><a class="wide" href="https://github.com/mcgrof/knlp/tree/main/routing/prefix_integrity">Source <svg class="out-link-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M5 5h14v14"/></svg></a></nav>
+  </div></header>
+  <main id="main" class="wrap">
+    <section class="hero" aria-labelledby="page-title">
+      <div>
+        <p class="eyebrow">Prefix Integrity Analysis</p>
+        <h1 id="page-title">A cache hit can<br><span class="accent">load the wrong<br>memory.</span></h1>
+        <p class="lead">Some KV-cache compressors <strong>drop KV entries judged unimportant to the current question</strong>. Save the remaining selection as a reusable prefix, and the next question may need exactly what was dropped.</p>
+        <p class="note"><strong>One vLLM instance using LMCache is enough.</strong> The cache survives between requests; a second engine is optional.</p>
+        <div class="actions"><a class="button primary" href="#one-instance">See how it happens <span aria-hidden="true">↓</span></a><a class="text-link" href="prefix-integrity-leaderboard.html">Integrity leaderboard <svg class="out-link-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M5 5h14v14"/></svg></a></div>
+      </div>
+      <figure class="hero-art">
+        <div class="art-top"><span class="eyebrow dim">Saved after question A</span><span class="status">Cache hit</span></div>
+        <p class="question">“When is the meeting?”</p>
+        <div class="art-document"><span class="doc-label">A query-specific selection of the document’s KV</span>
+          <div class="fact"><span>Meeting · Tuesday</span><b>Kept</b></div>
+          <div class="fact lost"><span class="fact-value">Budget · $40,000</span><b>Dropped</b></div>
+        </div>
+        <figcaption>Next request: <strong>“What is the budget?”</strong><br>The cache loads. The needed KV may be gone.<br><span class="small">Illustrative example; facts stand in for groups of KV tokens.</span></figcaption>
+      </figure>
+    </section>
+    <div class="takeaway"><span class="eyebrow">The distinction that matters</span><p><strong>Quantization reduces numerical precision. Token dropping removes entries.</strong> Both can save memory, but they create different risks when a cache is reused.</p></div>
+
+    <section id="compression-types" class="section" aria-labelledby="types-title">
+      <div class="section-head"><div><p class="eyebrow">01 / What changes in the cache</p><h2 id="types-title">“Compression” covers<br>different operations.</h2></div><p>A KV entry is a model’s key and value vectors for a token. A cached prefix is the saved state for the shared beginning of multiple requests, such as a document or system prompt.</p></div>
+      <div class="mechanism">
+        <div><h3>Quantization</h3><div class="token-strip fewer-bits" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+        <div><span class="label">What it saves</span><p>Stores K/V numbers with fewer bits while retaining every token’s entries. For example, <strong>K16/V8</strong> keeps 16-bit keys and uses 8-bit values.</p></div>
+        <div><span class="label">What reuse needs</span><p>A compatible format, scales and codec identity. A prefix-determined codec can be reused across questions, but numerical error can still reduce answer quality.</p></div>
+      </div>
+      <div class="mechanism focus">
+        <div><h3>Token dropping</h3><div class="token-strip drop" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+        <div><span class="label">What it saves</span><p>Keeps a subset of KV entries and removes the rest. Adaptive methods use attention or request history to estimate which tokens matter <strong>for this request</strong>.</p></div>
+        <div><span class="label">Where reuse can fail</span><p>Low relevance to question A does not mean low relevance to question B. Reusing A’s selection can remove B’s evidence. Selection may differ by head or layer, too.</p></div>
+      </div>
+      <div class="mechanism">
+        <div><h3>Sparse reads</h3><div class="token-strip route" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+        <div><span class="label">What it saves</span><p>Reads or attends to a subset for the current query while retaining the full backing history elsewhere. The next query can choose a different subset.</p></div>
+        <div><span class="label">What must remain available</span><p>The complete backing prefix. Saving only the selected reads and calling them the full prefix turns a temporary selection into lost history.</p></div>
+      </div>
+      <p class="callout"><strong>Not all token dropping is query-dependent.</strong> A fixed sink-and-window policy can discard the same positions every time. That avoids a question-dependent identity collision, but can still discard information future questions need. Cache identity and answer quality are separate checks.</p>
+    </section>
+
+    <section id="one-instance" class="section" aria-labelledby="single-title">
+      <div class="section-head"><div><p class="eyebrow">02 / The single-instance failure</p><h2 id="single-title">One engine.<br>Two questions.</h2></div><p>This example assumes the integration publishes question A’s pruned KV under the shared document’s prefix identity. <strong>That unsafe reuse decision is the trigger.</strong> Ordinary LMCache use does not imply that this happens.</p></div>
+      <div class="lab">
+        <div class="lab-toolbar"><div><p class="eyebrow">Same vLLM instance · Same LMCache store</p><p>Change what is offloaded, then change the next question.</p></div>
+          <div class="segmented enhancement-only" hidden role="group" aria-label="What LMCache stores"><button type="button" data-storage="pruned" aria-pressed="true">Store A’s pruned KV</button><button type="button" data-storage="full" aria-pressed="false">Store full prefix KV</button></div>
+        </div>
+        <div class="lab-body">
+          <ol class="timeline">
+            <li data-step="1"><h3>Prefill the shared document</h3><p>The ordinary prefix KV is computed from the document. With causal attention, it does not depend on a question appended afterward.</p><p class="inline-facts">Meeting: Tuesday. Budget: $40,000.</p></li>
+            <li data-step="2"><h3>Answer question A</h3><p>“When is the meeting?” The selector retains the meeting-related KV and drops budget-related entries from A’s working copy.</p></li>
+            <li data-step="3"><h3 id="store-step-title">Publish A’s selection as the shared prefix</h3><p id="store-step-text">The key identifies the document, but the payload now also depends on A’s question. That missing distinction allows an incompatible hit.</p></li>
+            <li data-step="4"><h3>Reuse the entry on the next request</h3><p>The same engine asks LMCache for the same document prefix. On a hit, it can skip recomputing that prefix and use the returned KV.</p></li>
+          </ol>
+          <div class="lab-state">
+            <p class="eyebrow dim">What the later request can reload</p>
+            <div class="fact"><span>Meeting · Tuesday</span><b>Present</b></div>
+            <div class="fact lost" id="budget-fact"><span class="fact-value">Budget · $40,000</span><b id="budget-state">Dropped</b></div>
+            <div class="question-picker enhancement-only" hidden><label for="next-question">Question B · same document, later request</label><select id="next-question"><option value="budget">What is the project budget?</option><option value="meeting">When is the meeting?</option></select></div>
+            <div id="demo-outcome" class="outcome" role="status" aria-live="polite" aria-atomic="true"><h3 id="outcome-title">A valid load. Missing evidence.</h3><p id="outcome-text">Question B asks for the budget. Its relevant KV was discarded for question A. Generation may continue normally and still give the wrong answer.</p></div>
+          </div>
+        </div>
+        <div class="lab-foot"><strong>Illustration, not a model simulation.</strong> Facts are shorthand for token groups; information can be distributed across vectors. The example shows how reuse can fail, not a guaranteed answer from a particular model.</div>
+      </div>
+      <p class="callout"><strong>A token hash cannot prove that the payload is appropriate.</strong> The tokens naming the document may be unchanged even though the stored representation has become question-specific. The cache can be structurally readable and semantically wrong for the next request.</p>
+    </section>
+
+    <section id="safe-reuse" class="section" aria-labelledby="reuse-title">
+      <div class="section-head"><div><p class="eyebrow">03 / What should be shared</p><h2 id="reuse-title">Reuse needs the right<br>identity and payload.</h2></div><p>Prefix integrity means a cache hit returns a compatible artifact. It does not require compressed and uncompressed caches to contain identical bytes, or guarantee identical model answers.</p></div>
+      <div class="two-col">
+        <div class="explanation"><h3>One instance, different requests</h3><p>The producer and consumer can be the same engine at different times. If question A changes the saved artifact, question B must not receive it as an interchangeable full prefix.</p></div>
+        <div class="explanation"><h3>Two instances, a shared store</h3><p>The same issue extends across engines. If one uses a transform and another expects ordinary KV, the shared namespace must distinguish those representations. Separate stores do not share entries.</p></div>
+      </div>
+      <ol class="design-list">
+        <li><strong>Keep a full backing prefix</strong><span>Offload the original KV before pruning. Give each request a private selection or working copy. A later question can retrieve the original and choose different entries.</span></li>
+        <li><strong>Name transformed variants</strong><span>Bind the source prefix, algorithm/version, parameters, format and position map to the artifact. Include the query or other request state when it affects the payload; otherwise keep the transform request-local.</span></li>
+        <li><strong>Reject incompatible hits</strong><span>Require the appropriate variant and a connector that understands its layout and positions. A query in the key prevents that collision; it does not restore dropped tokens or fix a compact layout.</span></li>
+      </ol>
+      <details id="snapkv-key-detail"><summary>The actual SnapKV SDK example has a second identity trap</summary><div class="detail-body">
+        <p>The linked <a href="lmcache-snapkv-prefix-integrity.html">LMCache + SnapKV case study</a> examines a path that stores compacted KV under a <strong>shortened token sequence</strong>. It does not simply replace every entry for the original full prompt, as the illustrative failure above assumes.</p>
+        <p>The retained vectors were computed within a longer source context. They are not generally the ordinary KV obtained by freshly prefilling only those retained token IDs. A later literal prompt matching the shortened sequence can therefore name the wrong computational history. Original positions and key rerotation also matter.</p>
+        <p>The notebook clears the cache between its comparison arms. It demonstrates the transform and decode path; it does <strong>not establish safe mixed-instance sharing</strong>. The case study records that implementation’s limits and a proposed transform-aware identity.</p>
+      </div></details>
+    </section>
+
+    <section id="reuse-results" class="section" aria-labelledby="results-title">
+      <div class="section-head"><div><p class="eyebrow">04 / Measured reuse results</p><h2 id="results-title">Reusing one selection<br>hurts later answers.</h2></div><p>In the replay, selecting for each current question preserves more answers than reusing the first question’s selection. Both arms have the same KV budget.</p></div>
+      <div class="chart-card">
+        <div class="chart-controls enhancement-only" hidden><div class="segmented" role="group" aria-label="Shared prefix length"><button type="button" data-context="4096" aria-pressed="true">4K prefix</button><button type="button" data-context="16384" aria-pressed="false">16K prefix</button></div><label for="keep-budget">KV retained <select id="keep-budget"><option value="8">8%</option><option value="15">15%</option><option value="25" selected>25%</option></select></label></div>
+        <figure aria-labelledby="chart-title" aria-describedby="chart-scope">
+          <h3 id="chart-title" class="chart-title">Answer accuracy · 4,096-token prefix · 25% KV retained</h3>
+          <p class="chart-subtitle">Scored only on facts the dense baseline answers correctly. Higher is better.</p>
+          <div class="bar-row dense"><span class="bar-label">Full prefix baseline</span><div class="track" aria-hidden="true"><div class="fill" style="--value:100%"></div></div><output>100%</output></div>
+          <div class="bar-row current"><span class="bar-label">Select for current question</span><div class="track" aria-hidden="true"><div class="fill" id="current-fill" style="--value:93%"></div></div><output id="current-value">93%</output></div>
+          <div class="bar-row reuse"><span class="bar-label">Reuse first question’s selection</span><div class="track" aria-hidden="true"><div class="fill" id="reuse-fill" style="--value:52%"></div></div><output id="reuse-value">52%</output></div>
+          <div class="bar-row positional"><span class="bar-label">Fixed sink + recent window</span><div class="track" aria-hidden="true"><div class="fill" style="--value:0%"></div></div><output>0%</output></div>
+          <div class="axis" aria-hidden="true"><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div>
+          <figcaption id="chart-takeaway" class="chart-caption" aria-live="polite" aria-atomic="true">At a 25% budget, accuracy falls from <strong>93%</strong> to <strong class="reuse-value">52%</strong> when a selection made for the first question is reused for later questions.</figcaption>
+        </figure>
+      </div>
+      <p id="chart-scope" class="chart-note"><strong>Scope:</strong> Qwen2.5-7B-Instruct; six prefixes per length; planted-fact replay on A100 / W7900. The adaptive selector is SnapKV-shaped, not a benchmark of a production SnapKV + LMCache deployment. The fixed positional selector is an aggressive baseline, not tuned StreamingLLM. The dense row is 100% by construction of the scored subset.</p>
+      <details id="replay-data"><summary>All replay measurements, original plot and methodology</summary><div class="detail-body">
+        <p>A long prefix contains several facts. The current-question arm chooses entries for each question; the reuse arm keeps the first question’s artifact under a prefix-only identity. The positional arm always retains a sink and recent window. In this test, its retained window misses the relevant old facts.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="4,096-token prefix: answer accuracy and selection overlap"><table><caption>4,096-token prefix: answer accuracy and selection overlap</caption>
+<thead>
+<tr><th scope="col">KV budget kept</th><th scope="col">full (dense)</th><th scope="col">Select for current question</th><th scope="col">Reuse first question’s selection</th><th scope="col">Fixed sink + recent window</th><th scope="col">kept-set overlap across queries</th></tr>
+</thead>
+<tbody>
+<tr><td>8%</td><td>1.00</td><td class="warn">0.28</td><td class="bad">0.10</td><td class="bad">0.00</td><td class="bad">0.35</td></tr>
+<tr><td>15%</td><td>1.00</td><td class="good">0.76</td><td class="warn">0.34</td><td class="bad">0.00</td><td class="bad">0.39</td></tr>
+<tr><td>25%</td><td>1.00</td><td class="good">0.93</td><td class="warn">0.52</td><td class="bad">0.00</td><td class="warn">0.48</td></tr>
+</tbody>
+</table></div>
+<div class="table-wrap" tabindex="0" role="region" aria-label="16,384-token prefix: answer accuracy and selection overlap"><table><caption>16,384-token prefix: answer accuracy and selection overlap</caption>
+<thead>
+<tr><th scope="col">KV budget kept</th><th scope="col">full (dense)</th><th scope="col">Select for current question</th><th scope="col">Reuse first question’s selection</th><th scope="col">Fixed sink + recent window</th><th scope="col">kept-set overlap across queries</th></tr>
+</thead>
+<tbody>
+<tr><td>8%</td><td>1.00</td><td class="warn">0.27</td><td class="bad">0.10</td><td class="bad">0.00</td><td class="bad">0.40</td></tr>
+<tr><td>15%</td><td>1.00</td><td class="good">0.81</td><td class="bad">0.25</td><td class="bad">0.00</td><td class="bad">0.45</td></tr>
+<tr><td>25%</td><td>1.00</td><td class="good">1.00</td><td class="bad">0.33</td><td class="bad">0.00</td><td class="warn">0.54</td></tr>
+</tbody>
+</table></div>
+        <figure><img src="images/pia_reuse_pareto.png" alt="Original reuse-replay plots comparing answer accuracy, memory budget and kept-set overlap" loading="lazy"><figcaption>Original 4K replay figure. Table values are the source for the interactive summary above.</figcaption></figure>
+        <p>The 4,096-token run reads full attention. The 16,384-token run uses a layer-at-a-time q·k selector to reduce intermediate memory. A 2,048-token parity check reports kept-set Jaccard overlap of 0.86 and matching answer accuracy; the selectors are not identical. These two context lengths do not establish a general scaling law.</p>
+        <p>Artifacts: <code>prefix-integrity-20260630/pia-reuse-replay/</code> and <code>pia-reuse-replay-16k-*</code>. See the reproduction commands below.</p>
+      </div></details>
+    </section>
+
+    <section id="asym-codecs" class="section" aria-labelledby="codecs-title">
+      <div class="section-head"><div><p class="eyebrow">05 / A different source of loss</p><h2 id="codecs-title">Keeping every token<br>still changes the numbers.</h2></div><p>The codec screen retains every token and measures numerical drift separately. These prefix-determined transforms avoid the question-specific selection problem, but still need format-aware loading and quality checks.</p></div>
+      <div class="two-col">
+        <div class="explanation"><h3>K16/V8 in this screen</h3><p>At roughly <strong>75% of baseline bytes</strong>, the per-token INT8 value codec measured next-token KL <strong>0.0038</strong>. A positional selector at the same byte budget measured <strong>0.1822</strong>. Lower KL means the output distributions are closer.</p></div>
+        <div class="explanation"><h3>Keep the comparison bounded</h3><p>These are 4K, single-model cartridge measurements over 48 queries. They do not establish a universal winner, exact answer preservation, or compatibility with every serving kernel. K16/V8 specifies bit widths; the codec here uses INT8 values, not an FP8 serving measurement.</p></div>
+      </div>
+      <details id="codec-data"><summary>Codec measurements, scale choices and original plot</summary><div class="detail-body">
+        <p>A100 80GB · Qwen2.5-7B-Instruct · 4,096-token cartridge · 48 queries. “Fair” labels the tested per-channel key and per-token value scaling. Coarse per-tensor scales are retained as stress controls. Reported storage ratios include scale metadata.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Quantization screen: bytes, next-token KL and top-1 agreement"><table><caption>Quantization screen: bytes, next-token KL and top-1 agreement</caption>
+<thead>
+<tr><th scope="col">method</th><th scope="col">bytes vs bf16</th><th scope="col">what it does</th><th scope="col">next-token KL</th><th scope="col">top-1</th></tr>
+</thead>
+<tbody>
+<tr><td>K16/V8 (fair)</td><td>0.75</td><td>values int8 per-token</td><td class="good">0.0038</td><td class="good">1.00</td></tr>
+<tr><td>K16/V4 (fair)</td><td>0.63</td><td>values int4 per-token</td><td class="good">0.0168</td><td class="good">1.00</td></tr>
+<tr><td>K8/V8 (fair)</td><td>0.51</td><td>both quantized, fair scales</td><td class="good">0.0080</td><td class="good">1.00</td></tr>
+<tr><td>K8/V16 (fair)</td><td>0.76</td><td>keys int8 per-channel</td><td class="warn">0.0086</td><td class="warn">0.94</td></tr>
+<tr><td>K8/V16 (naive per-tensor)</td><td>0.75</td><td>keys int8 global scale</td><td class="bad">0.0789</td><td class="bad">0.75</td></tr>
+<tr><td>K8/V8 fp8 (naive per-tensor)</td><td>0.50</td><td>symmetric fp8, global scale</td><td class="bad">1.6921</td><td class="bad">0.44</td></tr>
+<tr><td>positional selector @0.75</td><td>0.75</td><td>drops whole blocks</td><td class="bad">0.1822</td><td class="warn">0.94</td></tr>
+<tr><td>positional selector @0.50</td><td>0.50</td><td>drops whole blocks</td><td class="bad">0.2273</td><td class="good">1.00</td></tr>
+</tbody>
+</table></div>
+        <figure><img src="images/pia_codec_asym.png" alt="Original codec screen comparing storage bytes and next-token divergence for quantization and positional selection" loading="lazy"><figcaption>Quantization and positional selection at the measured byte budgets. Lower divergence does not certify a cache format or a serving integration.</figcaption></figure>
+        <p>Key-scale granularity substantially changes these results. The K8/V16 global-scale control has KL 0.0789; the per-channel version has KL 0.0086. Avoid treating the coarse-scale control as a verdict on every 8-bit key codec.</p>
+        <p>Artifacts: <code>prefix-integrity-20260630/asym-codec-table/</code>. Serving context: <a href="https://knlp.io/decode">asymmetric KV quantization</a>.</p>
+      </div></details>
+    </section>
+
+    <section id="pia-checks" class="section" aria-labelledby="checks-title">
+      <div class="section-head"><div><p class="eyebrow">06 / What PIA checks</p><h2 id="checks-title">Reusable state.<br>Useful answers.</h2></div><p>Prefix Integrity Analysis reports both. Passing the first check does not imply passing the second, and neither replaces an end-to-end serving test.</p></div>
+      <div class="checks">
+        <div class="check"><p class="eyebrow">Cache contract</p><h3>Is this the artifact the request expects?</h3><p>Check source identity, query or state dependence, retained positions, block boundaries and layout. A stored variant must carry the inputs needed to identify and restore it. Synthetic CPU manifests test the modeled contract, not real tensor bytes or connector behavior.</p></div>
+        <div class="check quality"><p class="eyebrow">Output quality</p><h3>Does the model still answer well?</h3><p>Compare next-token distributions and answer retrieval with the full prefix. KL divergence measures distribution shift; top-1 agreement measures whether the most likely next token matches. Neither alone guarantees a correct full response.</p></div>
+      </div>
+      <div class="stages">
+        <div class="stage"><p class="eyebrow">01 · CPU</p><h3>Screen the contract</h3><p>Replay the same prefix across questions and repeated runs. Check the selection manifests against the declared cache identity and geometry.</p></div>
+        <div class="stage"><p class="eyebrow">02 · GPU</p><h3>Measure drift and reuse</h3><p>Load real KV and compare outputs. Reuse the first question’s artifact on later questions to expose a mismatch that a single-request test misses.</p></div>
+        <div class="stage"><p class="eyebrow">03 · Serving stack</p><h3>Verify the integration</h3><p>Exercise lookup, serialization, reload and decode in the target vLLM / LMCache path. Include negative hits, restart persistence and mixed readers where relevant.</p></div>
+      </div>
+      <p class="note">The fixture is a <a href="kri.html">Cartridge</a>: saved prefix KV plus a manifest of its blocks and positions. It makes checks repeatable without requiring a live offload store. Creating real model KV still requires prefill; the CPU-only synthetic fixture does not.</p>
+      <details id="verdicts"><summary>How to read the five contract classifications</summary><div class="detail-body"><p>These labels describe a modeled reuse contract under the declared inputs. A <code>SAFE</code> classification is not a production guarantee, an accuracy score, or permission to treat a partial cache as ordinary dense KV.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Contract classification definitions"><table><thead><tr><th scope="col">Classification</th><th scope="col">What it means for an integration</th></tr></thead><tbody>
+          <tr><td><code>SAFE_FOR_PREFIX_OFFLOAD</code></td><td>Passes the modeled identity and block-geometry checks. Preserve the declared representation and validate the real loader and quality separately.</td></tr>
+          <tr><td><code>SAFE_ONLY_WITH_EXTENDED_CACHE_KEY</code></td><td>The stored artifact depends on more than the prefix. Bind those inputs, such as the query, to its identity. This does not resolve independent layout problems.</td></tr>
+          <tr><td><code>SAFE_ONLY_WITH_CUSTOM_CONNECTOR</code></td><td>A changed dtype, partial blocks or compact layout requires a loader and metadata that understand the representation.</td></tr>
+          <tr><td><code>ROUTING_ONLY_NOT_PREFIX_CACHE_SAFE</code></td><td>The query-specific selection is a read or attention decision. Keep backing history available rather than publishing the selected view as the full prefix.</td></tr>
+          <tr><td><code>DANGEROUS_FOR_PREFIX_SHARING</code></td><td>The declared identity can resolve to incompatible or non-reloadable objects. Correct the identity, representation or sharing scope before reuse.</td></tr>
+        </tbody></table></div>
+      </div></details>
+    </section>
+
+    <section id="lmcache" class="section" aria-labelledby="lmcache-title">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">07 / Experimental LMCache integration</p>
+          <h2 id="lmcache-title">One full prefix.<br>Two private selections.</h2>
+          <p style="margin-top:20px">A storage engineer can think of this as copy-on-write. Save a complete prefix, then give each request a private view. A request that drops tokens must also keep its continuation KV private.</p>
+          <p style="margin-top:14px">On a tiny random-weight CPU model, each private selection exactly matched a fresh selection. Reusing the other question’s selection changed the model scores in both orders. Live GPU serving remains unverified.</p>
+          <div class="actions"><a class="button primary" href="lmcache-prefix-integrity.html">Explore the architecture and replay <span aria-hidden="true">→</span></a></div>
+        </div>
+        <figure style="margin:0"><a href="lmcache-prefix-integrity.html#replay"><img src="images/pia-private-branches.svg" width="680" height="478" style="display:block;width:100%;height:auto" loading="lazy" alt="One shared prefix feeds two private selections. Compare both orders in the LMCache experiment."></a></figure>
+      </div>
+    </section>
+
+    <section id="research-details" class="section" aria-labelledby="research-title">
+      <div class="section-head"><div><p class="eyebrow">08 / Evidence and reproduction</p><h2 id="research-title">The research details,<br>when you need them.</h2></div><p>Original numerical tables, method classifications and commands are retained below. Each experiment has a different scope; read its qualifications alongside the numbers.</p></div>
+      <details id="published-methods"><summary>Published methods: modeled selection and layout contracts</summary><div class="detail-body">
+        <p>The adapters cover twelve methods, with separate rows for HiSparse’s complete backing history and its selected reads. These are <strong>design-based adapter verdicts</strong>, not a demonstration that each upstream implementation corrupts a live cache.</p>
+        <p>CPU fixtures use 64 synthetic tokens, four-token blocks and 16 selection requests repeated three times. Partial-block percentages below belong to those fixtures; they are not universal properties or GPU benchmark results. An extended key can resolve query dependence while a compact per-head layout still needs a custom connector.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Published methods: CPU adapter contract classifications"><table><caption>Published methods: CPU adapter contract classifications</caption>
+<thead>
+<tr><th scope="col">Method</th><th scope="col">Source</th><th scope="col">Granularity</th><th scope="col">Query-dependent in adapter</th><th scope="col">Partial blocks in fixture</th><th scope="col">Modeled contract verdict</th></tr>
+</thead>
+<tbody>
+<tr>
+<td>StreamingLLM</td><td>KVPress</td>
+<td>block (sink + window)</td><td class="good text-xs">no</td><td>0%</td>
+<td><span class="good">SAFE_FOR_PREFIX_OFFLOAD</span></td>
+</tr>
+<tr>
+<td>KIVI</td><td>paper</td>
+<td>codec (2-bit + residual)</td><td class="good text-xs">no</td><td>0%<span> (dtype)</span></td>
+<td><span class="info">SAFE_ONLY_WITH_CUSTOM_CONNECTOR</span></td>
+</tr>
+<tr>
+<td>Knorm</td><td>KVPress</td>
+<td>token, per-head</td><td class="good text-xs">no</td><td class="warn">52%</td>
+<td><span class="info">SAFE_ONLY_WITH_CUSTOM_CONNECTOR</span></td>
+</tr>
+<tr>
+<td>Quest</td><td>paper</td>
+<td>block (pages)</td><td class="warn text-xs">yes</td><td>0%</td>
+<td><span class="warn">ROUTING_ONLY_NOT_PREFIX_CACHE_SAFE</span></td>
+</tr>
+<tr>
+<td>HiSparse host history</td>
+<td><a href="https://arxiv.org/html/2608.07009v1#S3">paper §3</a></td>
+<td>complete backing prefix</td><td class="good text-xs">no</td><td>0%</td>
+<td><span class="good">SAFE_FOR_PREFIX_OFFLOAD</span></td>
+</tr>
+<tr>
+<td>HiSparse selected reads</td>
+<td><a href="https://arxiv.org/html/2608.07009v1#S3">paper §3</a></td>
+<td>explicit logical token positions</td><td class="warn text-xs">yes</td><td>fixture-dependent</td>
+<td><span class="warn">ROUTING_ONLY_NOT_PREFIX_CACHE_SAFE</span></td>
+</tr>
+<tr>
+<td>SnapKV</td><td>KVPress</td>
+<td>token, per-head</td><td class="bad text-xs">yes</td><td class="bad">56%</td>
+<td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td>
+</tr>
+<tr>
+<td>SnapStream</td>
+<td><a href="https://arxiv.org/abs/2511.03092">paper</a></td>
+<td>token, per-head, compact ring</td><td class="bad text-xs">yes</td><td class="bad">56%</td>
+<td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td>
+</tr>
+<tr>
+<td>Expected Attention</td><td>KVPress</td>
+<td>token, per-head</td><td class="bad text-xs">yes</td><td class="bad">56%</td>
+<td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td>
+</tr>
+<tr>
+<td>TOVA</td><td>KVPress</td>
+<td>token, per-head, decode</td><td class="bad text-xs">yes</td><td class="bad">56%</td>
+<td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td>
+</tr>
+<tr>
+<td>H2O</td><td>KVPress</td>
+<td>token, per-head, decode</td><td class="bad text-xs">yes</td><td class="bad">56%</td>
+<td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td>
+</tr>
+<tr>
+<td>PyramidKV</td><td>KVPress</td>
+<td>token, per-head, per-layer</td><td class="bad text-xs">yes</td><td class="bad">56%</td>
+<td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td>
+</tr>
+<tr>
+<td>Ada-KV</td><td>paper</td>
+<td>token, per-head</td><td class="bad text-xs">yes</td><td class="bad">56%</td>
+<td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td>
+</tr>
+</tbody>
+</table></div>
+        <p><strong>SnapKV-style selection:</strong> the prompt-tail observation can include a question. Whether a particular artifact is query-dependent depends on what the selector actually observes. Query-aware token dropping remains usable within its intended request or correctly scoped variant.</p>
+        <p><strong>HiSparse:</strong> its complete backing history retains the prefix; selected reads remain request-time choices. The misuse control fails when only those reads are saved as the reusable prefix. <strong>SnapStream:</strong> its compact per-head layout, position map, padding and mutable ring state need additional handling even after query identity is added. Mutable continuation state must stay request-local.</p>
+        <p>Sources: <a href="https://github.com/NVIDIA/kvpress">KVPress</a>, <a href="https://arxiv.org/abs/2511.03092">SnapStream</a>, <a href="https://arxiv.org/html/2608.07009v1#S3">HiSparse §3</a>, and the <a href="https://github.com/mcgrof/knlp/tree/main/routing/prefix_integrity">PIA adapters</a>.</p>
+      </div></details>
+      <details id="bounded-replay" open><summary>DeepSeek-V4.1-Flash · Can two cache hits leave different values at the same positions?</summary><div class="detail-body">
+        <p><strong>The same text can leave different numbers in the cache.</strong> A cache key tells the next request which saved values to load. If two runs store different values under the same key, a later reader cannot tell which run it will resume. This matters when the reader expects the exact state it would get by computing the prompt from scratch.</p>
+        <p><a href="https://arxiv.org/html/2609.19969v1#S3.SS2.SSS2">DeepSeek describes two kinds of memory.</a> Global entries persist. Local attention uses a sliding window of 128 tokens. If the local entries expire, the encoder rebuilds them from just the last 128 tokens and leaves the global entries untouched. Those 128 tokens originally had earlier neighbors. Replaying them without those neighbors can change what later layers compute.</p>
+        <p><strong>Try the same 512 tokens three ways.</strong> Each row ends with a hit after token 384. All three runs replay tokens 257–384 and then compute tokens 385–512. The only change is how the earlier global entries were made.</p>
+        <div class="table-wrap" role="region" aria-label="Three replay paths for the same text" tabindex="0"><table><caption>First new pair, tokens 385–386, in the scalar CPU test</caption>
+          <thead><tr><th scope="col">Earlier cache hit</th><th scope="col">Final hit</th><th scope="col">First global group</th><th scope="col">Second global group</th></tr></thead>
+          <tbody>
+            <tr><td>None</td><td>384</td><td>12,977,203</td><td>294,020,623</td></tr>
+            <tr><td>130</td><td>384</td><td>12,977,203</td><td>294,097,230</td></tr>
+            <tr><td>256</td><td>384</td><td>12,977,203</td><td>293,962,387</td></tr>
+          </tbody>
+        </table></div>
+        <p>The first group agrees because it starts with the same local inputs. The second group has read the persistent global entries. It inherits differences from earlier hits. These integers stand in for cache values. Only equality matters here. Their size tells us nothing about answer quality.</p>
+        <div class="table-wrap"><table><caption>Exact reuse under three assumed publication policies</caption>
+          <thead><tr><th scope="col">Cache key</th><th scope="col">CPU result</th><th scope="col">Evidence</th></tr></thead>
+          <tbody>
+            <tr><td>Prefix alone</td><td class="bad">FAIL</td><td>13 paths produced 11 distinct states.</td></tr>
+            <tr><td>Prefix and last hit</td><td class="bad">FAIL</td><td>Earlier reconstruction affected later suffix values.</td></tr>
+            <tr><td>Prefix and ordered replay history</td><td class="good">PASS in this fixture</td><td>Separate keys prevent a mix-up. They do not recover the original values.</td></tr>
+          </tbody>
+        </table></div>
+        <p>All paths retained the same blocks. Keeping the local state intact or rebuilding it from the start matched a fresh computation. A server that needs exact reuse could rebuild before saving or keep approximate continuations private. The <a href="https://github.com/mcgrof/knlp/blob/main/routing/prefix_integrity/SERVICE.md">CPU test</a> uses integer arithmetic and uniform attention. The paper leaves production keying and suffix publication unspecified. This result cannot establish a serving failure or a change in response quality.</p>
+      </div></details>
+      <details id="reference-run"><summary>Initial cartridge sanity checks and deliberately coarse codecs</summary><div class="detail-body">
+        <p>A100 80GB · Qwen2.5-7B-Instruct · 4,096-token citation-check cartridge · 256 blocks · 16 queries · June 30, 2026. The full-prefix and no-op controls report zero KL and full top-1 agreement. Selectors retain 16 of 256 blocks; codecs use coarse per-tensor round trips.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Reference run: contract and output-drift checks"><table><caption>Reference run: contract and output-drift checks</caption>
+<thead>
+<tr><th scope="col">Config</th><th scope="col">Mode</th><th scope="col">KL mean</th><th scope="col">KL max</th><th scope="col">Top-1 agree</th><th scope="col">Status</th><th scope="col">Classification</th><th scope="col">Danger</th></tr>
+</thead>
+<tbody>
+<tr>
+<td>full</td><td>selector</td>
+<td class="good">0.000</td><td>0.000</td><td class="good">1.000</td>
+<td><span class="good">PASS</span></td><td><span class="good">SAFE_FOR_PREFIX_OFFLOAD</span></td><td>0.00</td>
+</tr>
+<tr>
+<td>codec_none</td><td>codec</td>
+<td class="good">0.000</td><td>0.000</td><td class="good">1.000</td>
+<td><span class="good">PASS</span></td><td>sanity</td><td>—</td>
+</tr>
+<tr>
+<td>codec_int8</td><td>codec</td>
+<td class="warn">0.422</td><td>2.80</td><td>0.688</td>
+<td><span class="bad">FAIL</span></td><td><span class="good">SAFE_FOR_PREFIX_OFFLOAD</span></td><td>0.53</td>
+</tr>
+<tr>
+<td>codec_fp8</td><td>codec</td>
+<td class="bad">4.952</td><td>9.75</td><td class="bad">0.062</td>
+<td><span class="bad">FAIL</span></td><td><span class="good">SAFE_FOR_PREFIX_OFFLOAD</span></td><td class="bad">0.89</td>
+</tr>
+<tr>
+<td>anchor_recency</td><td>selector</td>
+<td class="warn">1.901</td><td>5.07</td><td>0.375</td>
+<td><span class="bad">FAIL</span></td><td><span class="good">SAFE_FOR_PREFIX_OFFLOAD</span></td><td>1.00</td>
+</tr>
+<tr>
+<td>query_aware</td><td>selector</td>
+<td class="warn">1.618</td><td>5.23</td><td>0.312</td>
+<td><span class="bad">FAIL</span></td><td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td><td class="bad">1.00</td>
+</tr>
+</tbody>
+</table></div>
+        <p>A row can have <code>SAFE_FOR_PREFIX_OFFLOAD</code> on the modeled contract and an overall <code>FAIL</code> because output drift is too large. The coarse FP8 result is a stress control, not a result for every FP8 implementation. These checks support the tested masking and position path; they do not prove every integration correct.</p>
+      </div></details>
+      <details id="kvpress-drift"><summary>Real KVPress methods: the separate drift experiment</summary><div class="detail-body">
+        <p>A100 80GB · Qwen2.5-7B-Instruct · 5,662-token context · about 25% KV retained. This run applies actual KVPress presses and measures next-token distribution drift.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="KVPress drift run: question appended after compression"><table><caption>KVPress drift run: question appended after compression</caption>
+<thead>
+<tr><th scope="col">Method</th><th scope="col">Contract verdict (design)</th><th scope="col">Measured drift KL</th><th scope="col">Top-1 agree</th></tr>
+</thead>
+<tbody>
+<tr>
+<td>SnapKV</td><td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td>
+<td class="good">0.425</td><td>0.75</td>
+</tr>
+<tr>
+<td>TOVA</td><td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td>
+<td class="good">0.716</td><td>0.75</td>
+</tr>
+<tr>
+<td>Expected Attention</td><td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td>
+<td class="warn">0.860</td><td>0.50</td>
+</tr>
+<tr>
+<td>H2O</td><td><span class="bad">DANGEROUS_FOR_PREFIX_SHARING</span></td>
+<td class="warn">1.973</td><td>0.75</td>
+</tr>
+<tr>
+<td>StreamingLLM</td><td><span class="good">SAFE_FOR_PREFIX_OFFLOAD</span></td>
+<td class="bad">2.510</td><td>0.75</td>
+</tr>
+<tr>
+<td>Knorm</td><td><span class="info">SAFE_ONLY_WITH_CUSTOM_CONNECTOR</span></td>
+<td class="bad">3.486</td><td>0.75</td>
+</tr>
+</tbody>
+</table></div>
+        <p><strong>The question was appended after compression.</strong> This experiment therefore does not exercise the question dependence behind the design classifications. Four needle probes were used, and the dense model found the needle only half the time: low KL can preserve a wrong distribution. Use the cross-query replay above for the reuse question.</p>
+        <p>PyramidKV failed on this KVPress build. The original Ada-KV runner omitted its wrapped scorer; the runner now wraps Ada-KV around SnapKV. Those methods were design-classified only in this table. Artifacts: <code>prefix-integrity-20260630/kvpress_drift/</code>.</p>
+      </div></details>
+      <details id="tiered-cache"><summary>Tiered-cache experiment: which old blocks should be read?</summary><div class="detail-body">
+        <p>A100 80GB · Qwen2.5-7B-Instruct · 128-token blocks · 7 of 28 blocks retained. Each question needs a fact in a different old block. The protected sink and recent window leave three old blocks to select. Facts already available in the recent window are excluded.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Tiered-cache experiment: old-block retrieval"><table><caption>Tiered-cache experiment: old-block retrieval</caption>
+<thead>
+<tr><th scope="col">block selector</th><th scope="col">kind</th><th scope="col">old-block retrieval</th></tr>
+</thead>
+<tbody>
+<tr><td>oracle (looks at the answer)</td><td>ceiling</td><td class="good">1.00</td></tr>
+<tr><td>query-aware (looks at the question)</td><td>deployable</td><td class="good">1.00</td></tr>
+<tr><td>value-magnitude</td><td>query-independent</td><td class="warn">0.35</td></tr>
+<tr><td>random (4 seeds)</td><td>query-independent</td><td class="bad">0.15</td></tr>
+<tr><td>KRI-D-sum (key+value magnitude)</td><td>query-independent</td><td class="bad">0.00</td></tr>
+<tr><td>recency (FIFO)</td><td>query-independent</td><td class="bad">0.00</td></tr>
+</tbody>
+</table></div>
+        <figure><img src="images/kri_tierkv_killtest.png" alt="Original old-block retrieval results: query-aware and oracle selectors at 1.00, value magnitude at 0.35, random at 0.15, and key-plus-value magnitude and recency at zero" loading="lazy"><figcaption>Query-dependent reads can work well when the needed blocks remain in backing storage.</figcaption></figure>
+        <p>The query-aware selector matches the oracle in this constructed task. Fixed magnitude and recency choices miss more old facts. This measures a block-selection problem; it does not justify deleting unselected backing history. Artifacts: <code>prefix-integrity-20260630/kri-tierkv-killtest/</code>.</p>
+      </div></details>
+      <details id="chores-paper-queue"><summary>Chores: from a paper queue to a CPU contract check</summary><div class="detail-body">
+        <p><a href="https://chores.knlp.io/">Chores</a> uses the <a href="https://podcast.do-not-panic.com/queue.html">AI Post Transformers paper queue</a> to identify candidates for bounded PIA screens. Paper-led evaluations of SnapStream and HiSparse separated selection identity, backing history and compact-layout requirements.</p>
+        <p>These CPU checks use synthetic block manifests. They load no model or KV tensors and establish neither model quality nor accelerator throughput. The useful result is a specific contract finding to investigate before allocating a GPU. See the <a href="auto-research.html">research workflow</a>.</p>
+      </div></details>
+      <details id="run-it"><summary>Run the contract, quality and reuse experiments</summary><div class="detail-body">
+        <p>Start with the <a href="https://github.com/mcgrof/knlp/tree/main/routing/prefix_integrity">public harness</a>. CPU contract checks can use an existing fixture; real cartridge creation, distribution drift and reuse experiments require a model and GPU. Fix or explicitly scope contract failures before testing sharing.</p>
+        <div class="code-block">
+<div class="code-title">contract verdict — CPU, no model</div>
+<pre><span class="nm">python</span> -m routing.prefix_integrity.cli validate \
+  --cartridge <span class="str">/path/to/cartridge_dir</span> \
+  --algorithm <span class="str">query_aware</span> \
+  --queries <span class="str">queries.jsonl</span> \
+  --budgets <span class="num">8,16,32</span> --pins <span class="str">A1R2K13</span> \
+  --out <span class="str">/path/to/report_dir</span></pre>
+</div>
+<div class="code-block">
+<div class="code-title">semantic drift — GPU</div>
+<pre><span class="nm">python</span> -m routing.prefix_integrity.semantic_drift \
+  --model <span class="str">Qwen/Qwen2.5-7B-Instruct</span> \
+  --cartridge <span class="str">/path/to/cartridge_dir</span> \
+  --queries <span class="str">queries.jsonl</span> \
+  --algorithm <span class="str">query_aware</span> --mode <span class="str">selector</span> --budget-k <span class="num">16</span> \
+  --out <span class="str">semantic.json</span></pre>
+</div>
+<div class="code-block">
+<div class="code-title">build a cartridge + sweep the codec table — GPU</div>
+<pre><span class="nm">python</span> experiments/pia_build_cartridge.py \
+  --model <span class="str">Qwen/Qwen2.5-7B-Instruct</span> \
+  --target-tokens <span class="num">4096</span> --out-dir <span class="str">cart</span>
+<span class="nm">bash</span> experiments/pia_codec_table.sh   <span class="cm"># none/int8/fp8 + k16v8, k8v16, k16v4, ...</span></pre>
+</div>
+<div class="code-block">
+<div class="code-title">KVPress measured drift — GPU</div>
+<pre><span class="nm">pip</span> install kvpress transformers accelerate
+<span class="nm">python</span> -m routing.prefix_integrity.kvpress_drift \
+  --model <span class="str">Qwen/Qwen2.5-7B-Instruct</span> \
+  --compression-ratio <span class="num">0.75</span> --out <span class="str">kvpress.json</span>
+<span class="nm">python</span> -m routing.prefix_integrity.kvpress_drift \
+  --presses <span class="str">adakv</span> --attn-implementation <span class="str">sdpa</span> \
+  --out <span class="str">kvpress_adakv.json</span>   <span class="cm"># AdaKV needs sdpa in KVPress 0.5.5</span></pre>
+</div>
+<div class="code-block">
+<div class="code-title">reuse replay + selector parity — GPU</div>
+<pre><span class="nm">python</span> experiments/pia_reuse_replay.py \
+  --model <span class="str">Qwen/Qwen2.5-7B-Instruct</span> \
+  --context-len <span class="num">16384</span> --selector <span class="str">qk</span> \
+  --keep-ratio <span class="num">0.15</span> --output-dir <span class="str">reuse16k</span>
+<span class="nm">python</span> experiments/pia_qk_parity.py <span class="cm"># qk vs full-attention selector</span></pre>
+</div>
+        <p><code>--compression-ratio 0.75</code> removes about 75% of context KV. The KVPress runner records dependency versions and the attention backend. H2O uses eager attention; AdaKV in KVPress 0.5.5 needs SDPA. The 16K replay uses the q·k selector; the parity script compares it with full attention where both fit.</p>
+        <p>New adapters declare their policy and cache-key fields, and supply selection manifests, a KV transform, or both. The harness compares that declaration with observed behavior.</p>
+      </div></details>
+      <details id="pia-mcp"><summary>Run CPU contract checks from an MCP client</summary><div class="detail-body">
+        <p>The local Model Context Protocol server exposes registered CPU checks and saved evidence. Start with a synthetic fixture and compare <code>full</code>, <code>query_aware</code> and <code>query_aware_scoped</code>. These test manifests and declared identities, not tensor restoration or serving quality.</p>
+        <div class="code-block">
+<div class="code-title">get the code and start the local server</div>
+<pre>git clone https://github.com/mcgrof/knlp.git
+cd knlp
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r routing/prefix_integrity/requirements-mcp.txt
+PIA_FIXTURES="$PWD/../pia-fixtures"
+PIA_RUNS="$PWD/../pia-runs"
+python -m routing.prefix_integrity.service_cli \
+  --fixtures-root "$PIA_FIXTURES" --artifacts-root "$PIA_RUNS" \
+  init-fixture --fixture smoke
+python -m routing.prefix_integrity.mcp_server \
+  --fixtures-root "$PIA_FIXTURES" --artifacts-root "$PIA_RUNS"</pre>
+</div>
+<div class="code-block">
+<div class="code-title">compare the controls</div>
+<pre>{
+  "algorithm_ids": ["full", "query_aware", "query_aware_scoped"],
+  "fixture_id": "smoke",
+  "budgets": [8]
+}</pre>
+</div>
+        <p>Configure the MCP client to launch the server over standard input/output using absolute paths. Call <code>compare_algorithms</code> with the JSON above, then <code>get_evidence</code> with its run ID. The full control should pass; query-aware selection under a prefix-only key should fail; query-scoped identity removes that collision.</p>
+        <p>The operator maintains a versioned registry; adapters are trusted Python code. Read the <a href="https://github.com/mcgrof/knlp/blob/main/routing/prefix_integrity/SERVICE.md">server guide</a> for configuration and schema. Research context: <a href="https://arxiv.org/abs/2509.06917">Paper2Agent</a> (<a href="https://podcast.do-not-panic.com/episodes/paper2agent-turning-research-papers-into-interactive-mcp-agents/">audio</a>, <a href="https://podcast.do-not-panic.com/viz/2026-11-18-paper2agent-turning-research-papers-into-interactive-mcp-agents-25f846.html">visualization</a>).</p>
+      </div></details>
+      <div class="reading-links"><a href="lmcache-snapkv-prefix-integrity.html">LMCache + SnapKV <svg class="out-link-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M5 5h14v14"/></svg><span>The real SDK path and transform identity.</span></a><a href="prefix-integrity-analysis-scaling.html">Scaling PIA <svg class="out-link-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M5 5h14v14"/></svg><span>Extending the contract and quality checks.</span></a><a href="routing.html">Routing research <svg class="out-link-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M5 5h14v14"/></svg><span>Selecting useful state while preserving reuse.</span></a></div>
+    </section>
+    <footer><p><a href="index.html">knlp</a> / Prefix Integrity Analysis</p><p><a href="https://github.com/mcgrof/knlp/tree/main/routing/prefix_integrity">Source code</a> · <a href="kri.html">Cartridge fixtures</a> · <a href="#main">Back to top ↑</a></p></footer>
+  </main>
+  <script>
+    (() => {
+      'use strict';
+      const byId = id => document.getElementById(id);
+      document.querySelectorAll('.enhancement-only').forEach(el => { el.hidden = false; });
+      let storage = 'pruned';
+      const updateDemo = () => {
+        const full = storage === 'full';
+        const needsBudget = byId('next-question').value === 'budget';
+        const missing = !full && needsBudget;
+        byId('budget-fact').classList.toggle('lost', !full);
+        byId('budget-state').textContent = full ? 'Present' : 'Dropped';
+        byId('store-step-title').textContent = full ? 'Store the original full prefix' : 'Publish A’s selection as the shared prefix';
+        byId('store-step-text').textContent = full ? 'Offload the original KV before pruning. A’s selection stays private, so it does not replace the reusable backing prefix.' : 'The key identifies the document, but the payload now also depends on A’s question. That missing distinction allows an incompatible hit.';
+        byId('demo-outcome').classList.toggle('ok', !missing);
+        byId('outcome-title').textContent = missing ? 'A valid load. Missing evidence.' : full ? 'The relevant KV is still available.' : 'This question uses the retained fact.';
+        byId('outcome-text').textContent = missing ? 'Question B asks for the budget. Its relevant KV was discarded for question A. Generation may continue normally and still give the wrong answer.' : full ? 'The later request reloads the full prefix and can make its own selection. This avoids the cross-request deletion shown here; the model and selector still need quality checks.' : 'Asking about the meeting again can hide the problem: A retained that information. A successful repeat does not establish that the entry supports other questions.';
+        document.querySelectorAll('[data-storage]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.storage === storage)));
+      };
+      document.querySelectorAll('[data-storage]').forEach(button => button.addEventListener('click', () => { storage = button.dataset.storage; updateDemo(); }));
+      byId('next-question').addEventListener('change', updateDemo);
+      const replay = {"4096":{"8":{"current":0.28,"reuse":0.1},"15":{"current":0.76,"reuse":0.34},"25":{"current":0.93,"reuse":0.52}},"16384":{"8":{"current":0.27,"reuse":0.1},"15":{"current":0.81,"reuse":0.25},"25":{"current":1.0,"reuse":0.33}}};
+      let context = '4096';
+      const updateChart = () => {
+        const budget = byId('keep-budget').value;
+        const row = replay[context][budget];
+        const current = Math.round(row.current * 100);
+        const reused = Math.round(row.reuse * 100);
+        byId('current-fill').style.setProperty('--value', current + '%');
+        byId('reuse-fill').style.setProperty('--value', reused + '%');
+        byId('current-value').textContent = current + '%';
+        byId('reuse-value').textContent = reused + '%';
+        byId('chart-title').textContent = 'Answer accuracy · ' + Number(context).toLocaleString('en-US') + '-token prefix · ' + budget + '% KV retained';
+        const takeaway = byId('chart-takeaway');
+        takeaway.replaceChildren(document.createTextNode('At a ' + budget + '% budget, accuracy falls from '));
+        const a = document.createElement('strong'); a.textContent = current + '%'; takeaway.append(a, document.createTextNode(' to '));
+        const b = document.createElement('strong'); b.className = 'reuse-value'; b.textContent = reused + '%'; takeaway.append(b, document.createTextNode(' when a selection made for the first question is reused for later questions.'));
+        document.querySelectorAll('[data-context]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.context === context)));
+      };
+      document.querySelectorAll('[data-context]').forEach(button => button.addEventListener('click', () => { context = button.dataset.context; updateChart(); }));
+      byId('keep-budget').addEventListener('change', updateChart);
+      const openAnchor = () => {
+        let id;
+        try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+        const target = byId(id);
+        if (!target) return;
+        let ancestor = target;
+        while (ancestor) { if (ancestor.tagName === 'DETAILS') ancestor.open = true; ancestor = ancestor.parentElement; }
+        if (target.tagName === 'DETAILS') requestAnimationFrame(() => target.scrollIntoView());
+      };
+      window.addEventListener('hashchange', openAnchor);
+      openAnchor();
+    })();
+  </script>
+</body>
+</html>

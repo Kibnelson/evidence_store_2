@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asymmetric KV methods and results — knlp</title>
+<link rel="canonical" href="https://knlp.io/asymmetric-methods.html">
+<link rel="stylesheet" href="assets/asymmetric-guide.css">
+</head><body><a class="skip" href="#main">Skip to content</a>
+<header><a class="brand" href="./">knlp<span> / inference</span></a>
+<nav aria-label="Reference navigation"><a href="asymmetric-quantization.html">Overview</a><a href="asymmetric-install.html">Install</a><a href="asymmetric-methods.html">Methods</a></nav></header>
+<main id="main" class="reference"><h1 id="asymmetric-kv-methods-and-results">Asymmetric KV: methods and results</h1>
+<p>The supported result is an 8K/batch-32 Qwen3-8B in-process throughput improvement with
+FP16 keys and FP8 values. It holds for the two tested weight formats under
+their matched controls. A separate dense 1K/batch-32 in-process test does not meet the confirmed
+gain criteria. Actual AWQ HTTP quality fails its preservation gate. This page
+preserves these outcomes and the conditions behind
+quality, memory and throughput claims.</p>
+<p>The separate <a href="asymmetric-serving-methods.html">dense 1K and 8K HTTP studies</a> report client-visible latency, throughput, failures and model qualification.</p>
+<p><a href="asymmetric-quantization.html">Current guide</a> · <a href="asymmetric-install.html">Install</a> ·
+<a href="asymmetric-history.html">Historical results and failure record</a></p>
+<h2 id="precision-and-scaling-reference">Precision and scaling reference</h2>
+<p>The completed two-model reference compares native K16/V16 with K16/V8 (A),
+K8/V16 (R) and K8/V8 (S), each with fixed (F) and token/head (D) scales.
+<a href="asymmetric-results.html#decision-reference">Complete results and aggregate data</a>
+separate reference quality, physical backing and actual-worker support.</p>
+<p>Qwen/Qwen3-8B revision <code>b968826d9c46dd6066d109eabc6255188de91218</code> uses
+FP16 weights and compute. Qwen/Qwen2.5-7B-Instruct revision
+<code>a09a35458c702b33eeacc393d103063234e8bc28</code> uses BF16. Queries remain
+native in every arm. Compressed components persist as E4M3FN codes and
+FP32 scales; each layer temporarily reconstructs native attention operands.
+No stored codes are requantized. Fixed scales use native cache-write operands
+after normalization/RoPE, over 32 independent documents at 1K and 8K,
+including 128 decode steps. Scale construction clamps the FP32 absolute
+maximum at 1e-12, multiplies by the rounded FP32 reciprocal of 448, divides
+operands in FP32, clips to ±448 and rounds E4M3FN to nearest/even.
+Dynamic scaling applies this rule per fresh token/head vector.</p>
+<p>Calibration, development and confirmation documents are disjoint. Confirmation
+uses 64 paired documents at each context with 128 scored targets each, 200
+retrieval instances per context and all 1,319 GSM8K test items. GSM8K is an
+exposed standard benchmark. The original last-numeric-answer-label parser,
+2,048-token cap and truncation semantics are retained. Correct labeled answers
+at the cap count; errors, missing parses and truncations remain in the records.</p>
+<p>Two certificate families each allocate alpha .025 across all 12 model/recipe
+combinations (.025/12 per certificate). Every certificate requires native math
+accuracy at least 50%, retrieval gross-loss upper bounds ≤5% at both lengths
+and relative mean NLL upper bounds ≤1% at both lengths. Preservation adds a
+math gross-loss upper bound ≤2%. Aggregate math instead requires the paired
+net accuracy lower bound ≥−1 percentage point. Gross bounds are exact binomial;
+net bounds invert Tango's matched-pair score with approximate coverage.
+For binary endpoints, gross loss is the number of native-correct to
+candidate-wrong transitions divided by all paired questions. Net change
+uses gains minus losses over that same denominator.
+NLL uses 100,000 paired document-bootstrap draws, seed 20261020, linear quantiles.
+No certificate slot was removed or margin changed after results.</p>
+<p>Direct A−R and A−S comparisons use eight contrasts across models and scale
+policies within each of five endpoint families. Exact McNemar tests cover
+binary endpoints; centered paired bootstrap tests cover document NLL. Holm
+adjustment is per named endpoint. Descriptive paired 95% intervals differ
+from certificate bounds. A nonsignificant difference does not establish
+equivalence, and failure to certify does not automatically prove degradation.</p>
+<p>The measured reference source is
+<a href="https://github.com/mcgrof/knlp/commit/32952a7914efe546ac50cc085289886843d25430"><code>782a4c5cd69b575b4736c14285477e306e176421</code></a>.
+One redundant row-integrity comparison between a saved GPU FP32 mean and a
+CPU FP64 reduction exceeded an absolute 1e-6 check by 5.47e-8. The documented
+<a href="https://github.com/mcgrof/knlp/commit/45744906bed133e7f8f7f6a3d1639325b2d487a4">reader correction</a>
+uses the FP32 summation rounding bound gamma_n = n·u/(1−n·u), n=128 and
+u=2^-24, while requiring finite nonnegative exact-FP32 losses and mean.
+All 1,792 NLL rows pass. Saved means, samples, statistical calculations,
+seeds and gates are unchanged; no GPU sample was rerun.</p>
+<p>Physical backing includes FP32 scales and unique shared storage once.
+A/R backing and allocation-size multisets match within each policy.
+CUDA allocation rounding, temporary layer reconstruction and process peaks
+remain separate. Reference execution time cannot rank fused serving kernels.</p>
+<p><a href="https://github.com/mcgrof/knlp/blob/b967e9c76f8f7de3baa2d6616ef294ce4f601627/tools/kv/decision/README.md">The harness README</a>
+contains preparation, source freezing, calibration, independent oracle,
+confirmation and CPU evidence-analysis commands. An externally supplied aggregate result
+records model/input/source and reader-result hashes. Redraw its figures with
+Matplotlib and the public renderer:</p>
+<pre><code class="language-sh">python -m tools.kv.decision.figures \
+  --data /path/to/experiment-data/asymmetric-decision-reference-20261022.json \
+  --out redrawn-reference
+</code></pre>
+<p>This redraw reproduces the aggregate figures; it does not independently
+re-audit private per-item captures. Optimized worker quality, graph correctness,
+allocator capacity and useful serving performance require separate evidence.</p>
+<h2 id="actual-worker-comparison">Actual-worker comparison</h2>
+<p>The worker comparison uses dense Qwen3-8B revision
+<code>b968826d9c46dd6066d109eabc6255188de91218</code>, FP16 weights and queries,
+one H100 SXM80 and tensor parallel size one. Fixed per-layer/component
+K16/V8 and dynamic per-token/head K8/V8 compare against native FP16
+FlashInfer and FlashAttention-3. This compares complete deployment recipes:
+the two candidates differ in both key precision and scale policy. The
+separate seven-arm reference controls those factors within each policy.</p>
+<p>The measured <a href="https://github.com/mcgrof/knlp/commit/c9d527d70cb092b396cb618a8479deb1c4af9ddb">harness</a> is
+<code>8dc2faed5485445342130ffd423911a505da2426</code>, <a href="https://github.com/mcgrof/vllm/commit/e5c8d87fd6bbf9cdedf266d160890599d938abb0">vLLM</a> is
+<code>e5c8d87fd6bbf9cdedf266d160890599d938abb0</code>, and <a href="https://github.com/mcgrof/flashinfer/commit/800a550f8b736e49f8cfa136b82bfaf6d9d32711">FlashInfer</a> is
+<code>800a550f8b736e49f8cfa136b82bfaf6d9d32711</code>. The runtime uses Torch
+2.11.0+cu129, Transformers 5.5.3, tokenizers 0.22.2, Triton 3.6.0,
+NumPy 1.26.4 and SciPy 1.17.1. The worker protocol SHA-256 is
+<code>097d1c75e9cb091f5deca5d8b1853bc851f96d32058af408b435c1f37bf4a94f</code>.
+Loaded shared objects, generated binaries, packages and worker identities
+are retained with the raw evidence. No serving invocation ran in this panel.</p>
+<p>The dynamic E4M3FN writer uses the reference's FP32 maximum floor of
+1e-12, rounded FP32 reciprocal of 448, round-to-nearest FP32 division,
+clipping and nearest-even FP8 conversion. Its opt-in mode leaves the
+existing writer default unchanged. Actual-worker numerical checks cover
+fresh prefill, decode, mixed traffic, changing physical slots and graph
+replay. Stored codes and scales are compared with independent oracles.
+Numerical qualification is separate from the full task-quality certificate.</p>
+<p>Each worker collects 64 paired documents at each of 1K and 8K, 128 scored
+targets per document, 200 retrieval instances per context and all 1,319
+GSM8K test questions. Quality uses cohorts of 32 and the retained answer
+parser and 2,048-token cap. Each quality objective allocates alpha 0.025
+across four candidate/control certificates, so each uses alpha 0.00625.
+No slot is removed if the symmetric backend has an engineering support gap.
+Both native comparisons must pass. The preservation objective uses the
+2% math gross-loss upper bound; aggregate math uses the paired net lower
+bound of minus one percentage point. Both retain native accuracy at least
+50%, both 5% retrieval gross-loss bounds and both 1% relative mean
+prediction-loss bounds. Binary gross loss uses all paired questions as its
+denominator. The matched-pair score intervals and 100,000 document bootstrap
+draws use the reference methods. The serving route is aggregate math and
+cannot switch to preservation after results.</p>
+<p>The engine permits 96 sequences, 65,536 batched tokens and length 10,240,
+with 16-token blocks. Prefix caching, chunked prefill and automatic KV-scale
+calculation are disabled. Full decode graphs use capture sizes
+1, 8, 32, 44, 45, 59, 60 and 96, with compilation mode zero. Eight server,
+two client and two control CPUs are disjoint; the descriptor limit is at
+least 8,192. These settings are common across arms.</p>
+<p>Memory accounting separates a 17,000-block equal-slot audit from a common
+40-GiB persistent-cache budget, including K, V and scales. The engine's
+payload request reserves 36 MiB for allocator tails and 55,296 bytes for
+scalar allocation allowance. Actual backing allocations determine whether
+the budget passes. Scratch, staging, weights, graph pools and inactive
+allocator pools remain separate from persistent-cache bytes. The graph
+memory figure reported by the runtime is a rounded allocation-change
+estimate already included in process memory; it must not be added again.</p>
+<p>The common whole-device ceiling is 76 GiB, with a 68-GiB Torch reserved
+ceiling. Driver-memory observations target a query start every 20 ms and
+must leave no conservative query-bounded gap over 500 ms. Observed peaks
+are sampled, not a claim of continuous measurement. Numerical checks have
+an explicit memory-ceiling exemption; quality and serving do not. Sampling
+coverage remains required during numerical checks. Complete captured
+resource and statistical analyses are replayed independently on CPU.</p>
+<h3 id="serving-was-gated-off">Serving was gated off</h3>
+<p>Fixed K16/V8 passes the complete preservation objective against both native
+backends. Neither candidate establishes the aggregate-math certificate
+against both: their math lower bounds against FlashInfer are -1.1131 and
+-1.0630 percentage points, outside the -1-point margin. Both pass that
+objective against FA3 alone. All retrieval and prediction-loss gates pass.
+These are unestablished certificates, not proof of aggregate degradation.</p>
+<p>The frozen serving route required aggregate math against both controls.
+No native pilot, candidate timing or ten-block serving confirmation ran.
+The objective was not switched after results. Physical cache capacity and
+quality collection time therefore establish no new serving-speed benefit.
+The earlier completed batch and HTTP performance studies remain separate.</p>
+<p><a href="asymmetric-results.html#decision-worker">Worker results and memory</a> include
+counts, adjusted bounds and exact physical allocations. Machine-readable
+results are retained separately in the experiment archive.
+<a href="https://github.com/mcgrof/knlp/blob/c9d527d70cb092b396cb618a8479deb1c4af9ddb/tools/kv/decision/README.md">Reproduction commands</a>
+cover source freezing, each actual-worker stage, equal-slot audits and
+independent CPU analysis. The dependency's exact tested revision is public
+on <code>2026-10-22-feature-fp8-reference-scales</code> in the vLLM fork.</p>
+<h2 id="current-8k-results">Current 8K results</h2>
+<p>Each study uses one H100 SXM 80 GB, FP16 compute, TP1, 22 CPU threads,
+8,192 input tokens, 32 requests and 128 forced output tokens. Native FP16
+KV uses FlashInfer. The candidate uses the same FlashInfer source and the
+vLLM mixed fresh-prefill route. The preceding compact implementation is a
+separate control. Workload, weights, scales, scheduling and KV byte pool
+are matched within each study. EOS is ignored only in forced-output timing.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Current 8K results"><table><caption>Current 8K results</caption>
+<thead>
+<tr>
+<th scope="col">Weights</th>
+<th scope="col" style="text-align: right;">KV pool per arm</th>
+<th scope="col" style="text-align: right;">Candidate / native</th>
+<th scope="col" style="text-align: right;">Candidate / preceding compact</th>
+<th scope="col" style="text-align: right;">Confirmation blocks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Packed INT4 AWQ</td>
+<td style="text-align: right;">48 GiB</td>
+<td style="text-align: right;">1.034482642</td>
+<td style="text-align: right;">1.048813951</td>
+<td style="text-align: right;">10</td>
+</tr>
+<tr>
+<td>Dense FP16</td>
+<td style="text-align: right;">40 GiB</td>
+<td style="text-align: right;">1.035457685</td>
+<td style="text-align: right;">1.047289961</td>
+<td style="text-align: right;">10</td>
+</tr>
+</tbody>
+</table></div>
+<p>Ratios are medians of within-block complete-request output-token rates.
+All ten fresh confirmation blocks favor the candidate in each comparison.
+The one-sided exact sign p-value is 0.0009765625; Holm adjustment for the
+predeclared two-comparison family gives 0.001953125. All four medians exceed
+the frozen 1.01 screening threshold. This combines a positive sign test
+with a practical median threshold; it is not a confidence-bound test of
+at least 1% gain. Fixed pilot blocks are excluded. No extra confirmation
+blocks are added after observing the results.</p>
+<p>AWQ and dense block data, qualification receipts and profiles are retained in the experiment archive.</p>
+<p>The request rate includes prefill, scheduling and decode. The source change
+routes eligible fresh prompts inside a mixed decode/prefill batch through
+bounded compact staging. At this shape, all 32 requests use that route;
+the preceding implementation uses it for the first eight only. This is
+not evidence of a faster decode kernel. The three-block batch-8 engineering
+screens are separate, descriptive protection checks, not statistical
+noninferiority results or new batch-8 performance claims.</p>
+<h2 id="awq-http-quality">AWQ HTTP quality</h2>
+<p>The actual AWQ HTTP worker does not establish quality preservation. It scored
+1,195/1,319 strict GSM8K answers correct, versus 1,198 for native FlashInfer
+and 1,202 for native FA3. The candidate lost 20 and gained 17 answers against
+FlashInfer, and lost 22 and gained 15 against FA3. One-sided exact 95%
+loss-probability upper bounds are 2.196% and 2.373%, above the frozen 2% limit.
+The denominator is all 1,319 paired questions; this is not a bound on net
+accuracy change. Both paired net-change confidence intervals include zero.</p>
+<p>This separate test uses the same Qwen3-8B AWQ revision, packed INT4 weights,
+FP16 compute, original calibrated scales and a 48 GiB KV pool on H100 80 GB.
+HTTP quality concurrency is 32, which is not a fixed GPU batch size.
+NLL and retrieval preservation pass at 8K context, and all three arms match
+serial in-process outputs for 32 prompts in both reference orders. Full
+GSM8K uses natural question lengths and natural completion. Earlier batched
+quality was not substituted for actual HTTP quality.</p>
+<p>No AWQ HTTP performance confirmation was run. Excluded pilot timings are
+not confirmed HTTP gains. The earlier batch-throughput results retain their
+own execution scope. <a href="https://github.com/mcgrof/knlp/blob/99df2dad01d7c7a88acd8404e211500eca73d2c8/docs/asymmetric-awq-http-quality.md">Full report</a> ·
+Exact identities, intervals and evidence hashes.</p>
+<h2 id="what-quality-passes-means">What “quality passes” means</h2>
+<p>Negative log likelihood (NLL) measures prediction loss. Each study uses
+32 independent document windows and 128 scored cached-decode targets per
+window. The one-sided 95% upper bound on candidate-minus-control NLL must
+not exceed <code>ln(1.01) = 0.009950330853168092</code>. The document is the resampling
+unit. Retrieval uses 100 frozen cases and requires at least 80% native
+accuracy. GSM8K uses all 1,319 test questions and requires at least 50%
+native accuracy.</p>
+<p>A gross loss is a case the control answers correctly and the candidate
+answers incorrectly. One-sided exact 95% gross-loss upper bounds must be
+at most 5% for retrieval and 2% for GSM8K. Gains on other questions do not
+cancel losses. Errors, truncations and strict parser failures stay in the
+denominator. The fixed chat adaptation disables thinking and uses the
+retained answer parser; these are not unmodified leaderboard scores.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="What “quality passes” means"><table><caption>What “quality passes” means</caption>
+<thead>
+<tr>
+<th scope="col">Weights / comparison to native</th>
+<th scope="col" style="text-align: right;">NLL upper bound</th>
+<th scope="col">Retrieval, native → candidate</th>
+<th scope="col">Retrieval losses / upper bound</th>
+<th scope="col">GSM8K, native → candidate</th>
+<th scope="col">GSM losses / upper bound</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AWQ</td>
+<td style="text-align: right;">0.00145939</td>
+<td>91/100 → 91/100</td>
+<td>1 / 4.65598%</td>
+<td>1,199/1,319 → 1,201/1,319</td>
+<td>17 / 1.92699%</td>
+</tr>
+<tr>
+<td>Dense FP16</td>
+<td style="text-align: right;">0.00063625</td>
+<td>96/100 → 96/100</td>
+<td>0 / 2.95130%</td>
+<td>1,177/1,319 → 1,178/1,319</td>
+<td>12 / 1.46988%</td>
+</tr>
+</tbody>
+</table></div>
+<p>Both also pass against preceding compact. These are bounded preservation
+gates, not zero loss or mathematical equivalence. The production numerical
+contract checks routing, storage, scale placement and outputs against the
+accepted dispatch on the same quantized operands. The earlier ideal-FP32
+objective still has retained diagnostic failures; it is not relabeled as
+passing. See the <a href="asymmetric-history.html#next-tests">numerical reference and failure record</a>.
+The separate small head-dimension-64 model remains quality-ineligible and
+is not an installation option. BF16 and symmetric failures also remain
+outside the advertised recipe.</p>
+<h2 id="memory-and-compatibility">Memory and compatibility</h2>
+<p>FP16 K plus FP16 V requires four bytes per key/value element pair. FP16 K
+plus E4M3 FP8 V requires three: 25% less persistent payload at equal token
+slots. With the same byte pool, that is one third more slots. Dense 40 GiB
+pool measurements have 291,264 native and 388,352 asymmetric token slots
+per layer, with 42,948,624,384 actual backing bytes in each arm after page
+rounding. Backing allocations are deduplicated by device and storage pointer.</p>
+<p>The serving workspace includes 256 MiB of K/V staging, 32 MiB of direct
+float scratch and 16 KiB of indices. FlashInfer wrapper buffers add further
+storage: the retained workspace inventory totals 296.140625 MiB of unique
+constant GPU storage and 8 MiB of pinned host memory. Per-plan metadata,
+allocator overhead, graph pools, weights and other runtime allocations are
+additional. The dense clean observation records 69,533,171,712 bytes of
+peak reserved Torch memory and 70,341,623,808 bytes of sampled driver usage.
+Instrumentation's temporary oracle workspace is excluded from that window.
+Per-allocation receipts are retained in the experiment archive.</p>
+<p>This is not a 25% total-HBM saving. No new maximum resident batch, capacity
+sweep or service-latency endpoint was measured. Historical 44/58/59 batch
+endpoints belong to their original implementations.</p>
+<p>The supported geometry is Q32/KV8/D128, NHD layout, page16, FP16 compute,
+SM90 and one worker/stream. Automatic prefix caching, chunked prefill,
+sliding windows, attention sinks and soft caps are disabled. Each compact
+prefill prompt must be whole and fresh, at most 8,192 tokens, with at most
+4,096 gathered page occurrences across the eligible suffix. Unsupported
+calls retain serving fallback; the installation qualification fails if its
+eligible mixed prompts fall back. The wrapper rejects recipe drift before
+loading a model. It does not claim that the underlying serving fork rejects
+every possible unsupported configuration.</p>
+<h2 id="dense-1k-result">Dense 1K result</h2>
+<p>The completed bridge uses dense FP16 Qwen3-8B, one H100 SXM 80 GB, 1,024
+input tokens, batch 32, 128 forced outputs and a common 32 GiB KV budget.
+Four excluded pilot blocks precede twelve fixed counterbalanced confirmation
+blocks. Both native backends use FP16 KV. Native FlashInfer and actual native
+FlashAttention version3 (FA3) are distinct controls.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Dense 1K result"><table><caption>Dense 1K result</caption>
+<thead>
+<tr>
+<th scope="col">Current routing compared with</th>
+<th scope="col" style="text-align: right;">Median ratio</th>
+<th scope="col" style="text-align: right;">Change</th>
+<th scope="col" style="text-align: right;">Positive blocks</th>
+<th scope="col" style="text-align: right;">Holm-adjusted p</th>
+<th scope="col">Combined screen</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Preceding compact</td>
+<td style="text-align: right;">0.998675270</td>
+<td style="text-align: right;">−0.1325%</td>
+<td style="text-align: right;">3/12</td>
+<td style="text-align: right;">1</td>
+<td>Fail</td>
+</tr>
+<tr>
+<td>Native FlashInfer</td>
+<td style="text-align: right;">1.009657397</td>
+<td style="text-align: right;">+0.9657%</td>
+<td style="text-align: right;">12/12</td>
+<td style="text-align: right;">0.000732421875</td>
+<td>Fail</td>
+</tr>
+<tr>
+<td>Native FA3</td>
+<td style="text-align: right;">0.996497645</td>
+<td style="text-align: right;">−0.3502%</td>
+<td style="text-align: right;">1/12</td>
+<td style="text-align: right;">1</td>
+<td>Fail</td>
+</tr>
+</tbody>
+</table></div>
+<p>The multiplicity family has three comparisons. None passes both the
+Holm-adjusted 0.05 sign test and the 1.01 median-ratio screen. The positive
+FlashInfer sign test misses the 1% screen; rounding must not turn it into
+a pass. No equivalence or noninferiority conclusion follows. All production
+and frozen task-quality gates pass. At this shorter shape, preceding compact
+already admits all 32 whole prompts together, so the added mixed-suffix
+eligibility is not needed. Compact and current routing produce identical
+profile outputs for all 32 requests.</p>
+<p><strong>Timing-audit limit:</strong> the original strict reader fails. The frozen runner
+turns off device observations while retaining host completion observations;
+per-step worker CUDA events are empty. A disclosed supplemental CPU reader
+checks the unchanged synchronized complete-request elapsed span, all 128
+completion steps, exact request identities, 4,096 output tokens, prompt hashes,
+scheduling counts and no preemption in every cell. Original and restored
+reports match. The separately serialized start/end boundary timestamps were
+not saved. This supports the scoped host-endpoint analysis above, not a full
+original-protocol pass or per-step CUDA-duration claim. All failures remain
+in the retained record.</p>
+<p>The experiment archive retains complete 1K result data, including pilot and confirmation blocks.</p>
+<h2 id="reproduction">Reproduction</h2>
+<p>The <a href="asymmetric-install.html">current installer</a> is a bounded route check.
+It records its source separately from the original measured harnesses:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Reproduction"><table><caption>Reproduction</caption>
+<thead>
+<tr>
+<th scope="col">Role</th>
+<th scope="col">Immutable source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>AWQ measured harness</td>
+<td><a href="https://github.com/mcgrof/knlp/commit/f91b3c3f1b59090a40398ebf1a9b4a980c2215a0">f91b3c3f</a></td>
+</tr>
+<tr>
+<td>Dense measured harness</td>
+<td><a href="https://github.com/mcgrof/knlp/commit/1d2838e47ba6e98cc0b898af42c574d8940fc5fd">a3996c8f</a></td>
+</tr>
+<tr>
+<td>Current vLLM candidate</td>
+<td><a href="https://github.com/mcgrof/vllm/commit/276305b29e0d11f95ada503ba76323ab24992e59">276305b2</a></td>
+</tr>
+<tr>
+<td>Preceding compact vLLM</td>
+<td><a href="https://github.com/mcgrof/vllm/commit/26cd429bac01d07909ed91e353f564d7aaa8d38f">26cd429b</a></td>
+</tr>
+<tr>
+<td>Native vLLM</td>
+<td><a href="https://github.com/mcgrof/vllm/commit/c21c0878210695db7b108cdc285aaf0cf890190a">c21c0878</a></td>
+</tr>
+<tr>
+<td>Shared FlashInfer</td>
+<td><a href="https://github.com/mcgrof/flashinfer/commit/800a550f8b736e49f8cfa136b82bfaf6d9d32711">800a550f</a></td>
+</tr>
+<tr>
+<td>1K measured harness</td>
+<td><a href="https://github.com/mcgrof/knlp/commit/f05a4b526b506dac58e13d71635a52fd4d8c5e9b">c02c4447</a></td>
+</tr>
+</tbody>
+</table></div>
+<p>Supply the archived frozen inputs outside the checkout, following the
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/kv/native/fixtures">input format documentation</a>.
+Their README gives dataset licenses and the exact export transformation.
+Prompt IDs, token arrays, scoring tasks and effective calibration values are
+unchanged. The dense scale export removes machine paths; both original and
+export hashes are recorded. A new file wrapper does not constitute new
+calibration. Never replace these values with unit scales.</p>
+<p>The measured engine configurations remain in <code>measured-protocol.json</code> for
+each format. The quick start writes a new protocol with the current harness
+and exported-file hashes. To run the full original workloads, use the named
+harness checkout, the native/compact/current source selection and the
+<a href="https://github.com/mcgrof/knlp/blob/main/docs/decode-october-2026.md#qualify-then-time-fresh-processes">stage commands</a>, with
+batch 32, length 8192 and the 48/40 GiB pools above. Freeze the adapted protocol
+and task hashes before quality scoring. Use the published ten-block arm orders
+from each data file for the 8K confirmation; do not use the older seven-block
+batch 8 recipe. Derive timing qualification from the actual complete production,
+NLL, retrieval and full GSM8K evidence, never from a fabricated success file.</p>
+<p>A fresh execution is a replication: timing need not match the old values.
+Generating new prompts, new scales, changing compute/backend/capture policy,
+or combining an unqualified source pair requires the affected quality gates
+again. Installation checks alone cannot qualify such a change.</p></main>
+<footer><a href="asymmetric-quantization.html">Asymmetric KV Cache Quantization</a> · <a href="https://github.com/mcgrof/knlp/blob/main/docs/asymmetric-methods.md">Markdown source</a></footer>
+</body></html>

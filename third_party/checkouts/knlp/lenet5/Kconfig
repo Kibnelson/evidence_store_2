@@ -1,0 +1,286 @@
+# SPDX-License-Identifier: MIT
+# LeNet-5 Model Configuration
+
+config LENET5_NUM_CLASSES
+	int "Number of output classes"
+	default 10
+	range 2 1000
+	help
+	  Number of output classes for LeNet-5. Default is 10 for MNIST.
+
+# Simplified dataset selection - only MNIST for now
+config LENET5_DATASET
+	string
+	default "mnist"
+	help
+	  Dataset for LeNet-5. Currently only MNIST is supported.
+
+config LENET5_DATASET_MNIST
+	bool
+	default y
+	help
+	  LeNet-5 trained on MNIST dataset.
+
+menu "LeNet-5 Adaptation Teaching Modes"
+
+choice
+	prompt "Adaptation mode"
+	default LENET5_ADAPTATION_FULL
+	help
+	  Select how LeNet-5 is trained for pedagogical fine-tuning examples.
+	  Same dataset and same LeNet-5 skeleton, three training philosophies.
+
+config LENET5_ADAPTATION_FULL
+	bool "Full fine-tuning"
+	help
+	  Train all LeNet-5 parameters. This is normal training/fine-tuning.
+
+config LENET5_ADAPTATION_LORA
+	bool "LoRA adapters"
+	help
+	  Freeze the base LeNet-5 model and train low-rank adapters on
+	  selected fully-connected layers.
+
+config LENET5_ADAPTATION_PREFIX
+	bool "Image prefix / soft prompt"
+	help
+	  Freeze the base LeNet-5 model and train a learned image prefix.
+	  This is a CNN analogy for prefix/prompt tuning, not transformer
+	  KV prefix tuning.
+
+endchoice
+
+config LENET5_ADAPTATION_MODE
+	string
+	default "full" if LENET5_ADAPTATION_FULL
+	default "lora" if LENET5_ADAPTATION_LORA
+	default "prefix" if LENET5_ADAPTATION_PREFIX
+
+config LENET5_BASE_CHECKPOINT
+	string "Base checkpoint for PEFT modes"
+	default ""
+	help
+	  Optional pretrained LeNet-5 checkpoint to load before freezing the
+	  base model. Recommended for LoRA and prefix modes.
+
+config LENET5_TRAIN_HEAD
+	bool "Train final classifier head in PEFT modes"
+	default y
+	depends on LENET5_ADAPTATION_LORA || LENET5_ADAPTATION_PREFIX
+	help
+	  Also train fc2 in LoRA/prefix modes. This makes transfer examples
+	  easier to understand and mirrors common practice where the task
+	  head is adapted.
+
+config LENET5_LORA_RANK
+	int "LoRA rank"
+	default 4
+	range 1 64
+	depends on LENET5_ADAPTATION_LORA
+	help
+	  Rank of the low-rank LoRA adapter.
+
+config LENET5_LORA_ALPHA
+	string "LoRA alpha"
+	default "1.0"
+	depends on LENET5_ADAPTATION_LORA
+	help
+	  Scaling factor for the LoRA update. Effective scale is alpha / rank.
+
+config LENET5_PREFIX_ROWS
+	int "Image prefix rows"
+	default 4
+	range 1 32
+	depends on LENET5_ADAPTATION_PREFIX
+	help
+	  Number of top image rows used as the learned soft image prefix.
+
+endmenu
+
+menu "Image Tokenization (Experimental)"
+
+config LENET5_ENABLE_TOKENIZER
+	bool "Enable PCA-based image tokenization"
+	default n
+	help
+	  Enable PCA-based tokenization for image inputs. Compresses
+	  images into principal component space before feeding to model.
+
+	  Benefits:
+	  - Dimensionality reduction (784→64 for MNIST)
+	  - Natural tiering hierarchy (by variance explained)
+	  - Potential regularization effect
+
+	  Requires fitting PCA on training data before use.
+
+choice
+	prompt "Tokenizer type"
+	default LENET5_TOKENIZER_PCA
+	depends on LENET5_ENABLE_TOKENIZER
+	help
+	  Choose tokenization strategy.
+
+config LENET5_TOKENIZER_PCA
+	bool "PCA tokenizer"
+	help
+	  Simple PCA-based tokenization. Projects images into
+	  principal component space and tiers by variance explained.
+
+	  Fast, simple, effective for MNIST.
+
+config LENET5_TOKENIZER_SPLINE_PCA
+	bool "Spline-PCA tokenizer"
+	help
+	  Advanced tokenization with spline trajectory compression.
+	  Tracks how PCA components evolve during training and fits
+	  cubic splines to trajectories.
+
+	  Enables:
+	  - Temporal tiering (by component update frequency)
+	  - Trajectory compression (splines vs full history)
+	  - Online learning (update control points)
+
+	  Slower but more sophisticated than basic PCA.
+
+endchoice
+
+config LENET5_TOKENIZER_METHOD
+	string
+	default "none" if !LENET5_ENABLE_TOKENIZER
+	default "pca" if LENET5_TOKENIZER_PCA
+	default "spline-pca" if LENET5_TOKENIZER_SPLINE_PCA
+
+config LENET5_PCA_COMPONENTS
+	int "Number of PCA components"
+	default 64
+	range 8 784
+	depends on LENET5_ENABLE_TOKENIZER
+	help
+	  Number of principal components to keep. For MNIST (784 dims):
+	  - 32 components: ~90% variance, 24x compression
+	  - 64 components: ~95% variance, 12x compression
+	  - 128 components: ~98% variance, 6x compression
+
+	  Lower values = more compression but potential quality loss.
+	  Higher values = less compression but better quality.
+
+config LENET5_PCA_WHITEN
+	bool "Enable PCA whitening"
+	default n
+	depends on LENET5_ENABLE_TOKENIZER
+	help
+	  Normalize PCA components by their variance. Makes all
+	  components have unit variance, which can help with
+	  optimization but removes natural importance hierarchy.
+
+	  Usually not needed for tiering (we want variance hierarchy).
+
+config LENET5_SPLINE_CONTROL_POINTS
+	int "Number of spline control points"
+	default 8
+	range 4 32
+	depends on LENET5_TOKENIZER_SPLINE_PCA
+	help
+	  Number of control points for cubic spline fitting of
+	  component trajectories. More points = better fit but
+	  less compression.
+
+	  For 10-epoch training:
+	  - 4 points: High compression, smooth approximation
+	  - 8 points: Balanced (recommended)
+	  - 16 points: Low compression, detailed trajectory
+
+config LENET5_TOKENIZER_SAVE_PATH
+	string "Tokenizer save path"
+	default "lenet5_tokenizer.pkl"
+	depends on LENET5_ENABLE_TOKENIZER
+	help
+	  Path to save fitted tokenizer for later use.
+
+endmenu
+
+menu "Tokenization Test Matrix"
+
+config TEST_TOKENIZER_BASELINE
+	bool "Test baseline (no tokenization)"
+	default n
+	depends on TEST_MATRIX_MODE
+	help
+	  Include baseline test without tokenization in test matrix.
+	  Uses full 784-dimensional MNIST images as input.
+
+config TEST_TOKENIZER_PCA
+	bool "Test PCA tokenization"
+	default n
+	depends on TEST_MATRIX_MODE
+	help
+	  Include PCA tokenization test in test matrix.
+	  Uses spatial tiering by variance (784→64 dimensions).
+
+config TEST_TOKENIZER_SPLINE_PCA
+	bool "Test Spline-PCA tokenization"
+	default n
+	depends on TEST_MATRIX_MODE
+	help
+	  Include Spline-PCA tokenization test in test matrix.
+	  Uses spatial + temporal tiering with trajectory tracking.
+
+config TEST_TOKENIZER_METHODS
+	string "Tokenization methods to test (comma-separated)"
+	default ""
+	depends on TEST_MATRIX_MODE
+	help
+	  Comma-separated list of tokenization methods to test.
+	  Example: "none,pca,spline-pca"
+
+	  This is the preferred way to specify tokenizer test matrix.
+	  Individual flags (TEST_TOKENIZER_BASELINE, etc.) also work.
+
+endmenu
+
+menu "AdamWPrune Variants"
+
+config LENET5_ADAMWPRUNE_VARIANT_BITTER0
+	bool "Enable bitter0 variant (original state-based)"
+	default y
+	help
+	  Original state-based pruning algorithm using Adam optimizer
+	  states. This is the baseline state pruning method.
+
+config LENET5_ADAMWPRUNE_VARIANT_BITTER7
+	bool "Enable bitter7 variant (variance-based)"
+	default n
+	help
+	  Variance-based pruning using Adam second moment (exp_avg_sq).
+	  Achieves 15.6% better perplexity than magnitude baseline on
+	  GPT-2 transformers (37.28 vs 44.15 PPL).
+
+config LENET5_ADAMWPRUNE_DEFAULT_VARIANT
+	string "Default AdamWPrune variant"
+	default "bitter0" if LENET5_ADAMWPRUNE_VARIANT_BITTER0
+	default "bitter7" if LENET5_ADAMWPRUNE_VARIANT_BITTER7
+
+endmenu
+
+menu "Training Parameters"
+
+config LENET5_MAX_TIME
+	int "Maximum training time in seconds (0 = no limit)"
+	default 0
+	help
+	  Maximum wall-clock training time in seconds. Training stops
+	  when this time limit is reached, regardless of epochs completed.
+
+	  Set to 0 for no time limit (train for NUM_EPOCHS).
+
+	  Time-based training enables fair "compute budget" comparisons
+	  across different methods with varying iteration speeds. Graphs
+	  use step counts for apples-to-apples comparison.
+
+	  Example values:
+	  - 120s (2 minutes): Quick CPU tests
+	  - 240s (4 minutes): Standard CPU tests (2x typical 10-epoch runtime)
+	  - 3600s (1 hour): Short GPU runs
+	  - 7200s (2 hours): Standard GPU runs
+
+endmenu

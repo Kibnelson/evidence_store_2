@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "name": "shared-update-batched-qkv",
+  "source_pairs": {
+    "dated": {
+      "vllm": {
+        "commit": "18f90213f45783bad6b7acd7bc43cbba957a69f8",
+        "tree": "c9bed864a0b1082d9aba501a339de7d20cd29017"
+      },
+      "lmcache": {
+        "commit": "aa4984b57f78b9d1dce2e8d870ce7aa4716cd341",
+        "tree": "d2b3feeecae29d0b7e8366e817738966d2d267eb"
+      }
+    },
+    "reference": {
+      "vllm": {
+        "commit": "2f8d7fc1dce404241bd3bc149a9dc8f37f741bc9",
+        "tree": "71770a747388ba8980da1de590b1910eb227d45d"
+      },
+      "lmcache": {
+        "commit": "d416824a6f8991d40005939f0a57d91445e49a06",
+        "tree": "8967472be6892352167fc51a6b15c12f0e98a282"
+      }
+    },
+    "current": {
+      "vllm": {
+        "commit": "21ad334d124ea9258e6fc37fa10a275f4e706930",
+        "tree": "a193cbd8e3b460b233a210baaf81a2c6c12e0a34"
+      },
+      "lmcache": {
+        "commit": "643f8ca3962e0d02687ed9d0194e0915679b3c0b",
+        "tree": "6712036a58a4597bd0c1ad0d16bf3291b429d702"
+      }
+    },
+    "rtx4090": {
+      "lmcache": {
+        "commit": "daa0b4ddc8551d29d21ff4ac51f913eb29dfed9a",
+        "tree": "0b86139f7df065e2f80b5c48adcf3d24060ded19"
+      },
+      "vllm": {
+        "commit": "9df1493cae0b98380a3c3ecb9b2d41776a6d8735",
+        "tree": "26f684eb66e4adc76fbb37f8cd43557c614232c7"
+      }
+    }
+  },
+  "image": "rocm/vllm-dev@sha256:9e531214b46ebabcfc0ee0888324533de0d90c28a828d5803f7b381179d8457c",
+  "model_revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+  "trace_sha256": "6b869dfafaab5216c5c41e6dcb5da676231243748ffb5b055098c761e5b404f3",
+  "manifest_sha256": "2d78e3f4124cff8e93bd3e2bec77ff3402c5eecd14a3b743a88fe0820041f3d0",
+  "arms": [
+    "ordinary",
+    "serial_oracle",
+    "collective_forward",
+    "collective_reverse",
+    "cold_miss",
+    "zero_sharing",
+    "incompatible_partition",
+    "sibling_failure"
+  ],
+  "model_files": {
+    "config.json": "18e18afcaccafade98daf13a54092927904649e1dd4eba8299ab717d5d94ff45",
+    "generation_config.json": "e558847a8b4402616f1273797b015104dc266fe4b520056fca88823ba8f8ebe6",
+    "merges.txt": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+    "model.safetensors": "fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe",
+    "tokenizer.json": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+    "tokenizer_config.json": "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583",
+    "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+  },
+  "current_cuda": {
+    "image": "nvcr.io/nvidia/cuda@sha256:121b25126d81cddeae4c048aa46e94050514ca6b8609a124027b38073e7ef4b6",
+    "target_volume": "kmesh-h100-cuda130",
+    "runtime": {
+      "python": "3.13.15",
+      "torch": "2.13.0+cu130",
+      "hip": null,
+      "cuda": "13.0",
+      "transformers": "5.17.0",
+      "tokenizers": "0.23.3",
+      "sortedcontainers": "2.4.0",
+      "aiofile": "3.12.3",
+      "caio": "0.12.9",
+      "target_volume": "kmesh-h100-cuda130",
+      "wheel_vllm_distribution": "0.30.1rc1.dev624+g84bcbc626",
+      "overlay_vllm_version": "0.30.1rc1.dev624+g84bcbc626",
+      "accelerator_count": 1,
+      "device_arch": "sm_90",
+      "device_total_memory": 85017493504
+    },
+    "extension_hashes": {
+      "_C_stable_libtorch": "f08910ebc61ec7d37d1ab5feec66cf9602a3d5160c1cd28c4e0ba8e8cab66aa0",
+      "_moe_C_stable_libtorch": "65be3121d8ae4008b52e958622dff7f9fdf2747652d4eb9527b08faefb825015"
+    }
+  },
+  "rtx4090_cuda": {
+    "image": null,
+    "target_volume": null,
+    "runtime": {
+      "python": "3.13.15",
+      "torch": "2.13.0+cu130",
+      "hip": null,
+      "cuda": "13.0",
+      "transformers": "5.17.0",
+      "tokenizers": "0.23.3",
+      "sortedcontainers": "2.4.0",
+      "aiofile": "3.12.3",
+      "caio": "0.12.9",
+      "target_volume": null,
+      "wheel_vllm_distribution": "0.30.1rc1.dev624+g84bcbc626",
+      "overlay_vllm_version": "0.30.1rc1.dev624+g84bcbc626",
+      "accelerator_count": 1,
+      "device_arch": "sm_89",
+      "device_total_memory": 25336807424
+    },
+    "extension_hashes": {
+      "_C_stable_libtorch": "f08910ebc61ec7d37d1ab5feec66cf9602a3d5160c1cd28c4e0ba8e8cab66aa0",
+      "_moe_C_stable_libtorch": "65be3121d8ae4008b52e958622dff7f9fdf2747652d4eb9527b08faefb825015"
+    }
+  }
+}
