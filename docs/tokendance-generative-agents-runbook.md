@@ -35,7 +35,20 @@ Figure 11 reports **1.31× at five agents and QPS 1** and a peak of **2.57× at 
 
 Capture `a5000-generative-agents.6Nq1UM` on `gpu-grad-01` completed the ordinary, serial, collective-forward, collective-reverse, cold-miss, and zero-sharing arms. The incompatible-partition arm formed the expected two groups, and the two cold requests reported zero cache tokens and matched ordinary output. Warm request 2 reported 441 cached prompt tokens and emitted token `576` in the mixed batch. Ordinary and the four-sibling serial arm both emitted `3555`. The strict output-parity check stopped the suite before the sibling-failure arm and full verifier.
 
-Use the saved tensors to verify the four completed recovery cases on the CPU inside the allocation. This reports the scope of the comparison, exact KV agreement, logit differences, and the failed partition's token differences. It writes the separate `comparison-only.json` and retains the failed capture. Expect the full-run files described above after a complete pass.
+The independent comparison of the saved ordinary, serial, collective-forward, and collective-reverse cases passed on December 23, 2026.
+
+| Check | Result |
+| --- | --- |
+| Measured siblings | 4 |
+| Forward collective KV vs. serial PIC | Bitwise equal |
+| Maximum serial–collective logit difference | 0.0 |
+| Generated tokens, recovery masks, and forward/reverse ordering | Matched |
+| Maximum ordinary–serial logit difference | 1.921875 |
+| Full eight-case gate | Stopped on the mixed-partition token mismatch |
+
+The verified comparison covers the warmed all-gather round. Attributing the mixed-partition mismatch requires a serial PIC comparison with the same two warm and two cold requests in one batch.
+
+Use the saved capture to reproduce the independent comparison on the CPU inside the allocation. The command writes `comparison-only.json` alongside the failed capture.
 
 ```bash
 (
