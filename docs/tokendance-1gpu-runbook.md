@@ -2,41 +2,9 @@
 
 This branch runs the `knlp` LocalCPU shared-update experiment. One request seeds KV for shared prompt segments, and four related requests reuse those segments at different token positions. The GPU run compares serial recovery with collective recovery and checks the fallback cases. [Published harness](../third_party/checkouts/knlp/tools/reproduce/tokendance/README.md) · [TokenDance paper](https://arxiv.org/pdf/2604.03143)
 
-Use Steps 1–4 for the RTX A5000 on `gpu-grad-01`. Step 5 reproduces the published H100 profile on compatible hardware.
+Use Steps 1–4 for the RTX A5000 on `gpu-grad-01`. Start the allocation from the login node, then do the checkout, CPU check, build, and replay inside the allocation. Step 5 covers the published H100 profile.
 
-## 1. Check out the EvidenceStore branch
-
-Open a checkout of `evidence_store_2_tokendance_1gpu` on a filesystem accessible from your compute environment. If you already cloned the branch from GitHub, update it and verify the tracked sources from that checkout. The launchers recreate three detached local checkouts under `$work/sources` without fetching component repositories. [Source pins](../third_party/upstream/sources.tsv)
-
-```bash
-git branch --show-current
-git pull --ff-only
-bash scripts/tokendance_sources.sh verify
-```
-
-For a fresh checkout on the Slurm login node, clone the branch into your home directory so the GPU node can access it.
-
-```bash
-cd "$HOME"
-git clone --depth=1 --single-branch --no-tags \
-  --branch evidence_store_2_tokendance_1gpu \
-  https://github.com/Kibnelson/evidence_store_2.git evidence_store_2_tokendance_1gpu
-cd evidence_store_2_tokendance_1gpu
-bash scripts/tokendance_sources.sh verify
-```
-
-## 2. Validate the CPU trace
-
-Run from the checkout with Python 3.10 or newer and GNU Make. Set `work` to an absolute, writable directory outside the checkout. The CPU check can run on the login node or locally without a GPU allocation.
-
-```bash
-work="$HOME/es2-tokendance-cpu"
-bash scripts/tokendance_reference.sh cpu "$work"
-```
-
-The CPU result validates the exact five-request trace and its overlap oracle. Its `result.json` records `kind: synthetic_trace_only` and `executed_kv_reuse: false`.
-
-## 3. Allocate one RTX A5000 on gpu-grad-01
+## 1. Allocate one RTX A5000 on gpu-grad-01
 
 ### Open a login-node session
 
@@ -67,6 +35,40 @@ printf 'Host %s | job %s | CUDA_VISIBLE_DEVICES=%s\n' \
 nvidia-smi --query-gpu=name,memory.total,compute_cap,driver_version --format=csv
 ```
 
+## 2. Check out the EvidenceStore branch
+
+Run this step from the GPU shell. If you already cloned the branch into your home directory, open the existing checkout and verify the tracked sources. The launchers recreate independent detached checkouts of knlp, vLLM, and LMCache from this repository's Git objects. [Source pins](../third_party/upstream/sources.tsv)
+
+```bash
+test -n "${SLURM_JOB_ID:?Run inside the Slurm allocation}" &&
+  cd "$HOME/evidence_store_2_tokendance_1gpu" &&
+  git pull --ff-only &&
+  bash scripts/tokendance_sources.sh verify
+```
+
+For a fresh checkout, run this from the GPU shell.
+
+```bash
+test -n "${SLURM_JOB_ID:?Run inside the Slurm allocation}" &&
+  git clone --depth=1 --single-branch --no-tags \
+    --branch evidence_store_2_tokendance_1gpu \
+    https://github.com/Kibnelson/evidence_store_2.git "$HOME/evidence_store_2_tokendance_1gpu" &&
+  cd "$HOME/evidence_store_2_tokendance_1gpu" &&
+  bash scripts/tokendance_sources.sh verify
+```
+
+## 3. Validate the CPU trace inside the allocation
+
+The CPU check regenerates the published five-request synthetic trace, verifies its cache-overlap counts and file digests, and runs the upstream unit tests. It needs Python 3.10 or newer and GNU Make. The result records `kind: synthetic_trace_only` and `executed_kv_reuse: false`.
+
+```bash
+work="/home/slurm/llminference/$(id -un)/es2-tokendance-1gpu"
+test -n "${SLURM_JOB_ID:?Run inside the Slurm allocation}" &&
+  bash scripts/tokendance_reference.sh cpu "$work"
+```
+
+After `CPU reference passed`, continue to Step 4 in the same GPU shell.
+
 ## 4. Build and run TokenDance on the RTX A5000
 
 Run both commands inside the allocation. The build uses Git, GNU Make, Python 3, `uv`, a C++ compiler, and the libnuma development files available on the node. It installs the locked Python environment and a private CUDA 13.0.3 development toolkit under `$work/a5000`. It checks BF16 on the current card, records the exact memory PyTorch reports, builds LMCache for `sm_86`, and verifies the pinned vLLM wheel and model files.
@@ -93,11 +95,11 @@ The A5000 profile awaits its first full GPU qualification. A CPU trace pass veri
 
 ## 5. Published H100 profile
 
-Use the same checkout from Steps 1–2. You can reuse the optional login-node tmux setup in Step 3.
+Use the optional login-node tmux setup in Step 1, then request an H100 below. Run Steps 2 and 3 from the H100 allocation before preparing the pinned runtime.
 
 ### Request exactly one H100
 
-From the login shell, load Slurm and find a node and partition with an H100 that matches the published profile. The profile expects one visible `sm_90` GPU with 85,017,493,504 bytes reported by PyTorch. For the RTX A5000 use Steps 3–4.
+From the login shell, load Slurm and find a node and partition with an H100 that matches the published profile. The profile expects one visible `sm_90` GPU with 85,017,493,504 bytes reported by PyTorch. For the RTX A5000 use Steps 1–4.
 
 ```bash
 module load slurm
