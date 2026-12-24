@@ -93,7 +93,21 @@ The suite uses the published workload and numerical acceptance criteria. It deri
 
 The command prints the attempt directory. The run passes when all eight cases and the independent verifier complete. Review `capture/verified.json`, `capture/report.json`, and `capture/codec/codec.json`. On failure, the launcher prints the failing stage and its log path. Preflight errors appear in `capture/preflight.log`. The verifier requires bitwise serial and collective K/V agreement, zero maximum absolute logit difference, and passing fallback controls. The synchronized captures are for correctness.
 
-The A5000 profile awaits its first full GPU qualification. A CPU trace pass verifies the workload and does not establish GPU recovery.
+### Verified RTX A5000 result
+
+On December 23, 2026, one RTX A5000 on `gpu-grad-01` passed the full eight-case synthetic correctness suite at EvidenceStore commit `820f3a11`.
+
+| Check | Result |
+| --- | --- |
+| Shared-update requests checked | 4 |
+| Serial and collective KV | Bitwise equal |
+| Maximum serial–collective logit difference | 0.0 |
+| Forward/reverse ordering and fallback controls | Passed |
+| Maximum ordinary–serial logit difference | 0.58984375 in the separate recomputation diagnostic |
+
+The ordinary-versus-recovery output diagnostic passed. Its numerical diagnostic returned `false`. The qualified claim is single-GPU serial-versus-collective correctness for this synthetic workload.
+
+Cluster capture `/home/slurm/llminference/nbore/es2-tokendance-1gpu/results/a5000.2FK7la/capture`. The run reported SHA-256 `8596839b7f567317864b69d19d3e404f3a1e110878e1ffb5004730e93b7b2155` for `verified.json`.
 
 ## 5. Published H100 profile
 
