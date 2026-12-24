@@ -85,6 +85,14 @@ The `master_mirror` report shows dense and encoded bytes for the whole family, t
 
 The four dense caches total **24 MiB**. The codec keeps one full Master and 96 private token rows per Mirror. Even with zero shared differences and zero metadata, this layout can compress a single Mirror by at most **5.33×** and the whole four-cache family by at most **2.56×**. Figure 12's **11.2× and 17.5×** are per-Mirror ratios from a longer GenerativeAgents round with a different model and storage implementation. The offline measurement leaves the eight-case gate result in place. [TokenDance Figure 12](https://arxiv.org/html/2604.03143v1#S6.SS4)
 
+### Observed Smallville storage result
+
+On capture `a5000-generative-agents.6Nq1UM`, the first recovered member was both the reference Master and the selected Master. The four-member family used **17,498,112 payload bytes** (16.69 MiB) versus **25,165,824 dense bytes** (24 MiB). That is **1.44× compression** or **30.47% smaller** before the family header and framing.
+
+The reported Mirror for `agent-004` used **3,738,381 attributable bytes** versus **6,291,456 dense bytes**, or **1.68×**. Its payload was 1,179,648 bytes of dense private KV and 2,555,904 bytes of shared key replacements. Shared values matched the Master bitwise. All 13 aligned shared blocks contained changed keys. The codec aligned the shared content across offsets while preserving the captured, position-rotated keys.
+
+The comparison-only verifier also confirmed bitwise serial-versus-collective KV equality and a maximum logit difference of 0.0. Those are recovery checks. Master–Mirror describes storage across different requests within the recovered family.
+
 ## Regenerate the frozen inputs
 
 The run command uses the checked-in trace. To regenerate it from the public histories and compare the files, run this from the checkout after preparing the A5000 runtime.
