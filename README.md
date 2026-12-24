@@ -1,7 +1,7 @@
 # EvidenceStore TokenDance
 
-This branch packages the published TokenDance LocalCPU shared-update experiment for one GPU. It includes a CPU trace check, an RTX A5000 qualification for `gpu-grad-01`, and the published H100 profile. The GPU harness tests serial and collective KV recovery, numerical equivalence, and fallback behavior. [Single-GPU runbook](docs/tokendance-1gpu-runbook.md) · [TokenDance paper](https://arxiv.org/pdf/2604.03143)
+Run TokenDance on one RTX A5000 on `gpu-grad-01` with the frozen GenerativeAgents Smallville workload. The experiment compares serial and collective KV recovery and measures offline Master–Mirror storage from the saved tensors. [GenerativeAgents runbook](docs/tokendance-generative-agents-runbook.md) · [TokenDance paper](https://arxiv.org/pdf/2604.03143)
 
-The pinned knlp, vLLM, and LMCache trees are tracked here. The runbook creates independent local checkouts with detached HEADs at the original commits. The checkouts have their own Git objects and contain no upstream remotes. The scripts in this branch handle source staging and runtime setup. [Source provenance](third_party/UPSTREAM.md)
+EvidenceStore tracks the pinned knlp, vLLM, and LMCache source trees. The launcher recreates them as independent, detached checkouts with their own Git objects. [Source provenance](third_party/UPSTREAM.md) · [Workload provenance](workloads/tokendance-generative-agents/provenance.json)
 
-The eight-case synthetic correctness suite passed on one RTX A5000 on `gpu-grad-01`. The 1P+3D experiment is a subsequent step. [RTX A5000 result](docs/tokendance-1gpu-runbook.md#verified-rtx-a5000-result) · [GenerativeAgents workload runbook](docs/tokendance-generative-agents-runbook.md)
+The Smallville recovery comparison passed. The full eight-case replay stopped on a mixed-partition token mismatch. [Observed GenerativeAgents results](docs/tokendance-generative-agents-runbook.md#observed-generativeagents-results)
