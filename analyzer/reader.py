@@ -63,12 +63,19 @@ def mtrag_input_bindings(raw, rows, writers):
             and sha256(json.dumps(row["tokens"], separators=(",", ":")).encode("ascii")).hexdigest()
             == item.get("prompt_sha256")
         ]
-        bindings.append({
+        binding = {
             "round": item.get("round"), "response_id": item["response_id"],
             "decode_request": matching[0].get("req") if len(matching) == 1 else None,
             "status": "exact_response_id_and_prompt_tokens" if len(matching) == 1 else "unresolved",
-        })
-    return {"receipt": path.name, "fixture_sha256": receipt.get("fixture_sha256"), "bindings": bindings}
+        }
+        if "routing" in item:
+            binding["routing"] = item["routing"]
+        bindings.append(binding)
+    result = {"receipt": path.name, "fixture_sha256": receipt.get("fixture_sha256"), "bindings": bindings}
+    for key in ("routing_policy", "conversation_id"):
+        if key in receipt:
+            result[key] = receipt[key]
+    return result
 
 
 def load_run(raw):

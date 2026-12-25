@@ -11,6 +11,7 @@ import uuid
 from .analysis import acceptance_errors, analyze
 from .controls import REQUIREMENTS as CONTROL_REQUIREMENTS, check_control
 from .mp_phases import mp_memory_activity
+from .mtrag_routing import check_mtrag_routing
 from .reader import load_run, mtrag_input_bindings, read_object
 from .tensors import check_synthetic_samples, validate_samples
 from .transfer_payloads import check_payload_capture
@@ -69,6 +70,14 @@ def write_report(path, manifest, coverage, metrics, tensors, payload_capture, er
             f"| {row['req']} | {row['prompt_tokens']} | {row['longest_earlier_prefix']} | "
             f"{row['repeated_suffix_tokens']} | {row['shifted_suffix_tokens']} |"
         )
+    routing = metrics.get("mtrag_routing")
+    if routing:
+        decoders = ", ".join(row["decoder"] for row in routing["requests"])
+        lines += [
+            "", "## Observed decoder routing", "",
+            f"`{routing['policy']}` evidence is **{routing['status']}**.",
+            f"Decoder sequence is {decoders or 'unavailable'}.",
+        ]
     warm_probe = tensors.get("warm_probe")
     if warm_probe is not None:
         lines += [
@@ -132,6 +141,10 @@ def main():
         metrics, timelines = analyze(rows, coverage, args.min_match_tokens, manifest=manifest)
         metrics.update(mp_memory_activity(rows))
         metrics["mtrag_inputs"] = mtrag_input_bindings(raw, rows, coverage["writers"])
+        routing = check_mtrag_routing(manifest, metrics["mtrag_inputs"], timelines)
+        if routing is not None:
+            metrics["mtrag_routing"] = routing
+            coverage["fields"]["mtrag_decoder_routing"] = routing["status"]
         device_events = {"device_kv_pool", "kv_write", "kv_mutation", "kv_write_unobserved"}
         metrics["device_kv_records"] = [row for row in rows if row["event"] in device_events]
         coverage["fields"]["model_kv_write_completion"] = (
@@ -144,6 +157,8 @@ def main():
         if require_samples and "partial-nixl" not in handoff_requirements:
             handoff_requirements.append("partial-nixl")
         errors = acceptance_errors(manifest, coverage, metrics, timelines, handoff_requirements)
+        if routing is not None and handoff_requirements:
+            errors.extend(routing["errors"])
         if require_samples or manifest.get("tensor_sampling") is True:
             tensors["warm_probe"] = check_synthetic_samples(manifest, tensors, metrics, timelines)
             if require_samples:
