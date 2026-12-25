@@ -150,6 +150,64 @@ In `full` mode, P copies valid rows before publishing its blocks and each decode
 
 L2 writes and reads appear as the workload uses them. An L1 hit can satisfy an object without a filesystem read. Use the saved event receipts to establish the actual path for each read. The earlier shared-MP force-restore control on job `33343` is separate evidence for the filesystem path.
 
+## 6. Compare round robin and conversation affinity
+
+The routing campaign uses ten complete, original IBM MT-RAG conversations. Each high-shift conversation has a control with the same collection and turn count and a close prompt-token total. Both policies replay the same 39 high-shift turns and 39 control turns. [Frozen cohort and matching criteria](workloads/upstream_pd_mtrag_affinity.json.gz)
+
+| Pair | High-shift IBM rows | Control IBM rows | Turns each |
+| --- | --- | --- | ---: |
+| 1 | 510–518 | 540–548 | 9 |
+| 2 | 408–414 | 524–530 | 7 |
+| 3 | 131–136 | 504–509 | 6 |
+| 4 | 549–557 | 56–64 | 9 |
+| 5 | 85–92 | 185–192 | 8 |
+
+Each conversation starts fresh P, D0–D2, and LMCache processes. The first turn warms the cache for its subsequent turns. `round_robin` sends each turn through the router that serves all three decoders. `affinity` sends the first turn through that same router, then sends every later turn through a native PD router listener bound to the decoder that served the first turn. All listeners use the same P. The replay checks every returned decoder ID and the analyzer verifies the sequence against the native engine trace.
+
+Use the existing source runtime from build job `33347` on `gpu-grad-01`. If that allocation ended, request four GPUs in Step 1. Inside the new allocation, update the tracing tools and clone or update a separate launcher checkout.
+
+```bash
+(
+  set -euo pipefail
+  : "${SLURM_JOB_ID:?Run inside the four-GPU allocation}"
+  test "$(hostname -s)" = gpu-grad-01
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="$workspace/kv-tracing/runtime/33347"
+  launcher="$root/trace-launcher"
+  test -s "$root/runtime-ready"
+  GIT_LFS_SKIP_SMUDGE=1 git -C "$root/tracing" pull --ff-only
+  if [[ -d "$launcher/.git" ]]; then
+    git -C "$launcher" pull --ff-only
+  else
+    git clone --depth=1 --single-branch --no-tags \
+      --branch evidence_store_2_upstream_pd_mp_per_engine_blend_trace_test \
+      https://github.com/Kibnelson/evidence_store_2.git "$launcher"
+  fi
+)
+```
+
+Run the campaign from the GPU shell. `--routing both` replays both policies and `--cohort all` includes the controls. This runs high-shift round robin and affinity first, then the two control arms. To verify one conversation under both policies before running the cohort, append `--conversation 510` to the command. Rerun the full command afterward to continue the same campaign.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  : "${SLURM_JOB_ID:?Run inside the four-GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="$workspace/kv-tracing/runtime/33347"
+  launcher="$root/trace-launcher"
+  campaign="$workspace/kv-tracing/results/$SLURM_JOB_ID/mtrag-routing"
+  "$root/venv/bin/python" -B "$launcher/scripts/upstream_pd_mtrag_routing_campaign.py" \
+    "$workspace/common/manifest.json" "$root" "$root/tracing" "$campaign" \
+    "$workspace/kv-tracing/l2/$SLURM_JOB_ID/mtrag-routing" \
+    --routing both --cohort all
+)
+```
+
+The campaign computes a full P/D payload budget from each conversation's prompt-token count. Allow up to about 110 GiB for valid BF16 payloads across both policies, plus filesystem L2 and trace files. Each case saves its actual decoder sequence, exact NIXL bytes, linked shifted Blend applications, and historical row fingerprint matches. The campaign `README.md` links each passing result. Rerunning skips verified cases and creates a new attempt for a failed or interrupted case.
+
+Use the original campaign directory and L2 root with the same launcher, tracing, and runtime revisions to resume in a new allocation. The campaign measures the effect of the routing policy on native NIXL traffic, including ordinary prefix reuse. Historical row matches remain candidates until decoder residency is established. The affinity campaign still needs a live GPU validation.
+
 ## Retry with the existing build
 
 If a launcher or tracing update is available while the allocation is still open, keep the built source checkout at its recorded commit. Use a separate launcher checkout and update the tracing checkout. The launcher checks that its upstream source trees match the existing build.

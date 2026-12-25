@@ -31,6 +31,20 @@ case "$run_kind" in
   --trace-shared-mp) trace_case=shared-mp; decoders=1; mp_layout=shared ;;
   --trace-mtrag) trace_case=mtrag ;;
 esac
+routing="${ES2_PD_ROUTING:-round_robin}"
+mtrag_conversation="${ES2_PD_MTRAG_CONVERSATION:-}"
+case "$routing:$trace_case" in
+  round_robin:*|affinity:mtrag) ;;
+  *) printf 'Use ES2_PD_ROUTING=round_robin, or affinity with --trace-mtrag.\n' >&2; exit 2 ;;
+esac
+if [[ -n "$mtrag_conversation" && ( "$trace_case" != mtrag || ! "$mtrag_conversation" =~ ^[1-9][0-9]*$ ) ]]; then
+  printf 'Use ES2_PD_MTRAG_CONVERSATION with --trace-mtrag and a positive first source row.\n' >&2
+  exit 2
+fi
+if [[ "$routing" == affinity && -z "$mtrag_conversation" ]]; then
+  printf 'Affinity requires ES2_PD_MTRAG_CONVERSATION.\n' >&2
+  exit 2
+fi
 case "$run_kind:$conversations" in
   smoke:1|--trace-synthetic:1|--trace-shared-mp:1)
     max_context=2048
@@ -235,7 +249,32 @@ printf '%s\n' "$mode" > "$report/deployment.txt"
 cp -- "$root/build-receipt.json" "$root/build.log" "$root/packages.txt" "$report/"
 cp -- "$source_dir/third_party/upstream/sources.tsv" "$report/upstream-pins.tsv"
 cp -- "$manifest" "$report/manifest.json"
-cp -- "$launcher_dir/workloads/$cohort_file" "$report/cohort.json.gz"
+workload_receipt=
+if [[ -n "$mtrag_conversation" ]]; then
+  workload_receipt="$report/workload.json"
+  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_trace_test.py" \
+    --describe-conversation "$mtrag_conversation" > "$workload_receipt"
+  "$python" -B - "$workload_receipt" "$mtrag_conversation" "$max_context" "$nixl_payload" "$nixl_payload_max" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path, conversation, context, capture, budget = sys.argv[1:]
+workload = json.loads(Path(path).read_text())
+if workload["first_source_row"] != int(conversation):
+    raise SystemExit("The workload receipt does not identify the selected conversation")
+if workload["max_prompt_tokens"] + workload["max_output_tokens"] > int(context):
+    raise SystemExit(f"The selected conversation exceeds the {context}-token engine context")
+if capture == "1":
+    # Two endpoints, 36 layers, K and V, eight 128-value heads, and two bytes per BF16 value.
+    required = workload["prompt_tokens"] * 2 * 36 * 2 * 8 * 128 * 2
+    if required > int(budget):
+        raise SystemExit(f"Set ES2_KVTRACE_NIXL_PAYLOAD_MAX_BYTES to at least {required} for this conversation")
+PY
+  cp -- "$launcher_dir/workloads/upstream_pd_mtrag_affinity.json.gz" "$report/cohort.json.gz"
+else
+  cp -- "$launcher_dir/workloads/$cohort_file" "$report/cohort.json.gz"
+fi
 if [[ "$targeted_workload" == qa ]]; then
   "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_qa.py" "$report/cohort.json.gz"
 fi
@@ -279,7 +318,11 @@ if not visible <= built:
 PY
 
 base="${ES2_PD_PORT_BASE:-18780}"
-port_count=$((2 + 7 * worker_count))
+engine_port_count=$((2 + 7 * worker_count))
+port_count=$engine_port_count
+if [[ "$routing" == affinity ]]; then
+  port_count=$((engine_port_count + 2 * decoders))
+fi
 if ! [[ "$base" =~ ^[1-9][0-9]{0,4}$ ]] || (( base < 1024 || base + port_count > 65536 )); then
   printf 'ES2_PD_PORT_BASE must be an integer from 1024 through %s\n' "$((65536 - port_count))" >&2
   exit 1
@@ -323,7 +366,7 @@ if [[ -n "${ES2_KVTRACE_CHECKOUT:-}" ]]; then
   "$python" -B - "$report/capture-config.json" "$trace_case" "$decoders" "$model" "$revision" \
     "$gpu_memory" "$launcher_commit" "$project_commit" "$trace_commit" "$blend" \
     "$mp_layout" "$storage_mode" "${ES2_PD_BLEND_RECOMPUTE_RATIO:-0.15}" \
-    "$tensor_samples" "$nixl_payload" "$nixl_payload_max" <<'PY'
+    "$tensor_samples" "$nixl_payload" "$nixl_payload_max" "$routing" "$workload_receipt" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -331,10 +374,13 @@ from pathlib import Path
 (
     path, case, decoders, model, revision, gpu_memory, launcher, build, tracing,
     blend, mp_layout, storage, ratio, samples, payload, payload_max,
+    routing, workload_receipt,
 ) = sys.argv[1:]
 decoders = int(decoders)
 engines = ["prefill", *(f"decode{i}" for i in range(decoders))]
 servers = engines[:1] if mp_layout == "shared" else engines
+workload = json.loads(Path(workload_receipt).read_text()) if workload_receipt else None
+expected = 5 if case == "mtrag" else (3 if case == "shared-mp" and storage == "independent-l2" else 2)
 metadata = {
     "case": case, "mode": "capture", "blend": blend == "1",
     "tensor_sampling": samples == "1",
@@ -342,10 +388,10 @@ metadata = {
     "nixl_payload_max_bytes": int(payload_max) if payload == "1" else None,
     "gpu_write_capture": payload == "1",
     "blend_recompute_ratio": float(ratio) if blend == "1" else None,
-    "expected_request_count": 5 if case == "mtrag" else (3 if case == "shared-mp" and storage == "independent-l2" else 2),
+    "expected_request_count": workload["expected_request_count"] if workload else expected,
     "model": model, "model_revision": revision, "tokenizer_revision": revision,
     "launcher_commit": launcher, "build_commit": build, "tracing_commit": tracing,
-    "router": "vllm-router-0.1.17", "routing": "round_robin",
+    "router": "vllm-router-0.1.17", "routing": routing,
     "router_dispatch": "unsupported",
     "tensor_parallel_size": 1, "decoders": decoders, "kv_format": "BF16",
     "initial_state": "fresh_processes", "l1_size_gib_per_server": 2,
@@ -353,6 +399,8 @@ metadata = {
     "gpu_block_tokens": 16, "lmcache_chunk_tokens": 256,
     "expected_roles": engines + [f"lmcache-{actor}" for actor in servers],
 }
+if workload is not None:
+    metadata["mtrag_workload"] = workload
 Path(path).write_text(json.dumps(metadata, indent=2) + "\n")
 PY
   PYTHONPATH="$trace_checkout" "$python" -B -m collector init "$report/raw" \
@@ -586,16 +634,19 @@ for i in "${!worker_roles[@]}"; do
     > "$results/cache-$actor-status.json"
 done
 
-router_args=(--host 127.0.0.1 --port "$proxy_port"
-  --prometheus-host 127.0.0.1 --prometheus-port "$((base + 1))"
-  --vllm-pd-disaggregation --kv-connector nixl --policy round_robin
-  --intra-node-data-parallel-size 1 --disable-retries
-  --prefill "http://127.0.0.1:${api_ports[0]}")
-for port in "${api_ports[@]:1}"; do
-  router_args+=(--decode "http://127.0.0.1:$port")
-done
-launch_process router "$venv/bin/vllm-router" "${router_args[@]}"
-"$python" -B - "$last_pid" "$proxy_port" "$results" "$decoders" "${router_args[@]}" <<'PY'
+launch_router() {
+  local actor="$1" port="$2" metrics_port="$3" decode_port
+  shift 3
+  local -a args=(--host 127.0.0.1 --port "$port"
+    --prometheus-host 127.0.0.1 --prometheus-port "$metrics_port"
+    --vllm-pd-disaggregation --kv-connector nixl --policy round_robin
+    --intra-node-data-parallel-size 1 --disable-retries
+    --prefill "http://127.0.0.1:${api_ports[0]}")
+  for decode_port in "$@"; do
+    args+=(--decode "http://127.0.0.1:$decode_port")
+  done
+  launch_process "$actor" "$venv/bin/vllm-router" "${args[@]}"
+  "$python" -B - "$last_pid" "$port" "$results" "$actor" "$#" "${args[@]}" <<'PY'
 import json
 import os
 import sys
@@ -604,47 +655,78 @@ from importlib.metadata import version
 from pathlib import Path
 from urllib.request import ProxyHandler, build_opener
 
-pid, port, results, decoders, *args = sys.argv[1:]
+pid, port, results, actor, decoders, *args = sys.argv[1:]
 decoders = int(decoders)
 endpoint = f"http://127.0.0.1:{port}/readiness"
 expected = {"prefill": {"healthy": 1, "total": 1},
             "decode": {"healthy": decoders, "total": decoders}}
 http = build_opener(ProxyHandler({}))
 deadline = time.monotonic() + 900
-# The router can report HTTP 200 before all three decoders are available.
+# A successful response alone does not mean that all workers are available.
 while time.monotonic() < deadline:
     try:
         os.kill(int(pid), 0)
     except ProcessLookupError:
-        raise SystemExit(f"vllm-router exited before all workers were ready. See {results}/router.log")
+        raise SystemExit(f"vllm-router exited before all workers were ready. See {results}/{actor}.log")
     try:
         with http.open(endpoint, timeout=2) as response:
             readiness = json.load(response)
         if all(readiness.get(role) == counts for role, counts in expected.items()):
             receipt = {"implementation": "vllm-router", "version": version("vllm-router"),
                        "args": args, "readiness": readiness}
-            (Path(results) / "router.json").write_text(json.dumps(receipt, indent=2) + "\n")
+            (Path(results) / f"{actor}.json").write_text(json.dumps(receipt, indent=2) + "\n")
             break
     except (OSError, ValueError):
         pass
     time.sleep(2)
 else:
-    raise SystemExit(f"vllm-router timed out waiting for all workers. See {results}/router.log")
+    raise SystemExit(f"vllm-router timed out waiting for all workers. See {results}/{actor}.log")
 PY
+}
+launch_router router "$proxy_port" "$((base + 1))" "${api_ports[@]:1}"
+affinity_ports=()
+if [[ "$routing" == affinity ]]; then
+  # Each listener uses the same prefill and can dispatch only to its one decoder.
+  for ((i=0; i<decoders; i++)); do
+    port=$((base + engine_port_count + 2 * i))
+    affinity_ports+=("$port")
+    launch_router "router-decode$i" "$port" "$((port + 1))" "${api_ports[i+1]}"
+  done
+  "$python" -B - "$results/affinity-routes.json" "$proxy_port" "$decoders" \
+    "${api_ports[@]:1}" "${affinity_ports[@]}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+file, first_router, count, *values = sys.argv[1:]
+count = int(count)
+routes = {
+    f"decode{i}": {"decoder_port": int(decoder_port), "affinity_router_port": int(router_port)}
+    for i, (decoder_port, router_port) in enumerate(zip(values[:count], values[count:], strict=True))
+}
+receipt = {"round_robin_router_port": int(first_router), "decoders": routes}
+Path(file).write_text(json.dumps(receipt, indent=2) + "\n")
+PY
+fi
 if [[ "$trace_case" == shared-mp ]]; then
   "$python" -B "$launcher_dir/scripts/upstream_pd_mp_l2_probe.py" "$report/manifest.json" "$results" \
     --shared-mp --storage-mode "$storage_mode" --prefill-port "${api_ports[0]}" \
     --decoder-port "${api_ports[1]}" --prefill-cache-port "${cache_metrics_ports[0]}" \
     --decoder-cache-port "${cache_metrics_ports[1]}"
 elif [[ -n "$trace_case" ]]; then
-  trace_inputs=()
+  replay_args=(--phase "$trace_case" --output "$results/replay" --router-port "$proxy_port"
+    --prefill-cache-port "${cache_metrics_ports[0]}" --blend-events "$results/blend-events.jsonl")
   if [[ "$trace_case" == mtrag && -n "$trace_checkout" ]]; then
-    trace_inputs=(--trace-inputs "$report/raw/mtrag-inputs.json")
+    replay_args+=(--trace-inputs "$report/raw/mtrag-inputs.json")
   fi
-  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_trace_test.py" \
-    --phase "$trace_case" --output "$results/replay" --router-port "$proxy_port" \
-    --prefill-cache-port "${cache_metrics_ports[0]}" --blend-events "$results/blend-events.jsonl" \
-    "${trace_inputs[@]}"
+  if [[ -n "$mtrag_conversation" ]]; then
+    replay_args+=(--conversation "$mtrag_conversation" --route-policy "$routing")
+    for port in "${api_ports[@]:1}"; do replay_args+=(--decoder-port "$port"); done
+    if [[ "$routing" == affinity ]]; then
+      for port in "${affinity_ports[@]}"; do replay_args+=(--affinity-router-port "$port"); done
+    fi
+  fi
+  "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_trace_test.py" "${replay_args[@]}"
 elif [[ "$targeted" == 1 ]]; then
   case_mode=prefix
   if [[ "$blend" == 1 ]]; then case_mode=blend; fi
