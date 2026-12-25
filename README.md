@@ -33,6 +33,16 @@ The analyzer writes coverage, metrics, timelines, a tensor validation report, an
 
 Native LMCache records retain candidate hashes, completed lookup coverage, and evidenced storage events. Review `filesystem_operations` for per-key writes, skips, reads, and deletions, `mp_copy_phases` for the observed native transfer stages, and `device_kv_records` for observed model writes and invalidations. Userspace file bytes and native GPU copy stages have distinct accounting.
 
+## Publish a verified MT-RAG capture
+
+Run the publisher on a Slurm host that can read the completed capture and push to the EvidenceStore GitHub repository.
+
+```bash
+python3 -B scripts/publish_mtrag_trace.py "$capture"
+```
+
+Pass the `results.*` directory as `capture`. The publisher checks the analysis receipt and commits the reports, raw events, and replay receipts to `reports/upstream-pd/kv-tracing/<run>/` on this branch. The large BF16 payload files stay on Slurm. Each published report records their source directory and SHA-256 checksums for independent byte-level re-analysis.
+
 ## First adapter coverage
 
 The reviewed deployment pins vLLM `b24eda7127a9`, LMCache `bb3d7b6e935a`, and the EvidenceStore MP Blend connector and model. The adapters observe P and D engine inputs, native MP events, the private Blend session, scatter completion and model recomputation, NIXL publication and completed pull descriptors, and D scheduler readiness. The scheduler ledger tracks block allocation generations, sharing references, and hash-index changes. The install plan lists unsupported paths including outbound router legs, continuous device residency tracking, and physical filesystem traffic.
