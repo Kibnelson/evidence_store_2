@@ -58,8 +58,19 @@ case "$blend" in
 esac
 blend_probe="${ES2_PD_BLEND_PROBE:-0}"
 case "$trace_case:$blend:$storage_mode" in
-  :*|synthetic:*:memory|mtrag:1:memory|shared-mp:*:memory|shared-mp:*:independent-l2) ;;
-  *) printf 'Use memory for the synthetic/MT-RAG traces. MT-RAG requires Blend, and the shared MP control supports memory or independent-l2.\n' >&2; exit 2 ;;
+  :*|synthetic:*:memory|mtrag:1:memory|mtrag:1:independent-l2|shared-mp:*:memory|shared-mp:*:independent-l2) ;;
+  *) printf 'MT-RAG tracing requires Blend with memory or independent-l2.\n' >&2; exit 2 ;;
+esac
+nixl_payload="${ES2_KVTRACE_NIXL_PAYLOAD:-0}"
+nixl_payload_max="${ES2_KVTRACE_NIXL_PAYLOAD_MAX_BYTES:-2147483648}"
+case "$nixl_payload:$trace_case" in
+  0:*) ;;
+  1:mtrag)
+    if [[ -z "${ES2_KVTRACE_CHECKOUT:-}" || ! "$nixl_payload_max" =~ ^[1-9][0-9]{0,10}$ ]]; then
+      printf 'Full KV capture requires a tracing checkout and a positive byte budget.\n' >&2
+      exit 2
+    fi ;;
+  *) printf 'Full KV capture is available with --trace-mtrag.\n' >&2; exit 2 ;;
 esac
 if [[ -n "${ES2_KVTRACE_CHECKOUT:-}" && -z "$trace_case" ]]; then
   printf 'Select --trace-synthetic, --trace-mtrag, or --trace-shared-mp to enable capture.\n' >&2
@@ -231,7 +242,8 @@ fi
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$report/gpus.csv"
 
 unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT \
-  KVTRACE_DIR KVTRACE_ROLE KVTRACE_WORKER KVTRACE_PLAN KVTRACE_TENSOR_SAMPLES
+  KVTRACE_DIR KVTRACE_ROLE KVTRACE_WORKER KVTRACE_PLAN KVTRACE_TENSOR_SAMPLES \
+  KVTRACE_NIXL_PAYLOAD KVTRACE_NIXL_PAYLOAD_MAX_BYTES KVTRACE_GPU_WRITES
 export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 TMPDIR="$root/tmp"
 export HF_HOME="$common/huggingface" HF_HUB_CACHE="$common/huggingface/hub"
 export XDG_CACHE_HOME="$root/cache"
@@ -310,18 +322,25 @@ if [[ -n "${ES2_KVTRACE_CHECKOUT:-}" ]]; then
   trace_commit="$(git -C "$trace_checkout" rev-parse HEAD)"
   "$python" -B - "$report/capture-config.json" "$trace_case" "$decoders" "$model" "$revision" \
     "$gpu_memory" "$launcher_commit" "$project_commit" "$trace_commit" "$blend" \
-    "$mp_layout" "$storage_mode" "${ES2_PD_BLEND_RECOMPUTE_RATIO:-0.15}" "$tensor_samples" <<'PY'
+    "$mp_layout" "$storage_mode" "${ES2_PD_BLEND_RECOMPUTE_RATIO:-0.15}" \
+    "$tensor_samples" "$nixl_payload" "$nixl_payload_max" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-path, case, decoders, model, revision, gpu_memory, launcher, build, tracing, blend, mp_layout, storage, ratio, samples = sys.argv[1:]
+(
+    path, case, decoders, model, revision, gpu_memory, launcher, build, tracing,
+    blend, mp_layout, storage, ratio, samples, payload, payload_max,
+) = sys.argv[1:]
 decoders = int(decoders)
 engines = ["prefill", *(f"decode{i}" for i in range(decoders))]
 servers = engines[:1] if mp_layout == "shared" else engines
 metadata = {
     "case": case, "mode": "capture", "blend": blend == "1",
     "tensor_sampling": samples == "1",
+    "nixl_payload_capture": payload == "1",
+    "nixl_payload_max_bytes": int(payload_max) if payload == "1" else None,
+    "gpu_write_capture": payload == "1",
     "blend_recompute_ratio": float(ratio) if blend == "1" else None,
     "expected_request_count": 5 if case == "mtrag" else (3 if case == "shared-mp" and storage == "independent-l2" else 2),
     "model": model, "model_revision": revision, "tokenizer_revision": revision,
@@ -349,7 +368,7 @@ export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
 export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
 export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
 export VLLM_NO_USAGE_STATS="${VLLM_NO_USAGE_STATS:-1}"
-if [[ "$storage_mode" == independent-l2 && "$conversations" == 1 ]]; then
+if [[ "$storage_mode" == independent-l2 && "$conversations" == 1 && "$trace_case" != mtrag ]]; then
   # The direct proof resets P's GPU prefix cache after the measured replay.
   export VLLM_SERVER_DEV_MODE=1
 fi
@@ -419,12 +438,17 @@ launch_engine() {
     engine_args+=(--block-size 16 --dtype bfloat16)
     engine_env+=("VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS=20")
   fi
-  if [[ "$tensor_samples" == 1 ]]; then
+  if [[ "$tensor_samples" == 1 || "$nixl_payload" == 1 ]]; then
     engine_args+=(--distributed-executor-backend uni)
     if [[ "$actor" != prefill ]]; then
       engine_args+=(--no-async-scheduling --attention-backend FLASH_ATTN)
     fi
+  fi
+  if [[ "$tensor_samples" == 1 ]]; then
     engine_env+=("KVTRACE_TENSOR_SAMPLES=1")
+  fi
+  if [[ "$nixl_payload" == 1 ]]; then
+    engine_env+=("KVTRACE_NIXL_PAYLOAD=1" "KVTRACE_NIXL_PAYLOAD_MAX_BYTES=$nixl_payload_max" "KVTRACE_GPU_WRITES=1")
   fi
   trace_env "$actor" "$pythonpath"
   cache_config="{\"kv_connector\":\"$cache_connector\",\"kv_connector_module_path\":\"$cache_module\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.host\":\"grpc://127.0.0.1\",\"lmcache.mp.port\":$cache_port,\"lmcache.mp.use_vmm_api\":false,\"lmcache.mp.save_decode_cache\":false$cache_extra}}"
@@ -613,9 +637,14 @@ if [[ "$trace_case" == shared-mp ]]; then
     --decoder-port "${api_ports[1]}" --prefill-cache-port "${cache_metrics_ports[0]}" \
     --decoder-cache-port "${cache_metrics_ports[1]}"
 elif [[ -n "$trace_case" ]]; then
+  trace_inputs=()
+  if [[ "$trace_case" == mtrag && -n "$trace_checkout" ]]; then
+    trace_inputs=(--trace-inputs "$report/raw/mtrag-inputs.json")
+  fi
   "$python" -B "$launcher_dir/scripts/upstream_pd_mp_blend_trace_test.py" \
     --phase "$trace_case" --output "$results/replay" --router-port "$proxy_port" \
-    --prefill-cache-port "${cache_metrics_ports[0]}" --blend-events "$results/blend-events.jsonl"
+    --prefill-cache-port "${cache_metrics_ports[0]}" --blend-events "$results/blend-events.jsonl" \
+    "${trace_inputs[@]}"
 elif [[ "$targeted" == 1 ]]; then
   case_mode=prefix
   if [[ "$blend" == 1 ]]; then case_mode=blend; fi

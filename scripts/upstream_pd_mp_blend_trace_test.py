@@ -165,7 +165,10 @@ def main():
     parser.add_argument("--prefill-cache-port", type=int, required=True)
     parser.add_argument("--mtrag-fixture", type=Path, default=MTRAG_FIXTURE)
     parser.add_argument("--blend-events", type=Path, help="existing P Blend model trace path")
+    parser.add_argument("--trace-inputs", type=Path, help="save frozen MT-RAG API input receipts with the raw trace")
     args = parser.parse_args()
+    if args.trace_inputs is not None and args.phase != "mtrag":
+        parser.error("--trace-inputs applies only to an MT-RAG trace")
     try:
         fixture = load_mtrag(args.mtrag_fixture) if args.phase in {"mtrag", "both"} else None
         args.output.mkdir(parents=True, exist_ok=True)
@@ -182,6 +185,19 @@ def main():
                 "fixture_sha256": MTRAG_FIXTURE_SHA256,
                 **{key: fixture[key] for key in ("source", "conversation_id", "collection", "passage_counts")},
             })
+            if args.trace_inputs is not None:
+                served = json.loads(path.read_text())["requests"]
+                write_report(args.trace_inputs, {
+                    "fixture_sha256": MTRAG_FIXTURE_SHA256,
+                    "requests": [
+                        {
+                            "id": info["id"], "round": info["round"], "client_request_id": info["request_id"],
+                            "response_id": info["response_id"], "prompt_sha256": info["prompt_sha256"],
+                            "messages": row["messages"], "rendered_prompt": row["prompt_text"],
+                        }
+                        for row, info in zip(rows, served, strict=True)
+                    ],
+                })
             print(f"Wrote {path}", flush=True)
     except (IndexError, KeyError, OSError, TypeError, ValueError) as error:
         parser.exit(1, f"The trace replay stopped: {error}\n")
