@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Package the five pairs of original MT-RAG payloads from Slurm run 33348.
+
+Run with scripts/pack_33348 on McGill or use --payload-dir elsewhere.
+No network, GPU or external Python packages are needed. The input is read only.
+A new private output directory holds five ZIP files ready for manual upload.
+"""
+import argparse
+from hashlib import sha256
+import os
+from pathlib import Path
+import tempfile
+from zipfile import ZipFile, ZIP_STORED
+
+DEFAULT_DIR = Path(
+    "/home/slurm/llminference/nbore/es2-upstream-pd/kv-tracing/results/"
+    "33348/mtrag.full.yQzHAs/results.X8qAA1/raw/payloads"
+)
+# Report 7216c3f, run 33348-results.X8qAA1, analysis/nixl-payloads.json
+# and PAYLOAD_SHA256SUMS. Each tuple is (role, filename, bytes, SHA-256).
+PAIRS = {238: [('prefill', '030be82d644c44b09f2e9d9f8f475c0c.bf16', 76677120, '154a80a3d9d02329a07e2aa0e3688f8f953ca31abb33257b8c8599b14ffdd1fc'),
+       ('decoder', '7b27d4692476496581a29809660599bc.bf16', 76677120, '154a80a3d9d02329a07e2aa0e3688f8f953ca31abb33257b8c8599b14ffdd1fc')],
+ 239: [('prefill', '3f4fa7b5f3624a679f6f80595cdc5544.bf16', 84197376, 'd4c37ff19d80ecd80ed43c42ee9a53d0f8ce1e44feff947988a037978ca2e87f'),
+       ('decoder', '13c1785f8aba42e7a80969d2f4d2a464.bf16', 84197376, 'd4c37ff19d80ecd80ed43c42ee9a53d0f8ce1e44feff947988a037978ca2e87f')],
+ 240: [('prefill', '5f1dedc6b7b048b1a8f05b7643490c18.bf16', 108232704, '9fe2b428a7619adc3793e055f5d332616dc2b2972b73b00309da6d1a011e58e8'),
+       ('decoder', '1ebb974994b44d57859a2d5dd90609b9.bf16', 108232704, '9fe2b428a7619adc3793e055f5d332616dc2b2972b73b00309da6d1a011e58e8')],
+ 241: [('prefill', 'b13e9586341e4b6ca67dcc41d120d74c.bf16', 110444544, '3369302a35fca282a0bfc5095171c0250224f95a3b8801b3610282b0a038bded'),
+       ('decoder', '94d69c0f45e441d08de4322c730f67b5.bf16', 108085248, '5274ee67ee211975b7db147be79cba1c6e55d08e9f65d204c2ded22c0744d6b3')],
+ 242: [('prefill', 'efe731902acb41929d45f86d191e974a.bf16', 122241024, '01fc6e61ea34b980cb2ff7439b8e3b234bce8271720a91e4fb7a04d50cd7b6f1'),
+       ('decoder', '6430cae7826347db9792496faef06d4a.bf16', 119881728, '9759c947efeb76b2f32406dd347fb8692061841c1076f167b598b0ba51a9913e')]}
+CHUNK = 1024 * 1024
+
+
+def copy_and_hash(source, output=None):
+    digest = sha256()
+    size = 0
+    while True:
+        data = source.read(CHUNK)
+        if not data:
+            break
+        size += len(data)
+        digest.update(data)
+        if output is not None:
+            output.write(data)
+    return size, digest.hexdigest()
+
+
+def pack(inputs, parent, pairs):
+    inputs, parent = inputs.expanduser().resolve(), parent.expanduser().resolve()
+    if inputs == parent or inputs in parent.parents:
+        raise ValueError("Choose an output parent outside the payload directory.")
+    for turn, pair in pairs.items():
+        for role, name, size, digest in pair:
+            path = inputs / name
+            if not path.is_file() or path.is_symlink() or path.stat().st_size != size:
+                raise ValueError(f"Turn {turn}, {role} needs the original {name} ({size:,} bytes) in {inputs}")
+    parent.mkdir(parents=True, exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix="dagkv-33348-", dir=str(parent)))
+    print(f"Output directory  {out}", flush=True)
+    for turn, pair in pairs.items():
+        path = out / f"33348-turn-{turn}.zip"
+        partial = path.with_suffix(".partial")
+        try:
+            with ZipFile(partial, mode="x", compression=ZIP_STORED) as archive:
+                for role, name, size, digest in pair:
+                    with (inputs / name).open("rb") as src, archive.open("payloads/" + name, "w") as dst:
+                        observed = copy_and_hash(src, dst)
+                    if observed != (size, digest):
+                        raise ValueError(f"Turn {turn}, {role} failed the published SHA-256 check. Check the original capture.")
+            with ZipFile(partial) as archive:
+                for role, name, size, digest in pair:
+                    with archive.open("payloads/" + name) as src:
+                        if copy_and_hash(src) != (size, digest):
+                            raise ValueError(f"Archive verification failed for turn {turn}, {role}.")
+            partial.rename(path)
+        finally:
+            if partial.exists():
+                partial.unlink()
+        print(f"Verified  {path.name}  {path.stat().st_size/1024**2:.1f} MiB", flush=True)
+    print(f"Ready for manual upload. Select the five ZIP files in {out}")
+    return out
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--payload-dir", type=Path, default=DEFAULT_DIR, help="Directory with the 10 .bf16 files.")
+    parser.add_argument("--output-parent", type=Path, default=Path.home(), help="Parent of the new directory. Defaults to your home directory.")
+    args = parser.parse_args()
+    try:
+        pack(args.payload_dir, args.output_parent, PAIRS)
+    except (ValueError, OSError) as error:
+        parser.exit(1, f"Stopped. {error}\n")
