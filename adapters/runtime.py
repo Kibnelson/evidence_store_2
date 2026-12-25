@@ -9,7 +9,7 @@ import uuid
 from functools import wraps
 from pathlib import Path
 
-from adapters import patches, records
+from adapters import live_samples, patches, records
 from adapters.catalog import NIXL_MODULE, role_family
 
 
@@ -111,6 +111,7 @@ def cache_block_indexed(pool, block, request, group, start, end, key):
         records.emit("scheduler_indexed_span", stream="placements", req=request.request_id,
                      slot=slot, group=group, span=[start, end], key_with_group=records.normalize(key),
                      scope="scheduler_prefix_index")
+        live_samples.indexed_span(pool, block, request, group, start, end, key, slot)
 
 
 def attach(module):
@@ -122,9 +123,21 @@ def attach(module):
         def preprocess(engine, request):
             result = original(engine, request)
             records.engine_input(request, result[0])
+            live_samples.engine_input(engine, result[0])
             return result
 
         module.EngineCore.preprocess_add_request = preprocess
+    elif name == NIXL_MODULE + "connector" and live_samples.enabled():
+        original = module.NixlPullConnector.register_kv_caches
+
+        @wraps(original)
+        def register_caches(connector, kv_caches):
+            original(connector, kv_caches)
+            live_samples.register_worker(connector.connector_worker)
+
+        module.NixlPullConnector.register_kv_caches = register_caches
+    elif name == NIXL_MODULE + "connector":
+        return
     elif name == NIXL_MODULE + "pull_scheduler":
         original_finish = module.NixlPullConnectorScheduler.request_finished
         original_allocate = module.NixlPullConnectorScheduler.update_state_after_alloc
@@ -133,6 +146,7 @@ def attach(module):
         def finish(scheduler, request, block_ids):
             previous = scheduler._reqs_need_recv.get(request.request_id)
             result = original_finish(scheduler, request, block_ids)
+            live_samples.prefill_target(scheduler, request, result[1], result[0])
             records.nixl_publish(request, result[1])
             entry = scheduler._reqs_need_recv.get(request.request_id)
             if entry is not previous:
@@ -279,6 +293,7 @@ class VerifiedLoader(importlib.abc.Loader):
         if method == "overlay":
             module.__dict__["_kvtrace"] = records
             module.__dict__["_kvtrace_runtime"] = sys.modules[__name__]
+            module.__dict__["_kvtrace_live"] = live_samples
         exec(code, module.__dict__)
         if method != "overlay":
             try:

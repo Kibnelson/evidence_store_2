@@ -198,6 +198,18 @@ def transform(module, source):
         )
         source = replace_once(
             source,
+            "            # Begin async xfer.\n            self.nixl_wrapper.transfer(handle)\n",
+            "            kvtrace_operation = None\n"
+            "            if _kvtrace_live.enabled():\n"
+            "                kvtrace_operation = _kvtrace.nixl_operation_id()\n"
+            "                _kvtrace_live.before_read(\n"
+            "                    self, request_id, remote_request_id, local_block_ids, remote_block_ids,\n"
+            "                    region_indexed=by_region, operation=kvtrace_operation,\n"
+            "                )\n"
+            "            # Begin async xfer.\n            self.nixl_wrapper.transfer(handle)\n",
+        )
+        source = replace_once(
+            source,
             "            # Use handle to check completion in future step().",
             "            _kvtrace.nixl_submission(\n"
             "                self, handle, request_id, remote_request_id,\n"
@@ -206,6 +218,7 @@ def transform(module, source):
             "                remote_registration_generation=kvtrace_remote_generation,\n"
             "                remote_engine_id=dst_engine_id, local_dlist=local_xfer_side_handle,\n"
             "                remote_dlist=remote_xfer_side_handle,\n"
+            "                operation=kvtrace_operation,\n"
             "                geometry=_kvtrace.nixl_geometry(\n"
             "                    self, remote_info, pairs, read_spec, remote_region_num_blocks, block_size_ratio,\n"
             "                ),\n"
@@ -244,6 +257,13 @@ def transform(module, source):
             '                self._read_blocks_mixed(',
         )
     if module == NIXL_MODULE + "base_worker":
+        source = replace_once(
+            source,
+            "        self._cleanup_remote_engines()\n        return KVConnectorTransferResults(\n",
+            "        self._cleanup_remote_engines()\n"
+            "        _kvtrace_live.after_receive(self, done_recving, failed_recv_reqs)\n"
+            "        return KVConnectorTransferResults(\n",
+        )
         source = replace_once(
             source,
             '        # NIXL_INIT_AGENT to be used for preparations of local descs.\n'

@@ -160,12 +160,16 @@ def nixl_geometry(worker, remote_info, pairs, read_spec, region_num_blocks, bloc
     }
 
 
+def nixl_operation_id():
+    return f"nixl-{_INSTANCE}-{os.getpid()}-{next(_OPERATION_IDS)}"
+
+
 @best_effort
 def nixl_submission(worker, handle, req, remote, local_blocks, remote_blocks,
                     remote_rank, local_descriptor_ids, remote_descriptor_ids, *,
                     remote_registration_generation=None, remote_engine_id=None,
-                    local_dlist=None, remote_dlist=None, geometry=None):
-    operation = f"nixl-{_INSTANCE}-{os.getpid()}-{next(_OPERATION_IDS)}"
+                    local_dlist=None, remote_dlist=None, geometry=None, operation=None):
+    operation = operation or nixl_operation_id()
     _PENDING_READS[os.getpid(), id(worker), handle] = operation
     local_ids = [int(descriptor) for descriptor in local_descriptor_ids]
     remote_ids = [int(descriptor) for descriptor in remote_descriptor_ids]

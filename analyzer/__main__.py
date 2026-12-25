@@ -11,7 +11,7 @@ import uuid
 from .analysis import acceptance_errors, analyze
 from .controls import REQUIREMENTS as CONTROL_REQUIREMENTS, check_control
 from .reader import load_run, read_object
-from .tensors import validate_samples
+from .tensors import check_synthetic_samples, validate_samples
 
 
 def write_json(path, value):
@@ -61,6 +61,21 @@ def write_report(path, manifest, coverage, metrics, tensors, errors):
             f"| {row['req']} | {row['prompt_tokens']} | {row['longest_earlier_prefix']} | "
             f"{row['repeated_suffix_tokens']} | {row['shifted_suffix_tokens']} |"
         )
+    warm_probe = tensors.get("warm_probe")
+    if warm_probe is not None:
+        lines += [
+            "", "## Layer 0 K/V warm validation", "",
+            f"Validation status is **{warm_probe['state']}**. The sample covers P target and D after "
+            "`[264, 272)` and the prior D range `[256, 264)`.", "",
+            "| Component | D before equal / tested | D after equal / tested |",
+            "| --- | ---: | ---: |",
+        ]
+        for component, comparisons in warm_probe["components"].items():
+            cells = [
+                f"{item['byte_equal_rows']} / {item['tested_rows']}" if item["state"] == "compared" else "Unknown"
+                for item in (comparisons["before"], comparisons["after"])
+            ]
+            lines.append(f"| {component} | {cells[0]} | {cells[1]} |")
     lines += [
         "", "[Metrics and exact ranges](metrics.json) · [Request timelines](timelines.jsonl) · "
         "[Trace coverage](coverage.json) · [Tensor validation](tensor-validation.json)",
@@ -77,7 +92,7 @@ def main():
     parser.add_argument("--min-match-tokens", type=int, default=16)
     parser.add_argument(
         "--require", action="append",
-        choices=("trace", "partial-nixl", "blend", *sorted(CONTROL_REQUIREMENTS)), default=[],
+        choices=("trace", "partial-nixl", "blend", "kv-samples", *sorted(CONTROL_REQUIREMENTS)), default=[],
     )
     parser.add_argument("--probe-receipt", type=Path, help="Serving receipt for direct shared-MP controls")
     args = parser.parse_args()
@@ -96,7 +111,14 @@ def main():
         manifest, digest, rows, coverage = load_run(raw)
         metrics, timelines = analyze(rows, coverage, args.min_match_tokens, manifest=manifest)
         tensors = validate_samples(raw, rows, coverage)
+        require_samples = "kv-samples" in handoff_requirements
+        if require_samples and "partial-nixl" not in handoff_requirements:
+            handoff_requirements.append("partial-nixl")
         errors = acceptance_errors(manifest, coverage, metrics, timelines, handoff_requirements)
+        if require_samples or manifest.get("tensor_sampling") is True:
+            tensors["warm_probe"] = check_synthetic_samples(manifest, tensors, metrics, timelines)
+            if require_samples:
+                errors.extend(tensors["warm_probe"]["failures"])
         receipt_digest = None
         if control_requirements:
             receipt = read_object(args.probe_receipt) if args.probe_receipt else None
