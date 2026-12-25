@@ -402,8 +402,19 @@ def verify_operation_geometry(row, block_size, source, destination):
                for offset in range(0, len(lengths), len(source)))
     ):
         return "descriptor_byte_geometry_missing_or_inconsistent"
-    if row["telemetry_descriptor_count"] != len(local) or row["bytes"] != sum(lengths):
+    if row["bytes"] != descriptors["payload_bytes"]:
         return "completed_telemetry_disagrees_with_descriptors"
+    # NIXL 1.5.2 makeXferReq can merge consecutive pairs within dense
+    # prepared strides. A discontinuity or length change must start a new
+    # descriptor. The trace does not carry the backend's stride boundaries.
+    minimum = 1 + sum(
+        local[i] != local[i - 1] + 1 or remote[i] != remote[i - 1] + 1 or lengths[i] != lengths[i - 1]
+        for i in range(1, len(local))
+    )
+    descriptors["prepared_count_bounds"] = [minimum, len(local)]
+    count = row["telemetry_descriptor_count"]
+    if not is_count(count) or not minimum <= count <= len(local):
+        return "completed_telemetry_descriptor_count_outside_merge_bounds"
     return None
 
 

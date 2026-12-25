@@ -27,7 +27,9 @@ Use `--require partial-nixl --require blend` for the Blend-on A4-derived synthet
 
 Use `--require mp-restore` for the direct shared-memory restore and `--require filesystem-restore --require metadata-touch` for the filesystem control. Pass the matching serving receipt with `--probe-receipt`. These checks join exact engine input tokens to the same native MP object hashes for the seed and decoder. A matched transfer start, copied-object geometry, and GPU completion establish the restore. For the pinned Qwen BF16 control, two 256-token objects total 72 MiB. The filesystem gate reconciles a full accepted read for each object and records short or failed reads separately. The metadata-only gate checks every warm request session for payload reads, GPU restores, and Blend scatter.
 
-The analyzer writes coverage, metrics, timelines, a tensor validation report, and an analysis receipt outside the raw capture. Native LMCache records retain candidate hashes, completed lookup coverage, and evidenced storage events. The report distinguishes a cache access from a data copy.
+The analyzer writes coverage, metrics, timelines, a tensor validation report, and an analysis receipt outside the raw capture. NIXL 1.5.2 reports the prepared descriptor count after merging adjacent pairs. The analyzer retains that count alongside the original ordered pairs, checks the possible merge bounds, and reconciles completion bytes exactly. [NIXL 1.5.2 transfer preparation](https://github.com/ai-dynamo/nixl/blob/v1.5.2/src/core/nixl_agent.cpp#L739-L812)
+
+Native LMCache records retain candidate hashes, completed lookup coverage, and evidenced storage events. The report distinguishes a cache access from a data copy.
 
 ## First adapter coverage
 

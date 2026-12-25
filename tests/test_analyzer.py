@@ -31,7 +31,7 @@ class Fixture:
             "src": src, "seq": seq, "ns": sum(self.count.values()), "event": event, **values,
         })
 
-    def populate(self, prompts=(R1, R2), *, all_cold=False, prefill_recompute_tail=False):
+    def populate(self, prompts=(R1, R2), *, all_cold=False, prefill_recompute_tail=False, regions=2):
         for turn, tokens in enumerate(prompts, 1):
             prefill, decode, remote = f"p{turn}", f"d{turn}", f"remote{turn}"
             prompt_length = len(tokens)
@@ -54,7 +54,7 @@ class Fixture:
                       remote_tp_size=1, remote_pp_size=1, remote_dcp_size=1,
                       remote_registration_generation=turn, remote_engine_id="prefill-engine",
                       block_id_space="scheduler_logical")
-            self.transfer(turn, f"copy{turn}", fetched)
+            self.transfer(turn, f"copy{turn}", fetched, regions=regions)
             computed = min(covered, prompt_length - 1)
             self.emit("d", "ready", req=decode, kind="scheduler", computed_tokens_before_ready=covered,
                       computed_tokens=computed, recomputed_tail_tokens=covered - computed,
@@ -62,10 +62,10 @@ class Fixture:
                       recompute_reason="last_token_recompute" if computed < covered else None,
                       prompt_tokens=prompt_length, request_tokens=prompt_length)
 
-    def transfer(self, turn, op, fetched, *, destination=None, decode=None):
+    def transfer(self, turn, op, fetched, *, destination=None, decode=None, regions=2):
         decode = decode or f"d{turn}"
         destination = destination if destination is not None else [block + 64 for block in fetched]
-        descriptor_count = 2 * len(fetched)
+        descriptor_count = regions * len(fetched)
         self.emit("d", "submit", req=decode, op=op, path="NIXL", remote=f"remote{turn}",
                   remote_blocks=[fetched], local_blocks=[destination], descriptor_count=descriptor_count,
                   remote_rank=0, local_rank=0, remote_registration_generation=turn,
@@ -74,13 +74,14 @@ class Fixture:
                   local_physical_blocks_per_logical=1, remote_physical_blocks_per_logical=1,
                   block_ids_by_region=False, layout_has_mamba=False, block_size_ratio=1,
                   tp_ratio=1, local_dcp_size=1, remote_dcp_size=1, block_id_space="worker_kernel",
-                  local_region_ids=[0, 1], remote_region_ids=[0, 1], region_groups=[0, 0],
-                  local_region_num_blocks=[384, 384], remote_region_num_blocks=[256, 256])
+                  local_region_ids=list(range(regions)), remote_region_ids=list(range(regions)),
+                  region_groups=[0] * regions,
+                  local_region_num_blocks=[384] * regions, remote_region_num_blocks=[256] * regions)
         self.emit("d", "descriptor", "descriptors", op=op,
-                  local_descriptor_ids=[*destination, *(384 + block for block in destination)],
-                  remote_descriptor_ids=[*fetched, *(256 + block for block in fetched)],
-                  local_descriptor_bytes=[BLOCK_BYTES // 2] * descriptor_count,
-                  remote_descriptor_bytes=[BLOCK_BYTES // 2] * descriptor_count,
+                  local_descriptor_ids=[384 * region + block for region in range(regions) for block in destination],
+                  remote_descriptor_ids=[256 * region + block for region in range(regions) for block in fetched],
+                  local_descriptor_bytes=[BLOCK_BYTES // regions] * descriptor_count,
+                  remote_descriptor_bytes=[BLOCK_BYTES // regions] * descriptor_count,
                   payload_bytes=BLOCK_BYTES * len(fetched))
         self.emit("d", "done", req=decode, op=op, ok=True, descriptor_count=descriptor_count,
                   bytes=BLOCK_BYTES * len(fetched), basis="telemetry")
@@ -169,6 +170,33 @@ class AnalyzerTests(unittest.TestCase):
         self.assertTrue(metrics["nixl"]["requests"][1]["partial_native_blocks"])
         self.assertEqual(acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]), [])
 
+    def test_live_nixl_merged_descriptor_counts_reconcile_exact_bytes(self):
+        self.fixture = Fixture(self.path / "raw")
+        self.fixture.populate(regions=36)
+        for row in self.fixture.files["d", "events"]:
+            if row["event"] == "done":
+                row["descriptor_count"] = 36
+        manifest, coverage, metrics, timelines = self.results()
+        transfers = metrics["nixl"]["transfers"]
+        self.assertEqual([row["descriptors"]["pairs"] for row in transfers], [1728, 1152])
+        self.assertEqual([row["descriptors"]["prepared_count_bounds"] for row in transfers],
+                         [[36, 1728], [36, 1152]])
+        self.assertEqual([row["nixl_handoff"]["payload_bytes"] for row in timelines],
+                         [108 * 1024**2, 72 * 1024**2])
+        self.assertEqual(metrics["nixl"]["exact_completed_payload_bytes"], 180 * 1024**2)
+        self.assertEqual(acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]), [])
+
+        writer_path = self.fixture.raw / "health" / "d.json"
+        writer = json.loads(writer_path.read_text())
+        writer.update(closed=False, seq=0)
+        writer_path.write_text(json.dumps(writer))
+        manifest, _, rows, coverage = load_run(self.fixture.raw)
+        metrics, timelines = analyze(rows, coverage, 16, manifest=manifest)
+        nixl = metrics["nixl"]
+        self.assertEqual(nixl["operation_accounting"]["reconciled_request_payload_subtotal_bytes"], 180 * 1024**2)
+        self.assertIsNone(nixl["exact_completed_payload_bytes"])
+        self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]))
+
     def test_cold_seed_cannot_pass_with_one_received_block(self):
         self.fixture.remove_transfer("copy1")
         self.fixture.transfer(1, "copy1", [0])
@@ -227,16 +255,19 @@ class AnalyzerTests(unittest.TestCase):
                 self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]))
 
     def test_completion_bytes_and_descriptor_count_must_match_positive_geometry(self):
-        for field, value in (("bytes", 0), ("descriptor_count", 1)):
-            with self.subTest(field=field):
-                self.fixture = Fixture(self.path / field)
+        for field, value, reason in (
+            ("bytes", 0, "completed_telemetry_disagrees_with_descriptors"),
+            ("descriptor_count", 1, "completed_telemetry_descriptor_count_outside_merge_bounds"),
+            ("descriptor_count", 65, "completed_telemetry_descriptor_count_outside_merge_bounds"),
+        ):
+            with self.subTest(field=field, value=value):
+                self.fixture = Fixture(self.path / f"{field}-{value}")
                 self.fixture.populate()
                 done = next(row for row in self.fixture.files["d", "events"]
                             if row.get("op") == "copy2" and row["event"] == "done")
                 done[field] = value
                 manifest, coverage, metrics, timelines = self.results()
-                self.assertEqual(metrics["nixl"]["requests"][1]["accounting_reason"],
-                                 "completed_telemetry_disagrees_with_descriptors")
+                self.assertEqual(metrics["nixl"]["requests"][1]["accounting_reason"], reason)
                 self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
                 self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["partial-nixl"]))
 
