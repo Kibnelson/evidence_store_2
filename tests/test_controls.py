@@ -19,7 +19,7 @@ class ControlTests(unittest.TestCase):
         salt = "fixture-salt"
         self.salt = hashlib.sha256(salt.encode()).hexdigest()
         self.keys = [{"chunk_hash_hex": value, "cache_salt": self.salt, "model_name": QWEN_MODEL,
-                      "kv_rank": 0, "object_group_id": 0, "tags": {}}
+                      "kv_rank": 16_777_472, "object_group_id": 0, "tags": {"revision": QWEN_REVISION}}
                      for value in ("abcd", "cdef")]
         self.manifest = {
             "case": "shared-mp", "mp_layout": "shared", "run": "control", "storage": "independent-l2",
@@ -133,15 +133,42 @@ class ControlTests(unittest.TestCase):
             self.assertIn("complete P, D0", result.stderr)
             self.assertTrue((report / "analysis.json").is_file())
 
-    def test_l1_control_requires_native_gpu_restore_on_decoder(self):
+    def use_memory_control(self):
         self.manifest["storage"] = self.receipt["storage_mode"] = "memory"
         self.receipt["l1_chunks_stored"] = 2
         self.metrics["storage_records"][0]["tier"] = "L1"
         for outcome in self.metrics["cache_lookup_records"][0]["key_outcomes"]:
             outcome["source_tier"] = "L1"
+
+    def test_l1_control_requires_native_gpu_restore_on_decoder(self):
+        self.use_memory_control()
         self.assertEqual(self.validate("mp-restore")[0], [])
         self.native("mp.retrieve.end")["sid"] = "wrong-decoder"
         self.assertTrue(self.validate("mp-restore")[0])
+
+    def test_shared_mp_controls_reject_incompatible_packed_ranks(self):
+        for requirements in (("filesystem-restore", "metadata-touch"), ("mp-restore",)):
+            if requirements == ("mp-restore",):
+                self.use_memory_control()
+            for rank in (0, 0x02_00_02_00):
+                with self.subTest(requirements=requirements, rank=rank):
+                    for key in self.keys:
+                        key["kv_rank"] = rank
+                    errors, evidence = self.validate(*requirements)
+                    self.assertTrue(errors)
+                    self.assertEqual(evidence["gpu_restores"], [])
+
+    def test_shared_mp_controls_require_even_consistently_tagged_keys_to_match_revision(self):
+        for requirements in (("filesystem-restore", "metadata-touch"), ("mp-restore",)):
+            if requirements == ("mp-restore",):
+                self.use_memory_control()
+            for tags in ({}, {"revision": "b" * 40}):
+                with self.subTest(requirements=requirements, tags=tags):
+                    for key in self.keys:
+                        key["tags"] = tags
+                    errors, evidence = self.validate(*requirements)
+                    self.assertTrue(errors)
+                    self.assertEqual(evidence["gpu_restores"], [])
 
     def test_unrelated_task_and_generic_access_do_not_satisfy_checks(self):
         next(row for row in self.rows if row["event"] == "read")["adapter_task"] = "other-task"

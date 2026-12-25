@@ -7,6 +7,8 @@ from .analysis import reference
 QWEN_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 QWEN_REVISION = "cdbee75f17c01a7cc42f958dc650907174af0554"
 QWEN_BYTES_PER_TOKEN = 36 * 8 * 128 * 2 * 2
+# LMCache packs world size, global rank, local world size, and local rank.
+SINGLE_WORKER_KV_RANK = 0x01_00_01_00
 
 
 def _count(value):
@@ -26,9 +28,9 @@ def object_geometry(manifest):
 def object_key(key, salt):
     return (
         isinstance(key, dict) and key.get("model_name") == QWEN_MODEL and key.get("cache_salt") == salt
-        and key.get("kv_rank") == 0 and key.get("object_group_id") == 0
+        and key.get("kv_rank") == SINGLE_WORKER_KV_RANK and key.get("object_group_id") == 0
         and isinstance(key.get("chunk_hash_hex"), str) and bool(key["chunk_hash_hex"])
-        and isinstance(key.get("tags"), dict)
+        and isinstance(key.get("tags"), dict) and key["tags"].get("revision") == QWEN_REVISION
     )
 
 
