@@ -27,11 +27,14 @@ class TransferPayloadTest(unittest.TestCase):
         self.placements = []
         self.add_operation(1, 7, 8)
 
-    def add_operation(self, turn, p_block, d_block):
-        remote, op = f"remote{turn}", f"op{turn}"
-        publish = {"src": "p", "seq": 4 * turn + 1}
-        done = {"src": "d", "seq": 4 * turn + 1}
-        ready = {"src": "d", "seq": 4 * turn + 3}
+    def add_operation(self, turn, p_block, d_block, *, publication_turn=None, decoder="d"):
+        prefill_turn = turn if publication_turn is None else publication_turn
+        remote, op = f"remote{prefill_turn}", f"op{turn}"
+        publish = {"src": "p", "seq": 10 * prefill_turn + 4}
+        submitted = {"src": decoder, "seq": 10 * turn + 2}
+        done = {"src": decoder, "seq": 10 * turn + 4}
+        ready = {"src": decoder, "seq": 10 * turn + 8}
+        self.coverage["writers"].setdefault(decoder, {"complete": True})
         publication_bytes, receive_bytes = bytearray(), bytearray()
         for layer in LAYERS:
             for component in COMPONENTS:
@@ -39,23 +42,31 @@ class TransferPayloadTest(unittest.TestCase):
                 second_block = bytes([layer + (1 if component == "V" else 2)]) * (2 * ROW_BYTES)
                 publication_bytes.extend(first_block + second_block)
                 receive_bytes.extend(second_block)
-        self.sample(PUBLISH, "p", f"prefill{turn}", remote, None, publish["seq"] - 1,
-                    [p_block - 1, p_block], [p_block - 1, p_block], [0, 1], [16, 2], publication_bytes)
-        self.sample(RECEIVE, "d", f"decode{turn}", remote, op, done["seq"] + 1,
+        if publication_turn is None:
+            self.assign("p", publish["seq"] - 3, p_block - 1)
+            self.assign("p", publish["seq"] - 2, p_block)
+            self.sample(PUBLISH, "p", f"prefill{prefill_turn}", remote, None, publish["seq"] - 1,
+                        [p_block - 1, p_block], [p_block - 1, p_block], [0, 1], [16, 2], publication_bytes)
+        self.assign(decoder, submitted["seq"] - 1, d_block)
+        self.sample(RECEIVE, decoder, f"decode{turn}", remote, op, done["seq"] + 2,
                     [d_block], [p_block], [1], [2], receive_bytes)
         self.transfers.append({
-            "op": op, "remote": remote, "decoder_actor": {"role": "decode0", "worker": "decode0"},
+            "op": op, "remote": remote, "decoder_actor": {"role": decoder, "worker": decoder},
             "delivery": "completed", "bytes": len(LAYERS) * len(COMPONENTS) * BLOCK_TOKENS * ROW_BYTES,
             "local_blocks": [[d_block]], "remote_blocks": [[p_block]],
-            "published": publish, "completed": done, "submitted": {"src": "d", "seq": 4 * turn},
+            "published": publish, "completed": done, "submitted": submitted,
         })
         self.timelines.append({
-            "operations": [op], "prefill_req": f"prefill{turn}", "decode_req": f"decode{turn}",
+            "operations": [op], "prefill_req": f"prefill{prefill_turn}", "decode_req": f"decode{turn}",
             "nixl_handoff": {
                 "published_block_groups": [[p_block - 1, p_block]], "published_tokens": 18,
                 "prompt_accounting": {"scheduler_ready": ready},
             },
         })
+
+    def assign(self, src, seq, block, generation=1):
+        self.placements.append({"event": "assign", "evidence": {"src": src, "seq": seq},
+                                "slot": [src, block, generation]})
 
     def sample(self, stage, src, req, remote, op, seq, blocks, source, ordinals, counts, data):
         name = f"payloads/{req}.bf16"
@@ -92,7 +103,7 @@ class TransferPayloadTest(unittest.TestCase):
 
     def test_reassignment_invalidates_an_earlier_identical_row(self):
         self.add_operation(2, 9, 10)
-        self.placements.append({"event": "assign", "evidence": {"src": "d", "seq": 7}, "slot": ["d", 8, 2]})
+        self.assign("d", 17, 8, 2)
         report, errors = self.check()
         self.assertEqual(errors, [])
         match = report["operations"][1]["received_rows"][0]["earlier_fingerprint_match"]
@@ -109,6 +120,24 @@ class TransferPayloadTest(unittest.TestCase):
             {"layer": 0, "component": "V", "published_block_ordinal": 1, "rows": [17]},
         ])
 
+    def test_requires_sample_generation_to_match_a_native_assignment(self):
+        self.rows[0]["slots"][0][2] = 99
+        report, errors = self.check()
+        self.assertEqual(report["operations"], [])
+        self.assertIn("lacks a current native assignment", errors[0])
+        self.rows[0]["slots"][0][2] = 1
+        self.placements[-1]["evidence"]["src"] = "other"
+        report, errors = self.check()
+        self.assertEqual(report["operations"], [])
+        self.assertIn("lacks a current native assignment", errors[0])
+
+    def test_refuses_a_generation_reassigned_between_submit_and_capture(self):
+        self.assign("d", 15, 8, 2)
+        self.rows[1]["slots"][0][2] = 2
+        report, errors = self.check()
+        self.assertEqual(report["operations"], [])
+        self.assertIn("lacks a current native assignment", errors[0])
+
     def test_refuses_stale_geometry_and_late_payload(self):
         d = self.rows[1]
         d["seq"] += 2
@@ -120,3 +149,44 @@ class TransferPayloadTest(unittest.TestCase):
         report, errors = self.check()
         self.assertFalse(report["operations"])
         self.assertIn("inconsistent payload", errors[0])
+
+    def test_rejects_a_cumulative_overflow_even_when_each_file_fits(self):
+        budget = self.rows[0]["payload_bytes"]
+        self.manifest["nixl_payload_max_bytes"] = budget
+        report, errors = self.check()
+        self.assertEqual(report["operations"], [])
+        self.assertEqual(report["payload_inventory"], {
+            "unique_files": 2, "observed_bytes": sum(row["payload_bytes"] for row in self.rows),
+            "max_bytes": budget,
+        })
+        self.assertIn("exceeding", errors[0])
+
+    def test_counts_a_shared_publication_once_across_two_decoders(self):
+        self.add_operation(2, 7, 15, publication_turn=1, decoder="d1")
+        budget = sum(row["payload_bytes"] for row in self.rows)
+        self.manifest["nixl_payload_max_bytes"] = budget
+        report, errors = self.check()
+        self.assertEqual(errors, [])
+        first, second = report["operations"]
+        self.assertEqual(first["prefill_payload"], second["prefill_payload"])
+        self.assertNotEqual(first["decoder_payload"], second["decoder_payload"])
+        self.assertEqual(report["payload_inventory"], {
+            "unique_files": 3, "observed_bytes": budget, "max_bytes": budget,
+        })
+
+    def test_rejects_duplicate_decoder_file_references_and_hardlinks(self):
+        self.add_operation(2, 7, 15, publication_turn=1, decoder="d1")
+        first_name = self.rows[1]["sample_ref"]
+        second_name = self.rows[2]["sample_ref"]
+        self.rows[2]["sample_ref"] = first_name
+        report, errors = self.check()
+        self.assertEqual(report["operations"], [])
+        self.assertIn("Distinct tensor payload receipts reference the same file", errors[0])
+
+        self.rows[2]["sample_ref"] = second_name
+        alias = self.raw / second_name
+        alias.unlink()
+        alias.hardlink_to(self.raw / first_name)
+        report, errors = self.check()
+        self.assertEqual(report["operations"], [])
+        self.assertIn("Distinct tensor payload receipts reference the same file", errors[0])

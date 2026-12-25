@@ -33,6 +33,54 @@ def _valid_rows(tokens, block):
     return min(BLOCK_TOKENS, tokens - block * BLOCK_TOKENS)
 
 
+def _verify_slot_generations(slots, earlier, later, assignments):
+    for slot in slots:
+        history = assignments.get((earlier["src"], slot[0], slot[1]), ())
+        assignment = max(
+            (row for row in history if row["evidence"]["seq"] < later["seq"]),
+            key=lambda row: row["evidence"]["seq"], default=None,
+        )
+        if assignment is None or assignment["slot"] != slot or assignment["evidence"]["seq"] >= earlier["seq"]:
+            raise ValueError("payload slot generation lacks a current native assignment throughout handoff")
+
+
+def _payload_path(raw, sample_ref):
+    if not isinstance(sample_ref, str):
+        raise ValueError("missing payload file")
+    name = Path(sample_ref)
+    root = raw / "payloads"
+    if name.is_absolute() or len(name.parts) != 2 or name.parts[0] != "payloads":
+        raise ValueError("payload must be a file under raw/payloads")
+    path = raw / name
+    if root.is_symlink() or root.resolve() != root or path.is_symlink() or not path.is_file():
+        raise ValueError("payload must be a regular file under raw/payloads")
+    return path
+
+
+def _payload_inventory(raw, rows, budget):
+    """Count one file per raw receipt even when several reads share a publication."""
+    files = {}
+    errors = []
+    for row in rows:
+        if row["event"] != "tensor_payload" or row.get("state") != "present":
+            continue
+        try:
+            path = _payload_path(raw, row.get("sample_ref"))
+            stat = path.stat()
+        except (OSError, ValueError) as error:
+            errors.append(f"Payload receipt {row['src']}:{row['seq']} is invalid ({error}).")
+            continue
+        file_id = stat.st_dev, stat.st_ino
+        if file_id in files:
+            errors.append(f"Distinct tensor payload receipts reference the same file ({path.name}).")
+            continue
+        files[file_id] = stat.st_size
+    total = sum(files.values())
+    if total > budget:
+        errors.append(f"Captured payload files total {total:,} bytes, exceeding the {budget:,}-byte budget.")
+    return {"unique_files": len(files), "observed_bytes": total, "max_bytes": budget}, errors
+
+
 def _payload_file(raw, sample, blocks, source_blocks, ordinals, tokens, budget):
     valid_rows = [_valid_rows(tokens, ordinal) for ordinal in ordinals]
     expected_bytes = len(LAYERS) * len(COMPONENTS) * ROW_BYTES * sum(valid_rows)
@@ -57,16 +105,7 @@ def _payload_file(raw, sample, blocks, source_blocks, ordinals, tokens, budget):
         or not 0 < expected_bytes <= budget or sample.get("payload_bytes") != expected_bytes
     ):
         raise ValueError(sample.get("reason") or "inconsistent payload geometry or slot generation")
-    sample_ref = sample.get("sample_ref")
-    if not isinstance(sample_ref, str):
-        raise ValueError("missing payload file")
-    name = Path(sample_ref)
-    root = raw / "payloads"
-    if name.is_absolute() or len(name.parts) != 2 or name.parts[0] != "payloads":
-        raise ValueError("payload must be a file under raw/payloads")
-    path = raw / name
-    if root.resolve() != root or path.is_symlink() or not path.is_file():
-        raise ValueError("payload must be a regular file under raw/payloads")
+    path = _payload_path(raw, sample.get("sample_ref"))
     if path.stat().st_size != expected_bytes:
         raise ValueError("payload file size disagrees with valid KV rows")
     return path, valid_rows
@@ -115,7 +154,7 @@ def _compare_payloads(source, destination, published_rows, received_rows, ordina
     return verified, mismatches, [digest.hexdigest() for digest in fingerprints]
 
 
-def _operation_payload(raw, transfer, timeline, p_sample, d_sample, budget, writers):
+def _operation_payload(raw, transfer, timeline, p_sample, d_sample, budget, writers, assignments):
     op, remote = transfer["op"], transfer["remote"]
     handoff = timeline["nixl_handoff"]
     published = _one_group(handoff.get("published_block_groups"))
@@ -139,6 +178,7 @@ def _operation_payload(raw, transfer, timeline, p_sample, d_sample, budget, writ
         or not writers.get(p_sample["src"], {}).get("complete")
         or not writers.get(d_sample["src"], {}).get("complete")
         or not _same_writer_before(p_sample, transfer["published"])
+        or not _same_writer_before(transfer["submitted"], transfer["completed"])
         or not _same_writer_before(transfer["completed"], d_sample)
         or not _same_writer_before(d_sample, handoff["prompt_accounting"]["scheduler_ready"])
     ):
@@ -147,6 +187,8 @@ def _operation_payload(raw, transfer, timeline, p_sample, d_sample, budget, writ
         raw, p_sample, published, published, list(range(len(published))), tokens, budget,
     )
     recv_path, recv_rows = _payload_file(raw, d_sample, received, source, ordinals, tokens, budget)
+    _verify_slot_generations(p_sample["slots"], p_sample, transfer["published"], assignments)
+    _verify_slot_generations(d_sample["slots"], transfer["submitted"], d_sample, assignments)
     expected_transport = len(received) * BLOCK_TOKENS * ROW_BYTES * len(LAYERS) * len(COMPONENTS)
     if pub_path == recv_path or transfer["bytes"] != expected_transport:
         raise ValueError("native transfer did not account for distinct payload files and their bytes")
@@ -203,35 +245,46 @@ def _slot_changes(metrics, operations):
 
 def _record_earlier_matches(metrics, operations):
     changes = _slot_changes(metrics, operations)
-    earlier = {}
-    for operation in sorted(operations, key=lambda row: row["decoder_payload"]["ns"]):
+    earlier = defaultdict(list)
+    ordered = sorted(
+        operations, key=lambda row: (row["decoder_payload"]["src"], row["decoder_payload"]["seq"]),
+    )
+    for operation in ordered:
         actor = operation["decoder_actor"]
-        decoder = actor["role"], actor["worker"]
+        payload = operation["decoder_payload"]
+        decoder = actor["role"], actor["worker"], payload["src"]
         request = operation["decode_request"]
         if operation["mismatches"]:
             continue
+        submission = operation["decoder_submission"]
+        observed = {}
         for row in operation["received_rows"]:
             key = (decoder, row["row_sha256"])
-            candidate = earlier.get(key)
-            if candidate is not None and candidate["request"] != request:
-                submission = operation["decoder_submission"]
+            # A verified receipt follows native completion on its decoder writer.
+            candidate = next((
+                prior for prior in reversed(earlier[key])
+                if prior["request"] != request and _same_writer_before(prior["evidence"], submission)
+            ), None)
+            if candidate is not None:
                 evidence = candidate["evidence"]
                 scope = (evidence["src"], *candidate["slot"][:2])
                 offset = candidate["offset"] % BLOCK_TOKENS
                 intervening = [
                     {"seq": seq, "kind": kind}
                     for seq, bounds, kind in changes[scope]
-                    if evidence["src"] == submission["src"] and evidence["seq"] < seq < submission["seq"]
+                    if evidence["seq"] < seq < submission["seq"]
                     and bounds[0] <= offset < bounds[1]
                 ]
                 row["earlier_fingerprint_match"] = {
                     **candidate, "observed_invalidations": intervening,
                     "residency": "earlier_value_invalidated" if intervening else "unverified",
                 }
-            earlier[key] = {
+            observed[key] = {
                 "request": request, "offset": row["offset"], "slot": row["slot"],
-                "evidence": operation["decoder_payload"],
+                "evidence": payload,
             }
+        for key, candidate in observed.items():
+            earlier[key].append(candidate)
 
 
 def check_payload_capture(raw, manifest, rows, coverage, metrics, timelines):
@@ -247,6 +300,14 @@ def check_payload_capture(raw, manifest, rows, coverage, metrics, timelines):
     ):
         return {"operations": []}, ["Full payload validation requires an enabled pinned MT-RAG capture."]
 
+    inventory, inventory_errors = _payload_inventory(raw, rows, budget)
+    if inventory_errors:
+        return {
+            "operations": [], "capture_errors": inventory_errors, "payload_inventory": inventory,
+            "measured_avoidable_bytes": None,
+            "residency_status": "requires_complete_device_write_and_invalidation_history",
+        }, inventory_errors
+
     published, received = defaultdict(list), defaultdict(list)
     for row in rows:
         if row["event"] == "tensor_payload":
@@ -256,6 +317,12 @@ def check_payload_capture(raw, manifest, rows, coverage, metrics, timelines):
                     published[key].append(row)
                 elif row.get("capture_stage") == RECEIVE:
                     received[key].append(row)
+    assignments = defaultdict(list)
+    for record in metrics.get("placement_records", ()):
+        slot = record.get("slot")
+        if (record["event"] == "assign" and isinstance(slot, list) and len(slot) == 3
+                and isinstance(slot[0], str) and is_count(slot[1])):
+            assignments[record["evidence"]["src"], slot[0], slot[1]].append(record)
     by_operation = {op: row for row in timelines for op in row["operations"]}
     completed = {row["op"] for row in metrics["nixl"]["transfers"] if row["delivery"] == "completed"}
     if received.keys() - completed:
@@ -274,7 +341,7 @@ def check_payload_capture(raw, manifest, rows, coverage, metrics, timelines):
             continue
         try:
             result = _operation_payload(
-                raw, transfer, by_operation[op], p_samples[0], d_samples[0], budget, coverage["writers"],
+                raw, transfer, by_operation[op], p_samples[0], d_samples[0], budget, coverage["writers"], assignments,
             )
         except (OSError, ValueError, KeyError, TypeError) as error:
             errors.append(f"NIXL operation {op} payload could not be verified ({error}).")
@@ -286,6 +353,7 @@ def check_payload_capture(raw, manifest, rows, coverage, metrics, timelines):
     return {
         "operations": results,
         "capture_errors": errors,
+        "payload_inventory": inventory,
         "measured_avoidable_bytes": None,
         "residency_status": "requires_complete_device_write_and_invalidation_history",
     }, errors
