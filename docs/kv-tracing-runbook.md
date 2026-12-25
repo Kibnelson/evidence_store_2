@@ -196,10 +196,11 @@ Run the campaign from the GPU shell. `--routing both` replays both policies and 
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="$workspace/kv-tracing/runtime/33347"
   launcher="$root/trace-launcher"
-  campaign="$workspace/kv-tracing/results/$SLURM_JOB_ID/mtrag-routing"
+  campaign_job="$SLURM_JOB_ID"  # Set this to the original job ID when resuming.
+  campaign="$workspace/kv-tracing/results/$campaign_job/mtrag-routing"
   "$root/venv/bin/python" -B "$launcher/scripts/upstream_pd_mtrag_routing_campaign.py" \
     "$workspace/common/manifest.json" "$root" "$root/tracing" "$campaign" \
-    "$workspace/kv-tracing/l2/$SLURM_JOB_ID/mtrag-routing" \
+    "$workspace/kv-tracing/l2/$campaign_job/mtrag-routing" \
     --routing both --cohort all
 )
 ```
@@ -207,6 +208,100 @@ Run the campaign from the GPU shell. `--routing both` replays both policies and 
 The campaign computes a full P/D payload budget from each conversation's prompt-token count. Allow up to about 110 GiB for valid BF16 payloads across both policies, plus filesystem L2 and trace files. Each case saves its actual decoder sequence, exact NIXL bytes, linked shifted Blend applications, and historical row fingerprint matches. The campaign `README.md` links each passing result. Rerunning skips verified cases and creates a new attempt for a failed or interrupted case.
 
 Use the original campaign directory and L2 root with the same launcher, tracing, and runtime revisions to resume in a new allocation. The campaign measures the effect of the routing policy on native NIXL traffic, including ordinary prefix reuse. Historical row matches remain candidates until decoder residency is established. The affinity campaign still needs a live GPU validation.
+
+### Optional live publication to S3
+
+Run the publisher in a second shell with access to `/home/slurm/llminference` and AWS CLI credentials authorized for the S3 prefix. Enter the original campaign job ID from Step 6. The publisher can join an active campaign and uploads each case after the analyzer verifies it. It reads the campaign files in place and uploads the complete raw capture, including both P and D K/V payloads, along with the analysis, replay receipts, and provenance. Readers use their own authorized AWS CLI credentials for the same prefix.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  read -r -p 'Original campaign Slurm job ID: ' campaign_job
+  [[ "$campaign_job" =~ ^[0-9]+$ ]]
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  campaign="$workspace/kv-tracing/results/$campaign_job/mtrag-routing"
+  prefix="s3://fuzzydedupe/evidence_store_dagkv/job-$campaign_job"
+  stage="$(mktemp -d "$workspace/kv-tracing/publisher-$campaign_job.XXXXXX")"
+  publisher="$stage/source"
+  git clone --depth=1 --filter=blob:none --sparse --single-branch --no-tags \
+    --branch evidence_store_2_upstream_pd_mp_per_engine_blend_trace_test \
+    https://github.com/Kibnelson/evidence_store_2.git "$publisher"
+  git -C "$publisher" sparse-checkout set scripts
+  python3 -B "$publisher/scripts/upstream_pd_mtrag_publish_s3.py" \
+    "$campaign" "$prefix" --expected-cases 20
+)
+```
+
+Use `--expected-cases 2` for the single-conversation test with both routing policies. To upload the cases already verified and return, replace `--expected-cases 20` with `--once`. Each completed case has its own marker at `<prefix>/<cohort>/<policy>/row-<first-source-row>/<native-run-id>/_SUCCESS.json`. The publisher writes the marker after S3 confirms the evidence checksums and inventory. Restart it with the original campaign and prefix to continue publication. It exits after one hour without a newly published case by default. Budget local storage for the full campaign as described above.
+
+List completed cases from an authorized reader shell while the campaign runs.
+
+```bash
+(
+  set -euo pipefail
+  read -r -p 'Original campaign Slurm job ID: ' campaign_job
+  [[ "$campaign_job" =~ ^[0-9]+$ ]]
+  prefix="s3://fuzzydedupe/evidence_store_dagkv/job-$campaign_job"
+  aws s3 ls "$prefix/" --recursive |
+    awk '$4 ~ /\/_SUCCESS\.json$/ {print "s3://fuzzydedupe/" $4}'
+)
+```
+
+Paste a marker URI from that list to download and verify a case. Open the downloaded `analysis/README.md` for its results.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  read -r -p 'Completed case _SUCCESS.json URI: ' marker
+  [[ "$marker" == s3://fuzzydedupe/evidence_store_dagkv/job-*/*/_SUCCESS.json ]]
+  case_uri="${marker%/_SUCCESS.json}"
+  review="$(mktemp -d "${TMPDIR:-/tmp}/mtrag-case.XXXXXX")"
+  aws s3 cp "$marker" "$review/_SUCCESS.json" --only-show-errors
+  aws s3 cp "$case_uri/SHA256SUMS" "$review/SHA256SUMS" --only-show-errors
+  cd "$review"
+  python3 -B - "$case_uri" <<'PY'
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+marker = json.loads(Path("_SUCCESS.json").read_bytes())
+inventory = Path("SHA256SUMS").read_bytes()
+if sha256(inventory).hexdigest() != marker["sha256sums_sha256"]:
+    raise SystemExit("SHA256SUMS does not match the case marker")
+names = []
+for line in inventory.decode("utf-8").splitlines():
+    digest, name = line.split("  ", 1)
+    path = Path(name)
+    if (not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or not re.fullmatch(r"[A-Za-z0-9_./-]+", name)
+            or path.is_absolute() or not path.parts or path.as_posix() != name
+            or ".." in path.parts or name.startswith("-") or name in ("SHA256SUMS", "_SUCCESS.json")):
+        raise SystemExit("Invalid path or digest in SHA256SUMS")
+    names.append(name)
+if len(names) != marker["file_count"] or len(set(names)) != len(names):
+    raise SystemExit("SHA256SUMS file count does not match the case marker")
+
+def download(name):
+    Path(name).parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["aws", "s3", "cp", f"{sys.argv[1]}/{name}", name, "--only-show-errors"], check=True)
+
+with ThreadPoolExecutor(max_workers=6) as workers:
+    list(workers.map(download, names))
+PY
+  if command -v sha256sum >/dev/null; then
+    sha256sum -c SHA256SUMS
+  else
+    shasum -a 256 -c SHA256SUMS
+  fi
+  printf 'Verified case %s\n' "$review/analysis/README.md"
+)
+```
 
 ## Retry with the existing build
 
