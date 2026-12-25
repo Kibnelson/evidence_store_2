@@ -65,6 +65,16 @@ if [[ -n "${ES2_KVTRACE_CHECKOUT:-}" && -z "$trace_case" ]]; then
   printf 'Select --trace-synthetic, --trace-mtrag, or --trace-shared-mp to enable capture.\n' >&2
   exit 2
 fi
+tensor_samples="${ES2_KVTRACE_TENSOR_SAMPLES:-0}"
+case "$tensor_samples:$trace_case" in
+  0:*) ;;
+  1:synthetic)
+    if [[ -z "${ES2_KVTRACE_CHECKOUT:-}" ]]; then
+      printf 'Tensor sampling requires ES2_KVTRACE_CHECKOUT.\n' >&2
+      exit 2
+    fi ;;
+  *) printf 'Use ES2_KVTRACE_TENSOR_SAMPLES=1 only with the synthetic trace.\n' >&2; exit 2 ;;
+esac
 case "$blend_probe:$run_kind" in
   0:*|1:smoke) ;;
   *) printf 'ES2_PD_BLEND_PROBE=1 is available for the smoke test.\n' >&2; exit 2 ;;
@@ -221,7 +231,7 @@ fi
 nvidia-smi --query-gpu=uuid,name,driver_version,memory.total,compute_cap --format=csv | tee "$report/gpus.csv"
 
 unset PYTHONPATH PYTHONHOME VLLM_PRECOMPILED_WHEEL_LOCATION VLLM_DOCKER_BUILD_CONTEXT \
-  KVTRACE_DIR KVTRACE_ROLE KVTRACE_WORKER KVTRACE_PLAN
+  KVTRACE_DIR KVTRACE_ROLE KVTRACE_WORKER KVTRACE_PLAN KVTRACE_TENSOR_SAMPLES
 export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 TMPDIR="$root/tmp"
 export HF_HOME="$common/huggingface" HF_HUB_CACHE="$common/huggingface/hub"
 export XDG_CACHE_HOME="$root/cache"
@@ -300,17 +310,18 @@ if [[ -n "${ES2_KVTRACE_CHECKOUT:-}" ]]; then
   trace_commit="$(git -C "$trace_checkout" rev-parse HEAD)"
   "$python" -B - "$report/capture-config.json" "$trace_case" "$decoders" "$model" "$revision" \
     "$gpu_memory" "$launcher_commit" "$project_commit" "$trace_commit" "$blend" \
-    "$mp_layout" "$storage_mode" "${ES2_PD_BLEND_RECOMPUTE_RATIO:-0.15}" <<'PY'
+    "$mp_layout" "$storage_mode" "${ES2_PD_BLEND_RECOMPUTE_RATIO:-0.15}" "$tensor_samples" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-path, case, decoders, model, revision, gpu_memory, launcher, build, tracing, blend, mp_layout, storage, ratio = sys.argv[1:]
+path, case, decoders, model, revision, gpu_memory, launcher, build, tracing, blend, mp_layout, storage, ratio, samples = sys.argv[1:]
 decoders = int(decoders)
 engines = ["prefill", *(f"decode{i}" for i in range(decoders))]
 servers = engines[:1] if mp_layout == "shared" else engines
 metadata = {
     "case": case, "mode": "capture", "blend": blend == "1",
+    "tensor_sampling": samples == "1",
     "blend_recompute_ratio": float(ratio) if blend == "1" else None,
     "expected_request_count": 5 if case == "mtrag" else (3 if case == "shared-mp" and storage == "independent-l2" else 2),
     "model": model, "model_revision": revision, "tokenizer_revision": revision,
@@ -407,6 +418,13 @@ launch_engine() {
   if [[ -n "$trace_case" ]]; then
     engine_args+=(--block-size 16 --dtype bfloat16)
     engine_env+=("VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS=20")
+  fi
+  if [[ "$tensor_samples" == 1 ]]; then
+    engine_args+=(--distributed-executor-backend uni)
+    if [[ "$actor" != prefill ]]; then
+      engine_args+=(--no-async-scheduling --attention-backend FLASH_ATTN)
+    fi
+    engine_env+=("KVTRACE_TENSOR_SAMPLES=1")
   fi
   trace_env "$actor" "$pythonpath"
   cache_config="{\"kv_connector\":\"$cache_connector\",\"kv_connector_module_path\":\"$cache_module\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.host\":\"grpc://127.0.0.1\",\"lmcache.mp.port\":$cache_port,\"lmcache.mp.use_vmm_api\":false,\"lmcache.mp.save_decode_cache\":false$cache_extra}}"

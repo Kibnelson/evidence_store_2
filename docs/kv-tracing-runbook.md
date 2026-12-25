@@ -230,6 +230,43 @@ The analyzer matches the P seed and D lookup token spans to the published object
 
 These direct controls use MP for reuse. Interpret their L1/L2 and GPU restore receipts separately from the routed NIXL handoff gate.
 
+## 6. Capture live K/V rows
+
+Use the two-GPU synthetic allocation after the prefix and Blend traces pass. This separate Blend replay captures the first eight rows of the shifted span, in layer 0 on rank 0. It synchronizes and copies the sampled rows to host storage, so use this run for correctness checks.
+
+| Phase | Rows | Capture point |
+| --- | --- | --- |
+| P target | R2 `[264,272)` | After prefill and Blend, while P holds the blocks for the NIXL handoff |
+| D before | R1 `[256,264)` | Read from D's earlier indexed prefix before posting R2's NIXL read |
+| D after | R2 `[264,272)` | Read on D after NIXL completion and before scheduling decode |
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  : "${SLURM_JOB_ID:?Run inside the two-GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="$workspace/kv-tracing/runtime/$SLURM_JOB_ID"
+  launcher="${ES2_KVTRACE_LAUNCHER:-$root/source}"
+  parent="$workspace/kv-tracing/results/$SLURM_JOB_ID"
+  mkdir -p "$parent"
+  attempt="$(mktemp -d "$parent/synthetic.kv-samples.XXXXXX")"
+  ES2_PD_BLEND=1 ES2_PD_STORAGE_MODE=memory ES2_KVTRACE_TENSOR_SAMPLES=1 \
+    ES2_KVTRACE_CHECKOUT="$root/tracing" bash "$launcher/scripts/upstream_pd_smoke.sh" \
+      "$workspace/common/manifest.json" "$root" "$attempt" --trace-synthetic
+  reports=("$attempt"/results.*)
+  test "${#reports[@]}" = 1
+  report="${reports[0]}"
+  cd "$root/tracing"
+  "$root/venv/bin/python" -B -m analyzer "$report/raw" --output "$report/analysis" \
+    --require partial-nixl --require blend --require kv-samples
+  test ! -s "$report/forced-shutdown-pgids.txt"
+  printf 'Review %s/analysis/tensor-validation.json\n' "$report"
+)
+```
+
+The tensor report includes SHA-256 hashes per sampled K and V row, the slot generation, and byte comparisons. D-before can differ from P even for the same token IDs. The gate requires all sampled D-after rows to match P. A partial-block sample establishes equality only for the sampled rows. Transfer savings require evidence for a whole range that the connector can skip.
+
 ## Retry with the existing build
 
 If a launcher or tracing update is available while the allocation is still open, keep the built source checkout at its recorded commit. Use a separate launcher checkout and update the tracing checkout. The launcher checks that its upstream source trees match the existing build.
@@ -263,4 +300,4 @@ Return to Step 4 and run the prefix control. The new attempt writes to a fresh r
 
 The source-matched adapters capture exact engine token arrays, native MP events, the applied Blend spans and model recomputation counts, and final NIXL pull descriptor IDs and completion counters. The analyzer links P and D through the NIXL remote request ID and checks request-level delivery. Scheduler allocation indexes, generation and reference events describe the scheduler's block pool. Measuring actual device residency and readiness requires device evidence.
 
-The current router binary has no reviewed outbound dispatch hook. Live tensor sampling and physical filesystem traffic still require separate probes. After the 1P1D checks, verify slot reassignment and capture P-target, D-before, and D-after K/V samples in one run. Validate decoder routing and retry attribution with 1P3D before collecting baseline results. Both GPU gates are pending.
+The current router binary has no reviewed outbound dispatch hook. The synthetic tensor probe checks one bounded slot per phase. An explicit slot-reassignment test, full device residency tracking, and physical filesystem traffic require separate evidence. Verify decoder routing and retry attribution with 1P3D before collecting baseline results.
