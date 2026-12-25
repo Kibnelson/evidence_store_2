@@ -211,6 +211,28 @@ Use the original campaign directory and L2 root with the same launcher, tracing,
 
 ### Optional live publication to S3
 
+If `aws` is unavailable on the McGill host, install AWS CLI v2 under the shared workspace.
+
+```bash
+dagkv_tools="/home/slurm/llminference/$(id -un)/es2-upstream-pd/kv-tracing/tools"
+(
+  set -euo pipefail
+  umask 077
+  if [[ ! -x "$dagkv_tools/bin/aws" ]]; then
+    mkdir -p "$dagkv_tools/bin" || exit
+    stage="$(mktemp -d "$dagkv_tools/aws-install.XXXXXX")" || exit
+    trap 'rm -rf -- "$stage"' EXIT
+    curl --fail --location --silent --show-error \
+      https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip \
+      -o "$stage/awscliv2.zip" &&
+      unzip -q "$stage/awscliv2.zip" -d "$stage" &&
+      "$stage/aws/install" --install-dir "$dagkv_tools/aws-cli" --bin-dir "$dagkv_tools/bin"
+  fi
+) && export PATH="$dagkv_tools/bin:$PATH" && aws --version
+```
+
+The binary is available from hosts with access to that shared workspace. Use the AWS profile authorized for the campaign prefix. Verify access with `aws s3api list-objects-v2 --bucket fuzzydedupe --prefix evidence_store_dagkv/ --max-keys 1`. [AWS CLI installation guide](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
+
 Run the publisher in a second shell with access to `/home/slurm/llminference` and AWS CLI credentials authorized for the S3 prefix. Enter the original campaign job ID from Step 6. The publisher can join an active campaign and uploads each case after the analyzer verifies it. It reads the campaign files in place and uploads the complete raw capture, including both P and D K/V payloads, along with the analysis, replay receipts, and provenance. Readers use their own authorized AWS CLI credentials for the same prefix.
 
 ```bash
@@ -222,6 +244,7 @@ Run the publisher in a second shell with access to `/home/slurm/llminference` an
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   campaign="$workspace/kv-tracing/results/$campaign_job/mtrag-routing"
   prefix="s3://fuzzydedupe/evidence_store_dagkv/job-$campaign_job"
+  export PATH="$workspace/kv-tracing/tools/bin:$PATH"
   stage="$(mktemp -d "$workspace/kv-tracing/publisher-$campaign_job.XXXXXX")"
   publisher="$stage/source"
   git clone --depth=1 --filter=blob:none --sparse --single-branch --no-tags \
