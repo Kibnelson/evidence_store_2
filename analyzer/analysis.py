@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 import json
 import math
 
-from schema.storage import link_filesystem_reads, native_storage_records
+from schema.storage import filesystem_operations, link_filesystem_reads, native_storage_records
 
 from .content import History
 from .reader import is_count, role_name
@@ -1075,6 +1075,9 @@ def analyze(rows, coverage, minimum, *, manifest=None):
             {"evidence": reference(row), **details(row)}
             for kind in ("access", "read_reservation", "read_release") for row in events[kind]
         ],
+        "filesystem_operations": list(filesystem_operations(
+            events["read"], events["filesystem_write"], events["filesystem_delete"],
+        )),
         "cache_lookup_records": [
             {"evidence": reference(row), **details(row)} for row in events["lookup"]
         ],

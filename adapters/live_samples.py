@@ -1,9 +1,10 @@
-"""Bind one synthetic KV slice per phase to the live TP1 block pool."""
+"""Bind diagnostic KV copies to the live TP1 scheduler and registered buffers."""
 
 import os
 from dataclasses import dataclass, field
+from time import perf_counter
 
-from adapters import records, tensor_samples
+from adapters import nixl_payload, records, tensor_samples
 
 SOURCE = (256, 264)
 TARGET = (264, 272)
@@ -27,6 +28,8 @@ class _LiveState:
     requests: dict = field(default_factory=dict)
     candidate: tuple | None = None
     pending: dict = field(default_factory=dict)
+    payload_requests: dict = field(default_factory=dict)
+    payload_pending: dict = field(default_factory=dict)
 
 
 _live = None
@@ -34,6 +37,10 @@ _live = None
 
 def enabled():
     return os.environ.get("KVTRACE_TENSOR_SAMPLES") == "1"
+
+
+def any_sampling():
+    return enabled() or nixl_payload.enabled()
 
 
 def _state():
@@ -52,7 +59,7 @@ def _fixture_label(request):
     return None
 
 
-def _supported_engine(config):
+def _supported_engine(config, *, single_sequence=True):
     parallel = config.parallel_config
     return (
         parallel.distributed_executor_backend == "uni"
@@ -61,7 +68,7 @@ def _supported_engine(config):
             "prefill_context_parallel_size", "decode_context_parallel_size",
         ))
         and config.scheduler_config.async_scheduling is False
-        and config.scheduler_config.max_num_seqs == 1
+        and (not single_sequence or config.scheduler_config.max_num_seqs == 1)
         and config.model_config.model == "Qwen/Qwen3-4B-Instruct-2507"
     )
 
@@ -69,12 +76,22 @@ def _supported_engine(config):
 @records.best_effort
 def engine_input(engine, request):
     """Remember the native request identity and same-process live allocator."""
-    if not enabled():
+    if not any_sampling():
+        return
+    state = _state()
+    if nixl_payload.enabled():
+        if not _supported_engine(engine.vllm_config, single_sequence=False):
+            return
+        manager = engine.scheduler.kv_cache_manager
+        if state.manager is not None and state.manager is not manager:
+            state.ambiguous = True
+            return
+        state.manager = manager
+        state.payload_requests[request.request_id] = request.num_prompt_tokens
         return
     label = _fixture_label(request)
     if label is None:
         return
-    state = _state()
     if not _supported_engine(engine.vllm_config):
         return
     manager = engine.scheduler.kv_cache_manager
@@ -88,7 +105,7 @@ def engine_input(engine, request):
 
 @records.best_effort
 def register_worker(worker):
-    if not enabled():
+    if not any_sampling():
         return
     state = _state()
     if state.worker is not None and state.worker is not worker:
@@ -146,16 +163,20 @@ def _active_target(state, req):
     return pool, block, slot
 
 
-def _worker_cache(worker):
-    if not (
-        worker is not None and _supported_engine(worker.vllm_config)
+def _supported_worker(worker, *, single_sequence=True):
+    return (
+        worker is not None and _supported_engine(worker.vllm_config, single_sequence=single_sequence)
         and worker.backend_name == "FLASH_ATTN" and worker.tp_rank == 0
         and worker.block_size == BLOCK_TOKENS and worker._physical_blocks_per_logical_kv_block == 1
         and len(worker.kv_cache_config.transfer_groups) == 1
         and not worker.use_host_buffer and not worker._mixed_mem_types and not worker._has_mamba
         and not worker.use_mla and not worker.enable_permute_local_kv
         and not worker.enable_heterogeneous_attn_post_process
-    ):
+    )
+
+
+def _worker_cache(worker):
+    if not _supported_worker(worker):
         return None
     cache = worker.device_kv_caches.get(LAYER_NAME)
     if cache is None or not cache.is_cuda or len(cache.shape) != 4 or tuple(cache.shape[1:]) != (8, 16, 256):
@@ -186,6 +207,9 @@ def _capture(cache, block, slot, verify_generation, **receipt):
 
 @records.best_effort
 def prefill_target(scheduler, request, metadata, leased):
+    if nixl_payload.enabled():
+        _prefill_payload(scheduler, request, metadata, leased)
+        return
     if not enabled() or not isinstance(metadata, dict) or not metadata.get("do_remote_prefill"):
         return
     req = request.request_id
@@ -263,6 +287,9 @@ def before_read(worker, req, remote, local_blocks, remote_blocks, *, region_inde
 @records.best_effort
 def after_receive(worker, ready, failed):
     """Sample the confirmed destination after device receive handling."""
+    if nixl_payload.enabled():
+        _after_payload_receive(worker, ready, failed)
+        return
     if not enabled():
         return
     state = _state()
@@ -281,3 +308,175 @@ def after_receive(worker, ready, failed):
             return slot[2] if _active_target(state, req) == target else None
 
         _capture(_worker_cache(worker), block, slot, verify, **receipt)
+
+
+def _payload_caches(worker):
+    if not _supported_worker(worker, single_sequence=False):
+        return None
+    names = nixl_payload.LAYER_NAMES
+    if (
+        tuple(worker.region_names) != names
+        or tuple(tuple(members) for members in worker.region_members) != tuple((name,) for name in names)
+        or any(name not in worker.device_kv_caches for name in names)
+    ):
+        return None
+    return tuple(worker.device_kv_caches[name] for name in names)
+
+
+def _payload_slots(state, req, ordinals, blocks):
+    from adapters.runtime import slot_reference
+
+    if state.ambiguous or state.manager is None or req not in state.payload_requests:
+        return None
+    pool = state.manager.block_pool
+    groups = state.manager.get_blocks(req).blocks
+    if len(groups) != 1 or len(groups[0]) <= ordinals[-1]:
+        return None
+    slots = []
+    for ordinal, block_id in zip(ordinals, blocks, strict=True):
+        block = groups[0][ordinal]
+        if block.block_id != block_id or block.ref_cnt <= 0:
+            return None
+        slot = slot_reference(pool, block)
+        if slot is None or _generation(pool, block, slot) is None:
+            return None
+        slots.append(slot)
+    return slots
+
+
+def _block_list(groups, count=None):
+    if not isinstance(groups, (list, tuple)) or len(groups) != 1:
+        return None
+    blocks = list(groups[0])
+    if not blocks or any(type(block) is not int or block <= 0 for block in blocks):
+        return None
+    if len(set(blocks)) != len(blocks) or count is not None and len(blocks) != count:
+        return None
+    return blocks
+
+
+def _payload_identity(stage, req, remote, op=None):
+    return {"capture_stage": stage, "req": req, "remote": remote, "operation": op}
+
+
+def _payload_geometry(
+    identity, *, slots, block_ids, source_block_ids, source_block_ordinals, publication_tokens,
+):
+    counts = [min(BLOCK_TOKENS, publication_tokens - ordinal * BLOCK_TOKENS)
+              for ordinal in source_block_ordinals]
+    return {
+        **identity, "slots": slots, "block_ids": block_ids, "source_block_ids": source_block_ids,
+        "source_block_ordinals": source_block_ordinals, "publication_tokens": publication_tokens,
+        "valid_rows_by_block": counts, "padding_rows_by_block": [BLOCK_TOKENS - count for count in counts],
+        "format": "BF16", "row_bytes": nixl_payload.ROW_BYTES, "block_tokens": BLOCK_TOKENS,
+        "rank": 0, "heads": nixl_payload.HEADS, "head_dim": nixl_payload.HEAD_DIM, "byte_order": "little",
+        "layers": list(nixl_payload.LAYERS), "file_order": "layer_component_block_row_head_dim",
+    }
+
+
+def _publication_size(state, req, publication_tokens):
+    prompt = state.payload_requests.get(req)
+    if not (
+        type(prompt) is int and 0 < prompt <= 4096
+        and type(publication_tokens) is int and 0 < publication_tokens
+        and publication_tokens in (prompt, prompt - 1)
+    ):
+        return None
+    return (publication_tokens + BLOCK_TOKENS - 1) // BLOCK_TOKENS
+
+
+def _prefill_payload(scheduler, request, metadata, leased):
+    if not isinstance(metadata, dict) or not metadata.get("do_remote_prefill"):
+        return
+    req, remote = request.request_id, metadata.get("remote_request_id")
+    identity = _payload_identity("prefill_native_publication", req, remote)
+    state = _state()
+    tokens = metadata.get("remote_num_tokens")
+    count = _publication_size(state, req, tokens)
+    worker = state.worker
+    caches = _payload_caches(worker)
+    blocks = _block_list(metadata.get("remote_block_ids"), count)
+    expiry = metadata.get("remote_blocks_expiry_time")
+    if type(expiry) not in (float, int) or expiry <= perf_counter():
+        nixl_payload.unsampled(identity, "prefill_publication_lease_expired_or_missing")
+        return
+
+    def live_lease():
+        return scheduler._reqs_need_send.get(req) == expiry and perf_counter() < expiry
+
+    if (
+        not leased or req != remote or count is None or blocks is None or caches is None
+        or worker.engine_id != scheduler.engine_id or worker.engine_id != metadata.get("remote_engine_id")
+        or not live_lease()
+    ):
+        nixl_payload.unsampled(identity, "prefill_lease_or_registered_payload_unverified")
+        return
+    ordinals = list(range(count))
+    slots = _payload_slots(state, req, ordinals, blocks)
+    if slots is None:
+        nixl_payload.unsampled(identity, "prefill_publication_generations_unverified")
+        return
+    geometry = _payload_geometry(
+        identity, slots=slots, block_ids=blocks, source_block_ids=blocks, source_block_ordinals=ordinals,
+        publication_tokens=tokens,
+    )
+    nixl_payload.capture(
+        geometry, caches, lambda: live_lease() and _payload_slots(state, req, ordinals, blocks) == slots,
+    )
+
+
+@records.best_effort
+def payload_receive_plan(
+    worker, req, remote, local_blocks, source_blocks, pairs, remote_info, *,
+    by_region, awaiting, operation, remote_rank,
+):
+    """Remember only native destination and source identities before the read."""
+    identity = _payload_identity("decoder_after_native_receive", req, remote, operation)
+    state = _state()
+    meta = worker._recving_metadata.get(req)
+    peer = meta.remote if meta else None
+    tokens = peer.num_tokens if peer else None
+    count = _publication_size(state, req, tokens)
+    before = _block_list(peer.block_ids, count) if peer else None
+    destination = _block_list(local_blocks)
+    source = _block_list(source_blocks)
+    all_layers = list(nixl_payload.LAYERS)
+    if (
+        state.worker is not worker or _payload_caches(worker) is None or count is None or before is None
+        or peer.request_id != remote or not awaiting or by_region
+        or remote_rank != 0 or remote_info.remote_block_size != BLOCK_TOKENS
+        or remote_info.remote_physical_blocks_per_logical != 1 or remote_info.remote_tp_size != 1
+        or remote_info.remote_dcp_size != 1
+        or list(pairs.local) != all_layers or list(pairs.remote) != all_layers
+        or list(pairs.group) != [0] * len(all_layers)
+        or source is None or destination is None or len(destination) != len(source)
+        or before[-len(source):] != source
+    ):
+        nixl_payload.unsampled(identity, "native_receive_pairs_or_remote_publication_unverified")
+        return
+    ordinals = list(range(count - len(source), count))
+    slots = _payload_slots(state, req, ordinals, destination)
+    if slots is None:
+        nixl_payload.unsampled(identity, "decoder_destination_generations_unverified_before_read")
+        return
+    geometry = _payload_geometry(
+        identity, slots=slots, block_ids=destination, source_block_ids=source, source_block_ordinals=ordinals,
+        publication_tokens=tokens,
+    )
+    state.payload_pending.setdefault(req, []).append(geometry)
+
+
+def _after_payload_receive(worker, ready, failed):
+    state = _state()
+    for req in ready | failed:
+        for geometry in state.payload_pending.pop(req, ()):
+            ordinals, blocks, slots = (geometry[key] for key in ("source_block_ordinals", "block_ids", "slots"))
+            caches = _payload_caches(worker) if state.worker is worker else None
+
+            def verify_slots():
+                return _payload_slots(state, req, ordinals, blocks) == slots
+
+            if req in failed or req not in ready or caches is None or not verify_slots():
+                nixl_payload.unsampled(geometry, "decoder_receive_or_slot_generations_unverified")
+                continue
+            nixl_payload.capture(geometry, caches, verify_slots)

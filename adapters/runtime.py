@@ -9,7 +9,7 @@ import uuid
 from functools import wraps
 from pathlib import Path
 
-from adapters import live_samples, patches, records
+from adapters import gpu_lifecycle, live_samples, patches, records
 from adapters.catalog import NIXL_MODULE, role_family
 
 
@@ -57,6 +57,7 @@ def pool_created(pool):
     pool._kvtrace_generations = {}
     records.emit("allocator_pool", stream="placements", pool=pool._kvtrace_identity,
                  medium=pool.medium, slot_capacity=pool.num_gpu_blocks,
+                 initial_usable_slots=pool.num_gpu_blocks - 1,
                  reserved_null_slot=pool.null_block.block_id,
                  hash_block_size=pool.hash_block_size, scope="scheduler")
 
@@ -74,9 +75,11 @@ def pool_assigned(pool, blocks):
     if not hasattr(pool, "_kvtrace_generations"):
         return
     for block in blocks:
+        previous = slot_reference(pool, block)
         generations = pool._kvtrace_generations
         generations[block.block_id] = generations.get(block.block_id, 0) + 1
         records.emit("assign", stream="placements", slot=slot_reference(pool, block),
+                     previous_slot=previous, previous_refs=0,
                      refs=block.ref_cnt, scope="scheduler_allocation")
 
 
@@ -84,7 +87,9 @@ def pool_assigned(pool, blocks):
 def pool_reference(pool, block, action, req=None):
     slot = slot_reference(pool, block)
     if slot is not None:
+        change = {"touch": 1, "cow_pin": 1, "unpin": -1, "release": -1}.get(action)
         records.emit("slot_ref", stream="placements", slot=slot, refs=block.ref_cnt,
+                     previous_refs=block.ref_cnt - change if change is not None else None,
                      action=action, req=req, scope="scheduler_reference")
 
 
@@ -123,11 +128,53 @@ def attach(module):
         def preprocess(engine, request):
             result = original(engine, request)
             records.engine_input(request, result[0])
+            gpu_lifecycle.bind_engine(engine)
             live_samples.engine_input(engine, result[0])
             return result
 
         module.EngineCore.preprocess_add_request = preprocess
-    elif name == NIXL_MODULE + "connector" and live_samples.enabled():
+    elif name == "vllm.v1.worker.gpu.model_runner":
+        if not gpu_lifecycle.enabled():
+            return
+        runner_class = module.GPUModelRunner
+        original_execute = runner_class.execute_model
+        original_prepare_attn = runner_class.prepare_attn
+        original_update = runner_class.update_requests
+
+        @wraps(original_execute)
+        def execute(runner, scheduler_output, intermediate_tensors=None, dummy_run=False, *args, **kwargs):
+            with gpu_lifecycle.model_batch(runner, scheduler_output, dummy_run):
+                return original_execute(runner, scheduler_output, intermediate_tensors, dummy_run, *args, **kwargs)
+
+        @wraps(original_prepare_attn)
+        def prepare_attn(runner, input_batch):
+            result = original_prepare_attn(runner, input_batch)
+            gpu_lifecycle.set_input_batch(input_batch)
+            return result
+
+        @wraps(original_update)
+        def update_requests(runner, scheduler_output):
+            result = original_update(runner, scheduler_output)
+            gpu_lifecycle.observe_block_mutations(scheduler_output)
+            return result
+
+        runner_class.execute_model = execute
+        runner_class.prepare_attn = prepare_attn
+        runner_class.update_requests = update_requests
+    elif name == "vllm.v1.attention.backends.flash_attn":
+        if not gpu_lifecycle.enabled():
+            return
+        original = module.FlashAttentionImpl.do_kv_cache_update
+
+        @wraps(original)
+        def model_write(impl, layer, key, value, kv_cache, slot_mapping):
+            ticket = gpu_lifecycle.before_model_write(layer, kv_cache, slot_mapping)
+            result = original(impl, layer, key, value, kv_cache, slot_mapping)
+            gpu_lifecycle.model_write_enqueued(ticket)
+            return result
+
+        module.FlashAttentionImpl.do_kv_cache_update = model_write
+    elif name == NIXL_MODULE + "connector" and live_samples.any_sampling():
         original = module.NixlPullConnector.register_kv_caches
 
         @wraps(original)

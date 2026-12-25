@@ -390,15 +390,100 @@ def l2_metadata_touch(adapter, keys):
 
 @best_effort
 def filesystem_file_identity(file):
-    """Snapshot the exact open file without claiming its residency generation."""
-    metadata = os.fstat(file.fileno())
+    """Snapshot metadata from the descriptor that supplies the payload."""
+    return filesystem_stat_identity(os.fstat(file if type(file) is int else file.fileno()))
+
+
+@best_effort
+def filesystem_stat_identity(metadata):
     return {"device": metadata.st_dev, "inode": metadata.st_ino, "size_bytes": metadata.st_size,
             "mtime_ns": metadata.st_mtime_ns, "ctime_ns": metadata.st_ctime_ns}
 
 
 @best_effort
+def filesystem_pin_fd(fd, descriptors):
+    descriptors.append(os.dup(fd))
+
+
+@best_effort
+def filesystem_close_fd(fd):
+    os.close(fd)
+
+
+@best_effort
+def filesystem_published_identity(descriptors, path):
+    if len(descriptors) != 1:
+        return None
+    try:
+        opened = filesystem_stat_identity(os.fstat(descriptors[0]))
+        named = filesystem_stat_identity(os.stat(path, follow_symlinks=False))
+    except OSError:
+        # Another writer may have removed or replaced this pathname.
+        return None
+    return opened if opened == named else None
+
+
+def _filesystem_copy(file_path, adapter, *, opened_file=None, stable=False, path_snapshot=None):
+    generation = None
+    if stable and opened_file is not None and adapter is not None:
+        generation = ":".join(str(value) for value in (
+            adapter, opened_file["device"], opened_file["inode"], opened_file["ctime_ns"],
+            opened_file["mtime_ns"], opened_file["size_bytes"],
+        ))
+    return {
+        "path": str(file_path), "generation": generation, "opened_file": opened_file,
+        "path_snapshot": path_snapshot,
+        "generation_basis": "adapter_scoped_fstat_version" if generation is not None else None,
+    }
+
+
+@best_effort
+def filesystem_write(adapter, task_id, key, file_path, *, published=False, skipped=False,
+                     expected_bytes=None, opened_file=None, error=None):
+    adapter_id = _l2_adapter_id(adapter)
+    actual = opened_file["size_bytes"] if published and opened_file is not None else None
+    if skipped:
+        status, actual = "skipped_existing", 0
+    elif error is not None:
+        status = "failed"
+    elif actual is None or expected_bytes is None:
+        status = "published_size_unknown"
+    elif actual != expected_bytes:
+        status = "short_write" if actual < expected_bytes else "size_mismatch"
+    else:
+        status = "completed"
+    emit(
+        "filesystem_write", key=normalize(key), tier="l2", backend="fs",
+        op=f"fs-write-{_INSTANCE}-{os.getpid()}-{next(_OPERATION_IDS)}", adapter=adapter_id,
+        adapter_task=str(task_id) if task_id is not None else None,
+        status=status, ok=status in {"completed", "skipped_existing", "published_size_unknown"},
+        published=published, bytes=actual, expected_bytes=expected_bytes,
+        basis="published_file_size" if actual is not None and published else "filesystem_write_outcome",
+        copy=_filesystem_copy(file_path, adapter_id, opened_file=opened_file, stable=published),
+        error_type=type(error).__name__ if error is not None else None,
+        error_number=error.errno if isinstance(error, OSError) else None,
+    )
+
+
+@best_effort
+def filesystem_delete(adapter, key, file_path, *, path_snapshot=None, error=None):
+    adapter_id = _l2_adapter_id(adapter)
+    status = "not_found" if isinstance(error, FileNotFoundError) else "failed" if error else "completed"
+    # stat followed by unlink does not establish the removed inode in the
+    # presence of a concurrent replace. Preserve the snapshot as a hint only.
+    emit(
+        "filesystem_delete", key=normalize(key), tier="l2", backend="fs",
+        op=f"fs-delete-{_INSTANCE}-{os.getpid()}-{next(_OPERATION_IDS)}", adapter=adapter_id,
+        status=status, ok=status == "completed", bytes=0, basis="filesystem_path_unlink",
+        copy=_filesystem_copy(file_path, adapter_id, path_snapshot=path_snapshot),
+        error_type=type(error).__name__ if error is not None else None,
+        error_number=error.errno if isinstance(error, OSError) else None,
+    )
+
+
+@best_effort
 def filesystem_read(key, task_id, file_path, num_read, *, expected_bytes=None,
-                    adapter=None, opened_file=None, error=None):
+                    adapter=None, opened_file=None, closed_file=None, error=None):
     actual = int(num_read) if num_read is not None else None
     expected = int(expected_bytes) if expected_bytes is not None else None
     reason = None
@@ -421,12 +506,16 @@ def filesystem_read(key, task_id, file_path, num_read, *, expected_bytes=None,
         status = "completed"
     ok = status == "completed"
     operation = f"fs-read-{_INSTANCE}-{os.getpid()}-{next(_OPERATION_IDS)}"
+    adapter_id = _l2_adapter_id(adapter) if adapter is not None else None
     emit(
         "read", key=normalize(key), tier="l2", backend="fs", ok=ok, status=status, reason=reason,
         access_kind="payload_read" if ok else "payload_read_attempt",
-        copy={"path": str(file_path), "generation": None, "opened_file": opened_file},
+        copy=_filesystem_copy(
+            file_path, adapter_id, opened_file=opened_file,
+            stable=error is None and actual is not None and opened_file == closed_file,
+        ),
         op=operation, adapter_task=str(task_id), bytes=actual, expected_bytes=expected,
-        adapter=_l2_adapter_id(adapter) if adapter is not None else None,
+        adapter=adapter_id,
         basis="accepted_userspace_read" if ok else "filesystem_read_attempt", sid=None,
         request_binding="requires_l2_load_completion" if ok and adapter is not None else "unknown",
         error_type=type(error).__name__ if error is not None else None,

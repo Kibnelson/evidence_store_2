@@ -1,3 +1,4 @@
+from time import perf_counter
 from types import SimpleNamespace as Obj
 import unittest
 from unittest.mock import Mock, patch
@@ -45,7 +46,7 @@ class LiveSampleTests(unittest.TestCase):
             lambda key, block_id: key == b"R1-index" and block_id == 63
         )
         manager = Obj(block_pool=self.pool, get_blocks=lambda req: Obj(blocks=[blocks[1:49]]))
-        engine = Obj(vllm_config=config, scheduler=Obj(kv_cache_manager=manager))
+        self.engine = Obj(vllm_config=config, scheduler=Obj(kv_cache_manager=manager))
         self.worker = Obj(
             vllm_config=config, backend_name="FLASH_ATTN", tp_rank=0, block_size=16,
             _physical_blocks_per_logical_kv_block=1, use_host_buffer=False,
@@ -73,8 +74,8 @@ class LiveSampleTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         live_samples.register_worker(self.worker)
-        live_samples.engine_input(engine, self.r1)
-        live_samples.engine_input(engine, self.r2)
+        live_samples.engine_input(self.engine, self.r1)
+        live_samples.engine_input(self.engine, self.r2)
 
     def index_r1(self):
         live_samples.indexed_span(self.pool, self.pool.blocks[63], self.r1, 0, 256, 272,
@@ -120,3 +121,65 @@ class LiveSampleTests(unittest.TestCase):
         self.pool._kvtrace_generations[63] += 1
         self.read_r2()
         self.assertEqual(self.events.pop()["reason"], "earlier_decoder_slot_generation_or_index_changed")
+
+    def _payload_worker(self):
+        state = patch.object(live_samples, "_live", None)
+        state.start()
+        self.addCleanup(state.stop)
+        self.engine.vllm_config.scheduler_config.max_num_seqs = 8
+        names = live_samples.nixl_payload.LAYER_NAMES
+        self.worker.region_names = names
+        self.worker.region_members = [(name,) for name in names]
+        self.worker.device_kv_caches = dict.fromkeys(names, PackedCache())
+        live_samples.register_worker(self.worker)
+
+    def test_full_payload_tracks_suffix_and_padding_without_d_before(self):
+        with (patch.dict("os.environ", KVTRACE_TENSOR_SAMPLES="0", KVTRACE_NIXL_PAYLOAD="1"),
+              patch.object(live_samples.nixl_payload, "capture") as copy):
+            self._payload_worker()
+            request = Obj(request_id="d", num_prompt_tokens=33)
+            live_samples.engine_input(self.engine, request)
+            self.worker._recving_metadata = {"d": Obj(remote=Obj(
+                request_id="p", num_tokens=33, block_ids=[[10, 14, 19]],
+            ))}
+            layers = list(range(36))
+            pairs = Obj(local=layers, remote=layers, group=[0] * len(layers))
+            info = Obj(remote_block_size=16, remote_physical_blocks_per_logical=1, remote_tp_size=1,
+                       remote_dcp_size=1)
+            live_samples.payload_receive_plan(
+                self.worker, "d", "p", [[2, 3]], [[14, 19]], pairs, info,
+                by_region=False, awaiting=True, operation="op", remote_rank=0,
+            )
+            copy.assert_not_called()
+            live_samples.after_receive(self.worker, {"d"}, set())
+            copy.assert_called_once()
+            receipt, caches, verified = copy.call_args.args
+            self.assertTrue(verified())
+            self.assertEqual(len(caches), 36)
+            self.assertEqual(receipt["req"], "d")
+            self.assertEqual(receipt["operation"], "op")
+            self.assertEqual(receipt["block_ids"], [2, 3])
+            self.assertEqual(receipt["source_block_ordinals"], [1, 2])
+            self.assertEqual(receipt["valid_rows_by_block"], [16, 1])
+            self.assertEqual(receipt["padding_rows_by_block"], [0, 15])
+
+    def test_full_payload_records_producer_publication_under_lease(self):
+        with (patch.dict("os.environ", KVTRACE_TENSOR_SAMPLES="0", KVTRACE_NIXL_PAYLOAD="1"),
+              patch.object(live_samples.nixl_payload, "capture") as copy):
+            self._payload_worker()
+            request = Obj(request_id="p", num_prompt_tokens=34)
+            live_samples.engine_input(self.engine, request)
+            expiry = perf_counter() + 30
+            scheduler = Obj(engine_id="engine", _reqs_need_send={"p": expiry})
+            live_samples.prefill_target(scheduler, request, {
+                "do_remote_prefill": True, "remote_request_id": "p", "remote_engine_id": "engine",
+                "remote_num_tokens": 33, "remote_block_ids": [[1, 2, 3]], "remote_blocks_expiry_time": expiry,
+            }, True)
+            receipt, caches, verified = copy.call_args.args
+            self.assertTrue(verified())
+            scheduler._reqs_need_send.clear()
+            self.assertFalse(verified())
+            self.assertEqual(len(caches), 36)
+            self.assertEqual(receipt["capture_stage"], "prefill_native_publication")
+            self.assertIsNone(receipt["operation"])
+            self.assertEqual(receipt["valid_rows_by_block"], [16, 16, 1])

@@ -1,4 +1,5 @@
 import hashlib
+import os
 from errno import EIO, ENOENT
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from adapters import records
-from schema.storage import link_filesystem_reads, native_storage_records
+from schema.storage import filesystem_operations, link_filesystem_reads, native_storage_records
 
 
 @dataclass
@@ -218,6 +219,77 @@ class StorageRecordTest(unittest.TestCase):
                 self.assertEqual(receipt["copy"]["opened_file"], evidence)
                 self.assertEqual(receipt["basis"],
                                  "accepted_userspace_read" if ok else "filesystem_read_attempt")
+
+    def test_filesystem_publication_links_exact_open_file_within_one_adapter(self):
+        adapter = Controller()
+        other_adapter = Controller()
+        with TemporaryDirectory() as directory, patch.object(records, "emit") as capture:
+            path = Path(directory) / "object"
+            temporary = path.with_suffix(".tmp")
+            with temporary.open("wb") as written:
+                written.write(b"payload")
+                written.flush()
+                temporary.replace(path)
+                version = records.filesystem_published_identity([written.fileno()], path)
+                self.assertIsNotNone(version)
+            records.filesystem_write(adapter, 21, self.key, path, published=True,
+                                     expected_bytes=7, opened_file=version)
+            records.filesystem_write(adapter, 22, self.key, path, skipped=True)
+            with path.open("rb") as loaded:
+                start = records.filesystem_file_identity(loaded)
+                payload = loaded.read()
+                end = records.filesystem_file_identity(loaded)
+            records.filesystem_read(self.key, 23, path, len(payload), expected_bytes=7,
+                                    adapter=adapter, opened_file=start, closed_file=end)
+            records.filesystem_read(self.key, 24, path, len(payload), expected_bytes=7,
+                                    adapter=other_adapter, opened_file=start, closed_file=end)
+            snapshot = records.filesystem_stat_identity(os.stat(path))
+            path.unlink()
+            records.filesystem_delete(adapter, self.key, path, path_snapshot=snapshot)
+            records.filesystem_delete(adapter, self.key, path, error=FileNotFoundError(ENOENT, "missing"))
+        rows = [
+            dict(call.kwargs, event=call.args[0], src="cache", seq=index, ns=index)
+            for index, call in enumerate(capture.call_args_list, 1)
+        ]
+        observations = list(filesystem_operations(rows[2:4], rows[:2], rows[4:]))
+        store, skip, exact, other, deletion, missing = observations
+        self.assertEqual(store["status"], "completed")
+        self.assertEqual((store["adapter_task"], store["bytes"]), ("21", 7))
+        self.assertEqual((skip["status"], skip["bytes"]), ("skipped_existing", 0))
+        self.assertEqual(exact["matching_publication"], store["evidence"])
+        self.assertNotEqual(other["copy"]["generation"], store["copy"]["generation"])
+        self.assertIsNone(other["matching_publication"])
+        self.assertEqual(deletion["copy"]["path_snapshot"], version)
+        self.assertIsNone(deletion["copy"]["generation"])
+        self.assertEqual((deletion["status"], deletion["bytes"]), ("completed", 0))
+        self.assertEqual((missing["status"], missing["bytes"]), ("not_found", 0))
+
+        after_unlink = {**rows[2], "seq": 7}
+        [*_, late_read] = filesystem_operations([after_unlink], rows[:1], rows[4:5])
+        self.assertIsNone(late_read["matching_publication"])
+
+    def test_filesystem_write_preserves_short_unknown_and_failed_outcomes(self):
+        adapter = Controller()
+        with TemporaryDirectory() as directory, patch.object(records, "emit") as capture:
+            path = Path(directory) / "object"
+            path.write_bytes(b"short")
+            with path.open("rb") as opened:
+                version = records.filesystem_published_identity([opened.fileno()], path)
+                replaced = path.with_suffix(".tmp")
+                replaced.write_bytes(b"replacement")
+                replaced.replace(path)
+                self.assertIsNone(records.filesystem_published_identity([opened.fileno()], path))
+            records.filesystem_write(adapter, 25, self.key, path, published=True,
+                                     expected_bytes=8, opened_file=version)
+            records.filesystem_write(adapter, 26, self.key, path, published=True, expected_bytes=8)
+            records.filesystem_write(adapter, 27, self.key, path, expected_bytes=8,
+                                     error=OSError(EIO, "interrupted"))
+            records.filesystem_delete(adapter, self.key, path, error=OSError(EIO, "unlink failed"))
+        short, unknown, failed, deletion = [call.kwargs for call in capture.call_args_list]
+        self.assertEqual((short["status"], short["bytes"], short["expected_bytes"]), ("short_write", 5, 8))
+        self.assertEqual((unknown["status"], unknown["bytes"]), ("published_size_unknown", None))
+        self.assertEqual((failed["status"], failed["bytes"]), ("failed", None))
+        self.assertEqual((deletion["status"], deletion["error_number"]), ("failed", EIO))
 
     def test_filesystem_session_link_requires_matching_full_key_and_unique_native_tasks(self):
         read = {"src": "cache", "seq": 3, "ns": 7, "event": "read", "basis": "accepted_userspace_read",

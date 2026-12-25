@@ -42,6 +42,35 @@ def read_object(path):
     return value
 
 
+def mtrag_input_bindings(raw, rows, writers):
+    """Bind workload text to the decoder by native response ID and exact token hash."""
+    path = raw / "mtrag-inputs.json"
+    if not path.is_file():
+        return None
+    receipt = read_object(path)
+    requests = receipt.get("requests")
+    if not isinstance(requests, list):
+        raise ValueError("MT-RAG input receipts must contain a request list")
+    bindings = []
+    for item in requests:
+        if not isinstance(item, dict) or not isinstance(item.get("response_id"), str):
+            raise ValueError("MT-RAG input receipt lacks a native response ID")
+        matching = [
+            row for row in rows
+            if row["event"] == "input" and role_name(writers[row["src"]]["role"]) == "decode"
+            and row.get("external_req_id") == item["response_id"]
+            and isinstance(row.get("tokens"), list)
+            and sha256(json.dumps(row["tokens"], separators=(",", ":")).encode("ascii")).hexdigest()
+            == item.get("prompt_sha256")
+        ]
+        bindings.append({
+            "round": item.get("round"), "response_id": item["response_id"],
+            "decode_request": matching[0].get("req") if len(matching) == 1 else None,
+            "status": "exact_response_id_and_prompt_tokens" if len(matching) == 1 else "unresolved",
+        })
+    return {"receipt": path.name, "fixture_sha256": receipt.get("fixture_sha256"), "bindings": bindings}
+
+
 def load_run(raw):
     manifest_path = raw / "manifest.json"
     manifest = read_object(manifest_path)

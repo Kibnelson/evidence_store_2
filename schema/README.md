@@ -8,6 +8,12 @@ Token spans are half-open. A physical slot needs a pool ID, an index and a gener
 
 Capture files contain exact tokens and can contain request content. Use a private run directory. The analyzer writes derived files outside the raw directory.
 
+## Full NIXL payloads
+
+A `tensor_payload` record links bytes to a native P publication or completed D operation using the remote request ID, the operation ID on D, and the ordered block IDs. It also records source block ordinals within the publication, exact slot generations, per-block valid and padding counts, and the private `sample_ref` under `raw/payloads/`. Files contain little-endian BF16 in layer, component, block, token row, head, and dimension order. Each layer contains K followed by V. The bytes exclude padding. The analyzer reconciles whole-block transport bytes independently.
+
+Physical write events identify a device buffer and the affected in-block row ranges with a slot generation. A model write enqueue and its CUDA completion use one operation ID. A zero or copy-on-write invalidation takes away the corresponding earlier row evidence. Missing source coverage prevents inferring residency from silence.
+
 ## Tensor validation
 
 The offline validator groups `sample` records by `comparison_id`, layer, rank and component (`K` or `V`). Each group has explicit `p_target`, `d_before` and `d_after` phase records. A present phase supplies its native `req`, actual half-open token `span`, slot identity with generation, `format`, bytes per row, and a `sample_ref` to raw contiguous rows under `raw/samples/`. The provider records `write_complete` and `generation_verified` when it verifies them in the sampled run. Set `absence_verified` only when a trusted inventory establishes absence.

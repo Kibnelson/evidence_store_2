@@ -22,17 +22,25 @@ def filesystem(source):
         source,
         "                with fdo:\n                    return _readinto_full(fdo, dst_buf)\n",
         "                with fdo:\n"
-        "                    if kvtrace_opened_files is not None:\n"
-        "                        kvtrace_opened_files.append(_kvtrace.filesystem_file_identity(fdo))\n"
-        "                    return _readinto_full(fdo, dst_buf)\n",
+        "                    if kvtrace_opened_files is None:\n"
+        "                        return _readinto_full(fdo, dst_buf)\n"
+        "                    version = _kvtrace.filesystem_file_identity(fdo)\n"
+        "                    try:\n"
+        "                        return _readinto_full(fdo, dst_buf)\n"
+        "                    finally:\n"
+        "                        kvtrace_opened_files.append((version, _kvtrace.filesystem_file_identity(fdo)))\n",
     )
     source = replace_once(
         source,
         '        with open(file_path, "rb") as f:\n            return _readinto_full(f, dst_buf)\n',
         '        with open(file_path, "rb") as f:\n'
-        "            if kvtrace_opened_files is not None:\n"
-        "                kvtrace_opened_files.append(_kvtrace.filesystem_file_identity(f))\n"
-        "            return _readinto_full(f, dst_buf)\n",
+        "            if kvtrace_opened_files is None:\n"
+        "                return _readinto_full(f, dst_buf)\n"
+        "            version = _kvtrace.filesystem_file_identity(f)\n"
+        "            try:\n"
+        "                return _readinto_full(f, dst_buf)\n"
+        "            finally:\n"
+        "                kvtrace_opened_files.append((version, _kvtrace.filesystem_file_identity(f)))\n",
     )
     source = replace_once(
         source,
@@ -60,8 +68,16 @@ def filesystem(source):
         '                async with aiofiles.open(file_path, "rb") as f:\n'
         "                    if self._read_ahead_size is None:\n",
         '                async with aiofiles.open(file_path, "rb") as f:\n'
-        "                    kvtrace_opened_files.append(_kvtrace.filesystem_file_identity(f))\n"
+        "                    kvtrace_version = _kvtrace.filesystem_file_identity(f)\n"
+        "                    kvtrace_opened_files.append((kvtrace_version, None))\n"
         "                    if self._read_ahead_size is None:\n",
+    )
+    source = replace_once(
+        source,
+        "                            num_read = n_head\n\n                    if num_read != expected:\n",
+        "                            num_read = n_head\n\n"
+        "                    kvtrace_opened_files[-1] = (kvtrace_version, _kvtrace.filesystem_file_identity(f))\n"
+        "                    if num_read != expected:\n",
     )
     source = replace_once(
         source,
@@ -76,13 +92,113 @@ def filesystem(source):
         '                logger.exception(\n                    "FSL2Adapter failed to load %s",\n'
         "                    file_path,\n                )\n                continue\n"
         "            finally:\n"
+        "                opened, ended = kvtrace_opened_files[-1] if kvtrace_opened_files else (None, None)\n"
         "                _kvtrace.filesystem_read(\n"
         "                    key, task_id, file_path, num_read, expected_bytes=expected, adapter=self,\n"
-        "                    opened_file=kvtrace_opened_files[-1] if kvtrace_opened_files else None,\n"
-        "                    error=kvtrace_error,\n"
+        "                    opened_file=opened, closed_file=ended, error=kvtrace_error,\n"
         "                )\n\n        loaded_keys = [keys[i] for i in bitmap.get_indices_list()]\n",
     )
-    return source
+    return filesystem_mutations(source)
+
+
+def filesystem_mutations(source):
+    source = replace_once(
+        source,
+        "        self, file_path: Path, buf: Union[bytearray, memoryview, bytes]\n    ) -> None:\n"
+        '        """Synchronous O_DIRECT write',
+        "        self, file_path: Path, buf: Union[bytearray, memoryview, bytes],\n"
+        "        kvtrace_fds: list | None = None,\n    ) -> None:\n"
+        '        """Synchronous O_DIRECT write',
+    )
+    source = replace_once(
+        source,
+        "                    _write_full(fd, buf)\n                finally:\n                    os.close(fd)\n"
+        "                return\n            except OSError as e:",
+        "                    _write_full(fd, buf)\n"
+        "                    if kvtrace_fds is not None:\n"
+        "                        _kvtrace.filesystem_pin_fd(fd, kvtrace_fds)\n"
+        "                finally:\n                    os.close(fd)\n"
+        "                return\n            except OSError as e:",
+    )
+    source = replace_once(
+        source,
+        '        with open(file_path, "wb") as f:\n            f.write(buf)\n',
+        '        with open(file_path, "wb") as f:\n            f.write(buf)\n'
+        "            if kvtrace_fds is not None:\n"
+        "                _kvtrace.filesystem_pin_fd(f.fileno(), kvtrace_fds)\n",
+    )
+    source = replace_once(
+        source,
+        '        pairs: list[tuple[ObjectKey, "MemoryObj"]],\n'
+        "    ) -> tuple[list[ObjectKey], list[int], bool]:\n",
+        '        pairs: list[tuple[ObjectKey, "MemoryObj"]],\n'
+        "        kvtrace_task_id: L2TaskId | None = None,\n"
+        "    ) -> tuple[list[ObjectKey], list[int], bool]:\n",
+    )
+    source = replace_once(
+        source,
+        "            if os.path.exists(file_path):\n                continue\n"
+        "            try:\n                buf = obj.byte_array\n                size = len(buf)\n"
+        "                if self._use_odirect:\n                    self._write_with_odirect(tmp_path, buf)\n",
+        "            if os.path.exists(file_path):\n"
+        "                _kvtrace.filesystem_write(self, kvtrace_task_id, key, file_path, skipped=True)\n"
+        "                continue\n"
+        "            kvtrace_fds = []\n            size = None\n"
+        "            try:\n                buf = obj.byte_array\n                size = len(buf)\n"
+        "                if self._use_odirect:\n                    self._write_with_odirect(tmp_path, buf, kvtrace_fds)\n",
+    )
+    source = replace_once(
+        source,
+        "                        _write_full(fd, buf)\n                    finally:\n                        os.close(fd)\n"
+        "                os.replace(tmp_path, file_path)\n            except Exception:\n",
+        "                        _write_full(fd, buf)\n"
+        "                        _kvtrace.filesystem_pin_fd(fd, kvtrace_fds)\n"
+        "                    finally:\n                        os.close(fd)\n"
+        "                os.replace(tmp_path, file_path)\n"
+        "                _kvtrace.filesystem_write(\n"
+        "                    self, kvtrace_task_id, key, file_path, published=True, expected_bytes=size,\n"
+        "                    opened_file=_kvtrace.filesystem_published_identity(kvtrace_fds, file_path),\n"
+        "                )\n"
+        "            except Exception as error:\n"
+        "                _kvtrace.filesystem_write(self, kvtrace_task_id, key, file_path,\n"
+        "                                          expected_bytes=size, error=error)\n",
+    )
+    source = replace_once(
+        source,
+        "                failed = True\n                continue\n            stored.append(key)\n",
+        "                failed = True\n                continue\n"
+        "            finally:\n                for kvtrace_fd in kvtrace_fds:\n"
+        "                    _kvtrace.filesystem_close_fd(kvtrace_fd)\n"
+        "            stored.append(key)\n",
+    )
+    source = replace_once(
+        source, "None, self._store_keys_sync, batch\n", "None, self._store_keys_sync, batch, task_id\n",
+    )
+    return replace_once(
+        source,
+        "            async with sem:\n                try:\n"
+        "                    size = (await aiofiles.os.stat(file_path)).st_size\n"
+        "                    await aiofiles.os.unlink(file_path)\n"
+        "                except FileNotFoundError:\n                    return None\n"
+        '                except Exception:\n                    logger.exception(\n'
+        '                        "FSL2Adapter failed to delete %s",\n'
+        "                        file_path,\n                    )\n                    return None\n"
+        "            return key, size\n",
+        "            async with sem:\n                kvtrace_stat = None\n                kvtrace_error = None\n"
+        "                try:\n                    metadata = await aiofiles.os.stat(file_path)\n"
+        "                    size = metadata.st_size\n"
+        "                    kvtrace_stat = _kvtrace.filesystem_stat_identity(metadata)\n"
+        "                    await aiofiles.os.unlink(file_path)\n"
+        "                except FileNotFoundError as error:\n                    kvtrace_error = error\n"
+        "                    return None\n"
+        "                except Exception as error:\n                    kvtrace_error = error\n"
+        '                    logger.exception(\n                        "FSL2Adapter failed to delete %s",\n'
+        "                        file_path,\n                    )\n                    return None\n"
+        "                finally:\n                    _kvtrace.filesystem_delete(\n"
+        "                        self, key, file_path, path_snapshot=kvtrace_stat, error=kvtrace_error,\n"
+        "                    )\n"
+        "            return key, size\n",
+    )
 
 
 def transform(module, source):
@@ -200,12 +316,19 @@ def transform(module, source):
             source,
             "            # Begin async xfer.\n            self.nixl_wrapper.transfer(handle)\n",
             "            kvtrace_operation = None\n"
-            "            if _kvtrace_live.enabled():\n"
+            "            if _kvtrace_live.any_sampling():\n"
             "                kvtrace_operation = _kvtrace.nixl_operation_id()\n"
-            "                _kvtrace_live.before_read(\n"
-            "                    self, request_id, remote_request_id, local_block_ids, remote_block_ids,\n"
-            "                    region_indexed=by_region, operation=kvtrace_operation,\n"
-            "                )\n"
+            "                if _kvtrace_live.nixl_payload.enabled():\n"
+            "                    _kvtrace_live.payload_receive_plan(\n"
+            "                        self, request_id, remote_request_id, local_block_ids, remote_block_ids,\n"
+            "                        pairs, remote_info, by_region=by_region, awaiting=awaiting_kvs,\n"
+            "                        operation=kvtrace_operation, remote_rank=remote_rank,\n"
+            "                    )\n"
+            "                else:\n"
+            "                    _kvtrace_live.before_read(\n"
+            "                        self, request_id, remote_request_id, local_block_ids, remote_block_ids,\n"
+            "                        region_indexed=by_region, operation=kvtrace_operation,\n"
+            "                    )\n"
             "            # Begin async xfer.\n            self.nixl_wrapper.transfer(handle)\n",
         )
         source = replace_once(

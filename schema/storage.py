@@ -227,6 +227,48 @@ def link_filesystem_reads(reads, l2_load_completions, prefetch_submissions):
         yield _link_filesystem_read(row, completions, submissions)
 
 
+def filesystem_operations(reads, writes, deletes):
+    """Expose per-key filesystem outcomes with evidence from the same adapter instance."""
+    rows = [
+        row for row in reads
+        if row.get("basis") in {"accepted_userspace_read", "filesystem_read_attempt"}
+        and row.get("backend") == "fs"
+    ]
+    rows.extend(writes)
+    rows.extend(deletes)
+    publications = {}
+    for row in sorted(rows, key=lambda row: (row["src"], row["seq"])):
+        copy = row.get("copy")
+        if not isinstance(copy, dict):
+            copy = {}
+        generation = _text(copy.get("generation"))
+        path = _text(copy.get("path"))
+        adapter = _text(row.get("adapter"))
+        origin = (row["src"], adapter, path) if adapter is not None and path is not None else None
+        receipt = None
+        if origin is not None:
+            if row["event"] == "filesystem_write" and row.get("published") is True:
+                # Even without an observed generation, a replacement ends the
+                # earlier pathname binding for this adapter.
+                publications[origin] = row if generation is not None else None
+            elif row["event"] == "filesystem_delete" and row.get("status") in {"completed", "not_found"}:
+                publications.pop(origin, None)
+            elif row["event"] == "read":
+                prior = publications.get(origin)
+                if row.get("status") == "not_found":
+                    publications.pop(origin, None)
+                elif generation is not None and prior is not None:
+                    if prior["copy"]["generation"] == generation and prior["key"] == row["key"]:
+                        receipt = _evidence(prior)
+                    else:
+                        publications.pop(origin, None)
+        yield {
+            "evidence": _evidence(row),
+            **{key: value for key, value in row.items() if key not in {"src", "seq", "ns"}},
+            "matching_publication": receipt,
+        }
+
+
 def _link_filesystem_read(row, completions, submissions):
     key = row.get("key")
     if not (

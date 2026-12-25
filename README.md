@@ -23,15 +23,15 @@ python3 -m analyzer "$raw" --output "$analysis"
 python3 -B -m unittest discover -s tests -v
 ```
 
-Use `--require partial-nixl --require blend` for the Blend-on A4-derived synthetic fixture. Use `--require partial-nixl` for the prefix control and `--require trace` for the frozen MT-RAG case. The analyzer assigns each completed NIXL read to one attempt on its exact decoder. A missing attempt or an unassigned read leaves the exact run total unknown. A notification qualifies as zero NIXL payload only with a compatible native receive plan, observed local coverage and complete evidence. A submitted handle with no verified completion has unknown delivery.
+Use `--require trace --require nixl-payload` for the full MT-RAG capture. The analyzer assigns each completed NIXL read to one attempt on its exact decoder and compares the saved P and D K/V bytes in native block order. A missing attempt or an unassigned read leaves the exact run total unknown. A notification qualifies as zero NIXL payload only with a compatible native receive plan, observed local coverage and complete evidence. A submitted handle with no verified completion has unknown delivery.
 
 Use `--require mp-restore` for the direct shared-memory restore and `--require filesystem-restore --require metadata-touch` for the filesystem control. Pass the matching serving receipt with `--probe-receipt`. These checks join exact engine input tokens to the same native MP object hashes for the seed and decoder. A matched transfer start, copied-object geometry, and GPU completion establish the restore. For the pinned Qwen BF16 control, two 256-token objects total 72 MiB. The filesystem gate reconciles a full accepted read for each object and records short or failed reads separately. The metadata-only gate checks every warm request session for payload reads, GPU restores, and Blend scatter.
 
-Use `--require partial-nixl --require blend --require kv-samples` for the opt-in synthetic tensor validation. The samples cover eight layer-0 rows of the shifted span. The analyzer compares P's target with D's earlier cached rows and with the completed transfer on D. It verifies the sampled K and V bytes after delivery and reports the D-before comparison separately.
+The MT-RAG capture writes the actual P/D payloads during serving. It verifies valid rows on all 36 layers and reports earlier matching decoder row fingerprints. The report flags observed slot reassignments or writes that invalidate a candidate. Earlier residency stays unverified where any write or invalidation path is missing. The raw input receipt contains the frozen messages and rendered text.
 
 The analyzer writes coverage, metrics, timelines, a tensor validation report, and an analysis receipt outside the raw capture. NIXL 1.5.2 reports the prepared descriptor count after merging adjacent pairs. The analyzer retains that count alongside the original ordered pairs, checks the possible merge bounds, and reconciles completion bytes exactly. [NIXL 1.5.2 transfer preparation](https://github.com/ai-dynamo/nixl/blob/v1.5.2/src/core/nixl_agent.cpp#L739-L812)
 
-Native LMCache records retain candidate hashes, completed lookup coverage, and evidenced storage events. The report distinguishes a cache access from a data copy.
+Native LMCache records retain candidate hashes, completed lookup coverage, and evidenced storage events. Review `filesystem_operations` for per-key writes, skips, reads, and deletions, `mp_copy_phases` for the observed native transfer stages, and `device_kv_records` for observed model writes and invalidations. Userspace file bytes and native GPU copy stages have distinct accounting.
 
 ## First adapter coverage
 
