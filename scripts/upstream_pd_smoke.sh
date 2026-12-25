@@ -165,20 +165,35 @@ if [[ -n "$l2_parent" ]]; then
   printf 'L2 directory %s\n' "$l2_root"
 fi
 pids=()
+serving_pids=()
+cache_server_pids=()
 ipc_dir=
+stop_trace_processes() {
+  local signal="$1" i pid
+  shift
+  local -a group_pids=("$@")
+  local deadline=$((SECONDS + 30))
+  for ((i=${#group_pids[@]}-1; i>=0; i--)); do
+    kill "-$signal" -- "${group_pids[i]}" 2>/dev/null || true
+  done
+  for pid in "$@"; do
+    while kill -0 -- "-$pid" 2>/dev/null && (( SECONDS < deadline )); do sleep 1; done
+    if kill -0 -- "-$pid" 2>/dev/null; then
+      printf '%s\n' "$pid" >> "$report/forced-shutdown-pgids.txt"
+      kill -KILL -- "-$pid" 2>/dev/null || true
+    fi
+  done
+}
 stop_processes() {
   local i pid
   if [[ -z "${pids[0]:-}" ]]; then return 0; fi
-  for ((i=${#pids[@]}-1; i>=0; i--)); do kill -TERM -- "-${pids[i]}" 2>/dev/null || true; done
   if [[ -n "$trace_case" ]]; then
-    local deadline=$((SECONDS + 30))
-    for pid in "${pids[@]}"; do
-      while kill -0 -- "-$pid" 2>/dev/null && (( SECONDS < deadline )); do sleep 1; done
-      if kill -0 -- "-$pid" 2>/dev/null; then
-        printf '%s\n' "$pid" >> "$report/forced-shutdown-pgids.txt"
-        kill -KILL -- "-$pid" 2>/dev/null || true
-      fi
-    done
+    # Let vLLM's frontend stop EngineCore while LMCache is still reachable.
+    if [[ -n "${serving_pids[0]:-}" ]]; then stop_trace_processes TERM "${serving_pids[@]}"; fi
+    # Uvicorn replays the signal after teardown. SIGINT lets Python run atexit.
+    if [[ -n "${cache_server_pids[0]:-}" ]]; then stop_trace_processes INT "${cache_server_pids[@]}"; fi
+  else
+    for ((i=${#pids[@]}-1; i>=0; i--)); do kill -TERM -- "-${pids[i]}" 2>/dev/null || true; done
   fi
   for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
   pids=()
@@ -334,6 +349,10 @@ launch_process() {
   setsid "$@" > "$results/$actor.log" 2>&1 9>&- &
   last_pid=$!
   pids+=("$last_pid")
+  case "$actor" in
+    lmcache-*) cache_server_pids+=("$last_pid") ;;
+    *) serving_pids+=("$last_pid") ;;
+  esac
 }
 
 trace_env() {
@@ -387,6 +406,7 @@ launch_engine() {
   fi
   if [[ -n "$trace_case" ]]; then
     engine_args+=(--block-size 16 --dtype bfloat16)
+    engine_env+=("VLLM_WORKER_SHUTDOWN_TIMEOUT_SECONDS=20")
   fi
   trace_env "$actor" "$pythonpath"
   cache_config="{\"kv_connector\":\"$cache_connector\",\"kv_connector_module_path\":\"$cache_module\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.host\":\"grpc://127.0.0.1\",\"lmcache.mp.port\":$cache_port,\"lmcache.mp.use_vmm_api\":false,\"lmcache.mp.save_decode_cache\":false$cache_extra}}"

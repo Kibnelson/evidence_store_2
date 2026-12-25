@@ -24,7 +24,7 @@ The synthetic fixture uses the v4 plan's eight-token insertion. Run it first wit
 | 241 | 749 | 244 |
 | 242 | 829 | 543 |
 
-The synthetic BF16 geometry predicts 108 MiB for R1's 48 transferred blocks and 72 MiB for R2's 32 transferred blocks after 16 decoder-local blocks. The gate compares ordered source and destination block pairs, lengths from native registration, and completion telemetry before accepting those predictions. Each completed NIXL operation must belong to one reconciled attempt on the specific decoder. The exact total stays unknown when any operation or scheduled attempt lacks matching evidence. Notification-only handling is a separate CPU regression. The pinned Qwen path caps ordinary local reuse below the final prompt token, so the GPU pilot still needs to establish whether an actual full-local notification can occur.
+The synthetic BF16 geometry predicts 108 MiB for R1's 48 transferred blocks and 72 MiB for R2's 32 transferred blocks after 16 decoder-local blocks. The gate compares ordered source and destination block pairs, lengths from native registration, and completion telemetry before accepting those predictions. NIXL can merge adjacent pairs when preparing a transfer. The analyzer checks the completed byte count exactly and checks the prepared descriptor count against the bounds implied by the ordered pairs. Each completed NIXL operation must belong to one reconciled attempt on the specific decoder. The exact total stays unknown when any operation or scheduled attempt lacks matching evidence. Notification-only handling is a separate CPU regression. The pinned Qwen path caps ordinary local reuse below the final prompt token, so the GPU pilot still needs to establish whether an actual full-local notification can occur.
 
 ## 1. Allocate GPUs
 
@@ -131,11 +131,12 @@ On the two-GPU allocation, run the prefix control first. Its analyzer verifies b
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="$workspace/kv-tracing/runtime/$SLURM_JOB_ID"
+  launcher="${ES2_KVTRACE_LAUNCHER:-$root/source}"
   parent="$workspace/kv-tracing/results/$SLURM_JOB_ID"
   mkdir -p "$parent"
   attempt="$(mktemp -d "$parent/synthetic.prefix.XXXXXX")"
   ES2_PD_BLEND=0 ES2_PD_STORAGE_MODE=memory ES2_KVTRACE_CHECKOUT="$root/tracing" \
-    bash "$root/source/scripts/upstream_pd_smoke.sh" \
+    bash "$launcher/scripts/upstream_pd_smoke.sh" \
       "$workspace/common/manifest.json" "$root" "$attempt" --trace-synthetic
   reports=("$attempt"/results.*)
   test "${#reports[@]}" = 1
@@ -157,6 +158,7 @@ The launcher starts fresh workers, stages the reviewed adapters, and sends the s
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="$workspace/kv-tracing/runtime/$SLURM_JOB_ID"
+  launcher="${ES2_KVTRACE_LAUNCHER:-$root/source}"
   case "${phase:?Set phase to synthetic or mtrag}" in
     synthetic) checks=(--require partial-nixl --require blend) ;;
     mtrag) checks=(--require trace) ;;
@@ -167,7 +169,7 @@ The launcher starts fresh workers, stages the reviewed adapters, and sends the s
   attempt="$(mktemp -d "$parent/$phase.capture.XXXXXX")"
   printf 'Capture attempt %s\n' "$attempt"
   ES2_PD_BLEND=1 ES2_PD_STORAGE_MODE=memory ES2_KVTRACE_CHECKOUT="$root/tracing" \
-    bash "$root/source/scripts/upstream_pd_smoke.sh" \
+    bash "$launcher/scripts/upstream_pd_smoke.sh" \
       "$workspace/common/manifest.json" "$root" "$attempt" "--trace-$phase"
   reports=("$attempt"/results.*)
   test "${#reports[@]}" = 1
@@ -200,6 +202,7 @@ The analyzer matches the P seed and D lookup token spans to the published object
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="$workspace/kv-tracing/runtime/$SLURM_JOB_ID"
+  launcher="${ES2_KVTRACE_LAUNCHER:-$root/source}"
   parent="$workspace/kv-tracing/results/$SLURM_JOB_ID"
   mkdir -p "$parent"
   for storage in memory independent-l2; do
@@ -211,7 +214,7 @@ The analyzer matches the P seed and D lookup token spans to the published object
     attempt="$(mktemp -d "$parent/shared-mp.$storage.XXXXXX")"
     ES2_PD_BLEND=1 ES2_PD_STORAGE_MODE="$storage" ES2_KVTRACE_CHECKOUT="$root/tracing" \
       ES2_PD_L2_ROOT="$workspace/kv-tracing/l2/$SLURM_JOB_ID" \
-      bash "$root/source/scripts/upstream_pd_smoke.sh" \
+      bash "$launcher/scripts/upstream_pd_smoke.sh" \
         "$workspace/common/manifest.json" "$root" "$attempt" --trace-shared-mp
     reports=("$attempt"/results.*)
     test "${#reports[@]}" = 1
@@ -226,6 +229,35 @@ The analyzer matches the P seed and D lookup token spans to the published object
 ```
 
 These direct controls use MP for reuse. Interpret their L1/L2 and GPU restore receipts separately from the routed NIXL handoff gate.
+
+## Retry with the existing build
+
+If a launcher or tracing update is available while the allocation is still open, keep the built source checkout at its recorded commit. Use a separate launcher checkout and update the tracing checkout. The launcher checks that its upstream source trees match the existing build.
+
+```bash
+if (
+  set -u
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+  root="/home/slurm/llminference/$(id -un)/es2-upstream-pd/kv-tracing/runtime/$SLURM_JOB_ID"
+  if [[ ! -s "$root/runtime-ready" ]]; then
+    printf 'Build the runtime for this allocation in Step 3.\n' >&2
+    exit 1
+  fi
+  git -C "$root/tracing" pull --ff-only || exit $?
+  launcher="$root/trace-launcher"
+  if [[ -d "$launcher/.git" ]]; then
+    git -C "$launcher" pull --ff-only
+  else
+    git clone --depth=1 --single-branch --no-tags \
+      --branch evidence_store_2_upstream_pd_mp_per_engine_blend_trace_test \
+      https://github.com/Kibnelson/evidence_store_2.git "$launcher"
+  fi
+); then
+  export ES2_KVTRACE_LAUNCHER="/home/slurm/llminference/$(id -un)/es2-upstream-pd/kv-tracing/runtime/$SLURM_JOB_ID/trace-launcher"
+fi
+```
+
+Return to Step 4 and run the prefix control. The new attempt writes to a fresh results directory. Check `analysis/coverage.json` for closed writers and `analysis/README.md` for the exact completed NIXL bytes before running the Blend fixture.
 
 ## Coverage for the first pilot
 
