@@ -11,14 +11,21 @@ The frozen MT-RAG workload sends five aviation turns in order, using the supplie
 
 ## 1. Allocate four GPUs
 
-On `teach-node-09`, start a dedicated tmux session and request the four RTX A5000s on `gpu-grad-01`.
+On `teach-node-09`, start or attach to the tmux session.
 
 ```bash
 tmux new-session -A -s es2-kvtrace-mtrag /bin/bash -il
-module load slurm
-srun -p all -A oana2026 -q research12h -N 1 -w gpu-grad-01 \
-  --gpus=4 -c 16 --mem=192G -t 12:00:00 --pty /bin/bash -l
 ```
+
+Inside tmux, request four RTX A5000s on `gpu-grad-01`.
+
+```bash
+module load slurm &&
+  srun -p all -A oana2026 -q research12h -N 1 -w gpu-grad-01 \
+    --gpus=4 -c 16 --mem=192G -t 12:00:00 --pty /bin/bash -l
+```
+
+Wait for the `gpu-grad-01` prompt before starting Step 2.
 
 ## 2. Clone both branches inside the allocation
 
@@ -31,6 +38,7 @@ Run this on `gpu-grad-01`.
   : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
   test "$(hostname -s)" = gpu-grad-01
   mountpoint -q /home/slurm/llminference
+  printf 'Slurm job %s, CUDA devices %s\n' "$SLURM_JOB_ID" "${CUDA_VISIBLE_DEVICES:-unset}"
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="$workspace/kv-tracing/runtime/$SLURM_JOB_ID"
   mkdir -p "$root" "$workspace/common"
@@ -85,6 +93,10 @@ The five original requests in this run supply the event and payload evidence. P 
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="$workspace/kv-tracing/runtime/$SLURM_JOB_ID"
   launcher="${ES2_KVTRACE_LAUNCHER:-$root/source}"
+  if [[ "$launcher" != "$root/source" && "$launcher" != "$root/trace-launcher" ]]; then
+    printf 'Launcher belongs to another runtime. Unset ES2_KVTRACE_LAUNCHER and retry.\n' >&2
+    exit 1
+  fi
   parent="$workspace/kv-tracing/results/$SLURM_JOB_ID"
   mkdir -p "$parent"
   attempt="$(mktemp -d "$parent/mtrag.capture.XXXXXX")"
@@ -111,7 +123,7 @@ The five original requests in this run supply the event and payload evidence. P 
 - `raw/mtrag-inputs.json` holds the frozen messages and rendered prompts. `pd/replay/mtrag/` also holds the raw HTTP responses. The analyzer binds the text receipt by exact response ID and prompt tokens, recording unresolved bindings explicitly.
 - `raw/install-plan.json`, `raw/health/`, and `analysis/coverage.json` identify the active hooks, delivered and missing events, and writer closure.
 - `analysis/metrics.json` and `analysis/timelines.jsonl` show paired engine inputs and decoder assignments from the NIXL handoff evidence. In the metrics, `filesystem_operations` tracks writes, existing-file skips, reads, and deletions. `mp_copy_phases` tracks native phase timings. `device_kv_records` contains observed model writes and allocation evidence.
-- `analysis/nixl-payloads.json` joins the saved P and D bytes by native publication, read operation, and ordered block IDs. The report compares valid rows at each layer and excludes padding from row fingerprints. NIXL completion bytes still account for the physical blocks carried by the transfer.
+- `analysis/nixl-payloads.json` joins the saved P and D bytes by native publication, read operation, and ordered block IDs. The analyzer checks each slot against its native allocation records and checks the total size of the payload files against the capture budget. It compares valid rows at each layer and excludes padding from row fingerprints. NIXL completion bytes account for the physical blocks carried by the transfer.
 - Earlier matching fingerprints identify candidates for reuse. A recorded overwrite or slot reassignment invalidates an earlier candidate. Measuring avoidable bytes also requires proving that the earlier rows were still valid on the same device when the later transfer was posted.
 
 L2 writes and reads appear as the workload uses them. An L1 hit can satisfy an object without a filesystem read. Use the saved event receipts to establish the actual path for each read. The earlier shared-MP force-restore control on job `33343` is separate evidence for the filesystem path.
@@ -142,6 +154,5 @@ if (
   export ES2_KVTRACE_LAUNCHER="/home/slurm/llminference/$(id -un)/es2-upstream-pd/kv-tracing/runtime/$SLURM_JOB_ID/trace-launcher"
 fi
 ```
-
 
 Return to Step 4. Each attempt writes a new results directory under the current job.
