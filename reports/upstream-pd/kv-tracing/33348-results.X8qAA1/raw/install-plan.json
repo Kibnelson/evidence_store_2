@@ -1,0 +1,289 @@
+{
+  "schema": "1.0",
+  "deployment": "/home/slurm/llminference/nbore/es2-upstream-pd/kv-tracing/runtime/33347/source",
+  "expected_pins": {
+    "vllm": {
+      "commit": "b24eda7127a9c5c317f699db3f580135eec7322b",
+      "tree": "02eb2d498f23077281956678e4123b5283ac751a"
+    },
+    "lmcache": {
+      "commit": "bb3d7b6e935ae95811e72adf7741a97e816784b3",
+      "tree": "9f21e82dd5254208b32c650a481c65be3b28ea07"
+    }
+  },
+  "observed_pins": {
+    "vllm": {
+      "commit": "b24eda7127a9c5c317f699db3f580135eec7322b",
+      "tree": "02eb2d498f23077281956678e4123b5283ac751a"
+    },
+    "lmcache": {
+      "commit": "bb3d7b6e935ae95811e72adf7741a97e816784b3",
+      "tree": "9f21e82dd5254208b32c650a481c65be3b28ea07"
+    }
+  },
+  "adapters": [
+    {
+      "module": "vllm.v1.engine.core",
+      "path": "third_party/checkouts/vllm/vllm/v1/engine/core.py",
+      "sha256": "f2c2e6b282fe04719f2b177ed14a4282a0dcbee79f286e9e70b0da49af0ebebb",
+      "roles": [
+        "prefill",
+        "decode"
+      ],
+      "method": "attach",
+      "boundary": "EngineCore.preprocess_add_request",
+      "verdict": "staged",
+      "observed_sha256": "f2c2e6b282fe04719f2b177ed14a4282a0dcbee79f286e9e70b0da49af0ebebb"
+    },
+    {
+      "module": "vllm.distributed.kv_transfer.kv_connector.v1.nixl.pull_scheduler",
+      "path": "third_party/checkouts/vllm/vllm/distributed/kv_transfer/kv_connector/v1/nixl/pull_scheduler.py",
+      "sha256": "71c24c5d03b97baca11ca21fc94d0ca7ac3ea352c0cb67c9bda71478475606b0",
+      "roles": [
+        "prefill",
+        "decode"
+      ],
+      "method": "attach",
+      "boundary": "NixlPullConnectorScheduler.request_finished and update_state_after_alloc",
+      "verdict": "staged",
+      "observed_sha256": "71c24c5d03b97baca11ca21fc94d0ca7ac3ea352c0cb67c9bda71478475606b0"
+    },
+    {
+      "module": "vllm.distributed.kv_transfer.kv_connector.v1.nixl.connector",
+      "path": "third_party/checkouts/vllm/vllm/distributed/kv_transfer/kv_connector/v1/nixl/connector.py",
+      "sha256": "a6294d0efb6a8007cee783d54cc8e19e6e7e4b1325365291405d62a0cdbcc6b3",
+      "roles": [
+        "prefill",
+        "decode"
+      ],
+      "method": "attach",
+      "boundary": "NixlPullConnector.register_kv_caches for opt-in sampling",
+      "verdict": "staged",
+      "observed_sha256": "a6294d0efb6a8007cee783d54cc8e19e6e7e4b1325365291405d62a0cdbcc6b3"
+    },
+    {
+      "module": "vllm.distributed.kv_transfer.kv_connector.v1.nixl.pull_worker",
+      "path": "third_party/checkouts/vllm/vllm/distributed/kv_transfer/kv_connector/v1/nixl/pull_worker.py",
+      "sha256": "2398e58ad54508465464d61a16a21056a485b7cabfadaa514186911f9be08b7a",
+      "roles": [
+        "decode"
+      ],
+      "method": "overlay",
+      "boundary": "NixlPullConnectorWorker._read_blocks",
+      "verdict": "staged",
+      "observed_sha256": "2398e58ad54508465464d61a16a21056a485b7cabfadaa514186911f9be08b7a"
+    },
+    {
+      "module": "vllm.distributed.kv_transfer.kv_connector.v1.nixl.base_worker",
+      "path": "third_party/checkouts/vllm/vllm/distributed/kv_transfer/kv_connector/v1/nixl/base_worker.py",
+      "sha256": "1e60110b3ccfc10cb86d53bd94f3e29be3e18bc5183c00f758c3253ab20f8e1d",
+      "roles": [
+        "decode"
+      ],
+      "method": "overlay",
+      "boundary": "NixlBaseConnectorWorker._pop_done_transfers",
+      "verdict": "staged",
+      "observed_sha256": "1e60110b3ccfc10cb86d53bd94f3e29be3e18bc5183c00f758c3253ab20f8e1d"
+    },
+    {
+      "module": "vllm.v1.core.sched.scheduler",
+      "path": "third_party/checkouts/vllm/vllm/v1/core/sched/scheduler.py",
+      "sha256": "d26621c690ed924d5da286b022ac0f0d7d44d3caa2b5add73fb4743b25de3295",
+      "roles": [
+        "decode"
+      ],
+      "method": "attach",
+      "boundary": "Scheduler._get_local_prefix_cache_hit and _handle_blocked_waiting_request",
+      "verdict": "staged",
+      "observed_sha256": "d26621c690ed924d5da286b022ac0f0d7d44d3caa2b5add73fb4743b25de3295"
+    },
+    {
+      "module": "vllm.v1.core.block_pool",
+      "path": "third_party/checkouts/vllm/vllm/v1/core/block_pool.py",
+      "sha256": "30d66bd2ee5c79974e17e883aeaddb19fdc66137d7deddd68211b9ef782ab8f1",
+      "roles": [
+        "prefill",
+        "decode"
+      ],
+      "method": "overlay",
+      "boundary": "BlockPool allocation, references and cache index",
+      "verdict": "staged",
+      "observed_sha256": "30d66bd2ee5c79974e17e883aeaddb19fdc66137d7deddd68211b9ef782ab8f1"
+    },
+    {
+      "module": "vllm.v1.core.single_type_kv_cache_manager",
+      "path": "third_party/checkouts/vllm/vllm/v1/core/single_type_kv_cache_manager.py",
+      "sha256": "7463f295d7c66cacb79e0e2bd09c132eb9a322fe69e83f7c9f5c021b6830c4f9",
+      "roles": [
+        "prefill",
+        "decode"
+      ],
+      "method": "overlay",
+      "boundary": "Single-type cache copy-on-write reference changes",
+      "verdict": "staged",
+      "observed_sha256": "7463f295d7c66cacb79e0e2bd09c132eb9a322fe69e83f7c9f5c021b6830c4f9"
+    },
+    {
+      "module": "vllm.v1.worker.gpu.model_runner",
+      "path": "third_party/checkouts/vllm/vllm/v1/worker/gpu/model_runner.py",
+      "sha256": "6395ffa476985af7ef36f969264f2a99de11f002b53a0cd5a0e7d6c4980ef6ab",
+      "roles": [
+        "prefill",
+        "decode"
+      ],
+      "method": "attach",
+      "boundary": "Opt-in eager model batch and KV mutation boundaries",
+      "verdict": "staged",
+      "observed_sha256": "6395ffa476985af7ef36f969264f2a99de11f002b53a0cd5a0e7d6c4980ef6ab"
+    },
+    {
+      "module": "vllm.v1.attention.backends.flash_attn",
+      "path": "third_party/checkouts/vllm/vllm/v1/attention/backends/flash_attn.py",
+      "sha256": "8815766f768f709942aa7360dca30766d4e4e1fe19e44770aeba34e66ad89679",
+      "roles": [
+        "prefill",
+        "decode"
+      ],
+      "method": "attach",
+      "boundary": "Opt-in FlashAttention KV write enqueue and completion",
+      "verdict": "staged",
+      "observed_sha256": "8815766f768f709942aa7360dca30766d4e4e1fe19e44770aeba34e66ad89679"
+    },
+    {
+      "module": "lmcache.v1.mp_observability.event_bus",
+      "path": "third_party/checkouts/lmcache/lmcache/v1/mp_observability/event_bus.py",
+      "sha256": "763a4b701c92c90e3d5ca823009ca4bfba6cb384c1247b0631a180bf56b127b9",
+      "roles": [
+        "lmcache"
+      ],
+      "method": "native",
+      "boundary": "init_event_bus register_subscriber/subscribe_drops",
+      "verdict": "staged",
+      "observed_sha256": "763a4b701c92c90e3d5ca823009ca4bfba6cb384c1247b0631a180bf56b127b9"
+    },
+    {
+      "module": "lmcache.integration.vllm.vllm_multi_process_adapter",
+      "path": "third_party/checkouts/lmcache/lmcache/integration/vllm/vllm_multi_process_adapter.py",
+      "sha256": "515fc62335a80ec505640b293f20e33ef2fb6befdf098d7d26a1bcdd0f46bd23",
+      "roles": [
+        "prefill",
+        "decode"
+      ],
+      "method": "attach",
+      "boundary": "LMCacheMPSchedulerAdapter.maybe_submit_lookup_request",
+      "verdict": "staged",
+      "observed_sha256": "515fc62335a80ec505640b293f20e33ef2fb6befdf098d7d26a1bcdd0f46bd23"
+    },
+    {
+      "module": "lmcache.v1.distributed.storage_manager",
+      "path": "third_party/checkouts/lmcache/lmcache/v1/distributed/storage_manager.py",
+      "sha256": "b29fcb5242a2f5613180cf8c2b5794edf8ba663b68d1d6ba64728436ddfc5542",
+      "roles": [
+        "lmcache"
+      ],
+      "method": "attach",
+      "boundary": "StorageManager.submit_prefetch_task",
+      "verdict": "staged",
+      "observed_sha256": "b29fcb5242a2f5613180cf8c2b5794edf8ba663b68d1d6ba64728436ddfc5542"
+    },
+    {
+      "module": "lmcache.v1.distributed.storage_controllers.prefetch_controller",
+      "path": "third_party/checkouts/lmcache/lmcache/v1/distributed/storage_controllers/prefetch_controller.py",
+      "sha256": "d4131e02b185ae0a35724fe4818bf99fc555499d70bb20495e2cab27d6b3efd7",
+      "roles": [
+        "lmcache"
+      ],
+      "method": "overlay",
+      "boundary": "PrefetchController._poll_load_results and _publish_result",
+      "verdict": "staged",
+      "observed_sha256": "d4131e02b185ae0a35724fe4818bf99fc555499d70bb20495e2cab27d6b3efd7"
+    },
+    {
+      "module": "lmcache.v1.distributed.l2_adapters.fs_l2_adapter",
+      "path": "third_party/checkouts/lmcache/lmcache/v1/distributed/l2_adapters/fs_l2_adapter.py",
+      "sha256": "f23eba86b818a83a7d445e49f19565d6a54a356a5ce840eb85ad7421f27a618e",
+      "roles": [
+        "lmcache"
+      ],
+      "method": "overlay",
+      "boundary": "FSL2Adapter per-key filesystem reads, publications, skips, and deletes",
+      "verdict": "staged",
+      "observed_sha256": "f23eba86b818a83a7d445e49f19565d6a54a356a5ce840eb85ad7421f27a618e"
+    },
+    {
+      "module": "lmcache.v1.distributed.l2_adapters.base",
+      "path": "third_party/checkouts/lmcache/lmcache/v1/distributed/l2_adapters/base.py",
+      "sha256": "11d1721a503481f7bf44bbcc51c4bce5d1c197021261cd058105ee8dfe4b306f",
+      "roles": [
+        "lmcache"
+      ],
+      "method": "overlay",
+      "boundary": "L2AdapterInterface.submit_touch",
+      "verdict": "staged",
+      "observed_sha256": "11d1721a503481f7bf44bbcc51c4bce5d1c197021261cd058105ee8dfe4b306f"
+    },
+    {
+      "module": "lmcache.v1.multiprocess.modules.lookup",
+      "path": "third_party/checkouts/lmcache/lmcache/v1/multiprocess/modules/lookup.py",
+      "sha256": "37662acab242bf6a84db2e039d2773b3074c17751007985a8eda6d4aa66fbfac",
+      "roles": [
+        "lmcache"
+      ],
+      "method": "overlay",
+      "boundary": "MP lookup complete chunk bindings and metadata touches",
+      "verdict": "staged",
+      "observed_sha256": "37662acab242bf6a84db2e039d2773b3074c17751007985a8eda6d4aa66fbfac"
+    },
+    {
+      "module": "lmcache.v1.multiprocess.modules.lmcache_driven_transfer",
+      "path": "third_party/checkouts/lmcache/lmcache/v1/multiprocess/modules/lmcache_driven_transfer.py",
+      "sha256": "665fdd556802484420badd978fb9a1577b8f07a0b7a1f3320b69520e4ec2f123",
+      "roles": [
+        "lmcache"
+      ],
+      "method": "overlay",
+      "boundary": "LMCacheDrivenTransferModule.retrieve object geometry",
+      "verdict": "staged",
+      "observed_sha256": "665fdd556802484420badd978fb9a1577b8f07a0b7a1f3320b69520e4ec2f123"
+    },
+    {
+      "module": "es2_mp_blend.model",
+      "path": "es2_mp_blend/model.py",
+      "sha256": "e455d643a577d3d649615afca86e42ebed9988653b791ffffdc6522ae8e176f7",
+      "roles": [
+        "prefill"
+      ],
+      "method": "attach",
+      "boundary": "_record_blend",
+      "verdict": "staged",
+      "observed_sha256": "e455d643a577d3d649615afca86e42ebed9988653b791ffffdc6522ae8e176f7"
+    },
+    {
+      "module": "es2_mp_blend.connector",
+      "path": "es2_mp_blend/connector.py",
+      "sha256": "3027d224d41e257035d1d1f83bad9025026e4ea5c5cd3132850bfaba4d3c44fb",
+      "roles": [
+        "prefill"
+      ],
+      "method": "overlay",
+      "boundary": "EvidenceStoreMPBlendConnector._load_sparse_prefill",
+      "verdict": "staged",
+      "observed_sha256": "3027d224d41e257035d1d1f83bad9025026e4ea5c5cd3132850bfaba4d3c44fb"
+    }
+  ],
+  "unsupported": {
+    "router_dispatch": "The standalone router wheel has no reviewed dispatch adapter.",
+    "gpu_device_residency": "Opt-in eager FlashAttention write events do not establish complete device residency. Connector copies, model-specific writes, and all-rank device readiness require separate evidence.",
+    "gpu_kv_cross_rank_identity": "Scheduler slot generations are not projected into worker physical descriptor IDs across ranks or layouts.",
+    "nixl_mixed_memory": "This slice covers the ordinary pull descriptor path only.",
+    "nixl_descriptor_geometry": "Ordinary paths with both registered lists expose lengths and memory types. Split or unobserved lists have unknown payload geometry. Device addresses are omitted.",
+    "tensor_samples": "Opt-in same-process synthetic sampling covers one eight-token slice in layer 0, rank 0.",
+    "nixl_payload_capture": "Opt-in MT-RAG captures valid payload rows for verified ordinary BF16 TP1 reads; padding and prior decoder contents are excluded.",
+    "blend_recomputed_row_ids": "The model receipt provides counts and ranges, without every selected row ID.",
+    "mp_physical_disk_traffic": "Accepted filesystem payload can be served from host page cache.",
+    "mp_store_only_binding": "An MP operation without an observed lookup/session binding remains unjoined."
+  },
+  "remove": "Restart without the run-local sitecustomize path and KVTRACE variables.",
+  "raw": "/home/slurm/llminference/nbore/es2-upstream-pd/kv-tracing/results/33348/mtrag.full.yQzHAs/results.X8qAA1/raw",
+  "overlay": "/tmp/es2pd.FFElvl/kvtrace"
+}

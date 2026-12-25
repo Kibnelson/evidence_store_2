@@ -1,0 +1,38 @@
+{
+  "model": "Qwen/Qwen3-4B-Instruct-2507",
+  "request_id": "d58d3ce636ea532c974124252245c4fd",
+  "cache_salt": "es2-trace-mtrag-fe6185977d124a9dbefde7557d9a296f",
+  "return_token_ids": true,
+  "add_special_tokens": false,
+  "temperature": 0,
+  "max_tokens": 128,
+  "stream": false,
+  "messages": [
+    {
+      "role": "system",
+      "content": "Answer each question using the supplied evidence.\n\nEvidence:\n[Document 1]\nAviation photography\nAir - to - air photography is the art of photographing aircraft in the air , while using another aircraft as a photo platform . The subject aircraft is photographed while both aircraft are in flight . This allows the photographer to position the subject in specific locations and angles to get the most desirable shot . Some things that must be considered to achieve best results are lighting and background . Proper lighting is achieved through correct placement of the aircraft relative to the sun , and is accomplished flying only at certain times of the day and / or by flying at a heading that lines the sun up on the subject aircraft properly . The background can highlight or distract from the subject and must be carefully considered when taking shots . Air - to - air photography uses include commercial use and advertising . Remote\n[/Document]\n[Document 2]\nAviation photography\nAviation photography is the act of taking images of aircraft , either in flight , or on the ground . Types of aviation photography include air - to - air , ground - to - air , ground - static , and remote photography . Military aviation photography , especially air - to - air , requires additional skills , as the photo and target aircraft often fly at velocities of over Mach 1 , while under moderate to high G .\n[/Document]\n[Document 3]\nAviation photography\nThe first time close head - on remote photography had been used was in 1977 when photographer Richard Cooke , working with Sqn Ldr Alan Voyle , Senior Engineering Officer of The Red Arrows , developed a camera bracket to fit on the underside of a spare Red Arrows Folland Gnat aircraft . The pilots were carefully briefed on the ground and then , in the air , the photographer operated the camera from the back seat of the camera aircraft , using a mechanical release triggered by a solenoid , operated through the anti-collision light .\n[/Document]\n[Document 4]\nAviation photography\nGround to air photograph of an Emirates Airbus A380 departing London Heathrow Airport A Qantas Boeing 747 - 400 overflying Starbeyevo , Moscow at 11,000 m . The aircraft was photographed from the ground using a Canon 400D , a 1200mm telescope and 2x Barlow lens . Fat Albert , a U.S. Marine Corps C - 130T Hercules with the Blue Angels , flies over Marines with the Silent Drill Platoon at Marine Corps Air Station Yuma\n[/Document]\n[Document 5]\nAviation photography\nIn ground - to - air photography , photos of aircraft in flight are taken with the photographer on the ground . This type of photography is common at airshows or airports . Generally , a long focus photographic lens is necessary due to the greater distance between the photographer and the target aircraft . Along with ground - static photography , this is the most popular form of aviation photography .\n[/Document]\n"
+    },
+    {
+      "role": "user",
+      "content": "who takes photos of planes in the air"
+    },
+    {
+      "role": "assistant",
+      "content": "In ground-to-air photography, photos of aircraft in flight are taken with the photographer on the ground. This type of photography is common at airshows or airports."
+    },
+    {
+      "role": "user",
+      "content": "No, I meant photos in the air."
+    },
+    {
+      "role": "assistant",
+      "content": "Air - to - air aviation photography is the art of photographing aircraft in the air, while using another aircraft as a photo platform."
+    },
+    {
+      "role": "user",
+      "content": "So does that mean pilot of the second aircraft also acts as a photographer?"
+    }
+  ],
+  "add_generation_prompt": true,
+  "return_prompt_text": true
+}

@@ -1,0 +1,14 @@
+{
+  "src": "1706773-398a64daf7ef46b7b14c08647376a857",
+  "host": "gpu-grad-01.cs.mcgill.ca",
+  "role": "lmcache-decode1",
+  "worker": "lmcache-decode1",
+  "pid": 1706773,
+  "clock": "host_monotonic",
+  "start_ns": 16407572526844243,
+  "seq": 1,
+  "written": 1,
+  "dropped": 0,
+  "write_errors": 0,
+  "closed": true
+}

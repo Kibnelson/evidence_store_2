@@ -1,0 +1,14 @@
+{
+  "src": "1706981-3661da88cf9847fcbfb919adecd4150c",
+  "host": "gpu-grad-01.cs.mcgill.ca",
+  "role": "prefill",
+  "worker": "prefill",
+  "pid": 1706981,
+  "clock": "host_monotonic",
+  "start_ns": 16407593565903778,
+  "seq": 6,
+  "written": 6,
+  "dropped": 0,
+  "write_errors": 0,
+  "closed": true
+}

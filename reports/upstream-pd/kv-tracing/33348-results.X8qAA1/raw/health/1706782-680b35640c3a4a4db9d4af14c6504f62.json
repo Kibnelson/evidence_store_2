@@ -1,0 +1,14 @@
+{
+  "src": "1706782-680b35640c3a4a4db9d4af14c6504f62",
+  "host": "gpu-grad-01.cs.mcgill.ca",
+  "role": "lmcache-prefill",
+  "worker": "lmcache-prefill",
+  "pid": 1706782,
+  "clock": "host_monotonic",
+  "start_ns": 16407572551634318,
+  "seq": 1,
+  "written": 1,
+  "dropped": 0,
+  "write_errors": 0,
+  "closed": true
+}

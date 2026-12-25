@@ -1,0 +1,30 @@
+{
+  "model": "Qwen/Qwen3-4B-Instruct-2507",
+  "request_id": "c96af22fda1f56acbda4cc862d47db13",
+  "cache_salt": "es2-trace-mtrag-fe6185977d124a9dbefde7557d9a296f",
+  "return_token_ids": true,
+  "add_special_tokens": false,
+  "temperature": 0,
+  "max_tokens": 128,
+  "stream": false,
+  "messages": [
+    {
+      "role": "system",
+      "content": "Answer each question using the supplied evidence.\n\nEvidence:\n[Document 1]\nAviation photography\nIn ground - to - air photography , photos of aircraft in flight are taken with the photographer on the ground . This type of photography is common at airshows or airports . Generally , a long focus photographic lens is necessary due to the greater distance between the photographer and the target aircraft . Along with ground - static photography , this is the most popular form of aviation photography .\n[/Document]\n[Document 2]\nAviation photography\nIn ground - static photography , photos of stationary aircraft are taken by photographers on the ground . Photos can be of aircraft exteriors , interiors , and aircraft details . The photographer has full control over lighting , aircraft placement , camera angles , and background . Involving other subjects such as the pilot or other aircraft is much easier to accomplish in ground - static photography than in other forms of aerial photography .\n[/Document]\n[Document 3]\nAviation photography\nAir - to - air photography is the art of photographing aircraft in the air , while using another aircraft as a photo platform . The subject aircraft is photographed while both aircraft are in flight . This allows the photographer to position the subject in specific locations and angles to get the most desirable shot . Some things that must be considered to achieve best results are lighting and background . Proper lighting is achieved through correct placement of the aircraft relative to the sun , and is accomplished flying only at certain times of the day and / or by flying at a heading that lines the sun up on the subject aircraft properly . The background can highlight or distract from the subject and must be carefully considered when taking shots . Air - to - air photography uses include commercial use and advertising . Remote\n[/Document]\n[Document 4]\nAviation photography\nAviation photography is the act of taking images of aircraft , either in flight , or on the ground . Types of aviation photography include air - to - air , ground - to - air , ground - static , and remote photography . Military aviation photography , especially air - to - air , requires additional skills , as the photo and target aircraft often fly at velocities of over Mach 1 , while under moderate to high G .\n[/Document]\n[Document 5]\nAviation photography\nDatabases exist on the internet , cataloguing aviation photographs . These include airliners.net , jetphotos.net and airplane-pictures.net allow users to search them for photographs of aircraft based on user - specified criteria .\n[/Document]\n"
+    },
+    {
+      "role": "user",
+      "content": "who takes photos of planes in the air"
+    },
+    {
+      "role": "assistant",
+      "content": "In ground-to-air photography, photos of aircraft in flight are taken with the photographer on the ground. This type of photography is common at airshows or airports."
+    },
+    {
+      "role": "user",
+      "content": "No, I meant photos in the air."
+    }
+  ],
+  "add_generation_prompt": true,
+  "return_prompt_text": true
+}

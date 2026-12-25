@@ -1,0 +1,14 @@
+{
+  "acceptance_errors": [],
+  "analysis": "2eae92eb35cc4583bd8b2158724b91c9",
+  "analyzer_sha256": "3193afac7409712b2db4218a60ea6df456ecfceb77ff5896a3e89c64b5041b47",
+  "created_utc": "2026-12-25T13:16:05.891915+00:00",
+  "manifest_sha256": "87cee8900cc41a6f5c9a05e616dcfa83cceef3b00621a8e03fd889aac0ea11ee",
+  "min_match_tokens": 16,
+  "probe_receipt_sha256": null,
+  "requirements": [
+    "trace",
+    "nixl-payload"
+  ],
+  "run": "33348-results.X8qAA1"
+}

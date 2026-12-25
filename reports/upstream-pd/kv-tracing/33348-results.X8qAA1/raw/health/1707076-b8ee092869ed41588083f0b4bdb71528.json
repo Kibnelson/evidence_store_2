@@ -1,0 +1,14 @@
+{
+  "src": "1707076-b8ee092869ed41588083f0b4bdb71528",
+  "host": "gpu-grad-01.cs.mcgill.ca",
+  "role": "decode2",
+  "worker": "decode2",
+  "pid": 1707076,
+  "clock": "host_monotonic",
+  "start_ns": 16407616590570013,
+  "seq": 9491,
+  "written": 9491,
+  "dropped": 0,
+  "write_errors": 0,
+  "closed": true
+}
