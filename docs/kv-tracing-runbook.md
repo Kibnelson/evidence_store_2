@@ -81,17 +81,35 @@ Run this on `gpu-grad-01`.
 )
 ```
 
-## 4. Run MT-RAG with live K/V and storage tracing
+## 4. Run MT-RAG in the selected tracing mode
 
-The five original requests in this run supply the event and payload evidence. P saves all valid bytes in its published KV blocks while they are held for handoff. Each decoder saves the valid bytes it actually received after completed NIXL reads and before decode can update them. The launcher uses private filesystem L2 directories and sets a 2 GiB budget for saved K/V payloads. Exact GPU row copies can affect latency, so use this capture to validate correctness and movement.
+Set `mode` at the top of the block. Start with `full` to validate K/V movement. All three modes replay the same five MT-RAG requests with Blend, round-robin 1P+3D routing, and private filesystem L2 directories. Rerun this step to switch modes using the existing build.
+
+| `mode` | Evidence collected | Analyzer checks |
+| --- | --- | --- |
+| `full` | Trace events, GPU write events, and valid K/V payloads at both ends of each NIXL handoff, with a 2 GiB capture budget | Trace coverage and payload verification |
+| `events` | Request, NIXL, scheduler allocation, Blend, and LMCache storage events | Trace coverage |
+| `off` | Regular replay output, including request and response files and LMCache metrics | None |
+
+In `full` mode, P copies valid rows before publishing its blocks and each decoder copies received rows before decode can update them. Device synchronization, GPU-to-host copies, and filesystem writes can add latency. This mode also disables async scheduling on the decoders. `events` uses a background writer and still adds tracing overhead. Use `off` for baseline timings. The replay's `http_elapsed_ms` covers the full HTTP response. Measuring TTFT requires a first-token metric.
 
 ```bash
 (
   set -euo pipefail
   umask 077
   : "${SLURM_JOB_ID:?Run inside the four-GPU allocation}"
+  mode=full  # Choose full, events, or off.
   workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
   root="$workspace/kv-tracing/runtime/$SLURM_JOB_ID"
+  trace_checkout="$root/tracing"
+  capture_payload=0
+  requirements=(--require trace)
+  case "$mode" in
+    full) capture_payload=1; requirements+=(--require nixl-payload) ;;
+    events) ;;
+    off) trace_checkout= ;;
+    *) printf 'Choose full, events, or off.\n' >&2; exit 2 ;;
+  esac
   launcher="${ES2_KVTRACE_LAUNCHER:-$root/source}"
   if [[ "$launcher" != "$root/source" && "$launcher" != "$root/trace-launcher" ]]; then
     printf 'Launcher belongs to another runtime. Unset ES2_KVTRACE_LAUNCHER and retry.\n' >&2
@@ -99,31 +117,35 @@ The five original requests in this run supply the event and payload evidence. P 
   fi
   parent="$workspace/kv-tracing/results/$SLURM_JOB_ID"
   mkdir -p "$parent"
-  attempt="$(mktemp -d "$parent/mtrag.capture.XXXXXX")"
-  printf 'Capture attempt %s
-' "$attempt"
+  attempt="$(mktemp -d "$parent/mtrag.$mode.XXXXXX")"
+  printf 'MT-RAG attempt (%s) %s\n' "$mode" "$attempt"
   ES2_PD_DECODERS=3 ES2_PD_BLEND=1 ES2_PD_STORAGE_MODE=independent-l2 \
     ES2_PD_L2_ROOT="$workspace/kv-tracing/l2/$SLURM_JOB_ID" \
-    ES2_KVTRACE_NIXL_PAYLOAD=1 ES2_KVTRACE_NIXL_PAYLOAD_MAX_BYTES=2147483648 \
-    ES2_KVTRACE_CHECKOUT="$root/tracing" bash "$launcher/scripts/upstream_pd_smoke.sh" \
+    ES2_KVTRACE_TENSOR_SAMPLES=0 ES2_KVTRACE_NIXL_PAYLOAD="$capture_payload" \
+    ES2_KVTRACE_NIXL_PAYLOAD_MAX_BYTES=2147483648 ES2_KVTRACE_CHECKOUT="$trace_checkout" \
+    bash "$launcher/scripts/upstream_pd_smoke.sh" \
       "$workspace/common/manifest.json" "$root" "$attempt" --trace-mtrag
   reports=("$attempt"/results.*)
   test "${#reports[@]}" = 1
   report="${reports[0]}"
   test ! -s "$report/forced-shutdown-pgids.txt"
-  cd "$root/tracing"
-  "$root/venv/bin/python" -B -m analyzer "$report/raw" --output "$report/analysis" \
-    --require trace --require nixl-payload
-  cat "$report/analysis/README.md"
+  printf 'MT-RAG replay summary %s\n' "$report/pd/replay/mtrag/summary.json"
+  if [[ -n "$trace_checkout" ]]; then
+    cd "$trace_checkout"
+    "$root/venv/bin/python" -B -m analyzer "$report/raw" --output "$report/analysis" \
+      "${requirements[@]}"
+    cat "$report/analysis/README.md"
+  fi
 )
 ```
 
 ## 5. Review the capture
 
-- `raw/mtrag-inputs.json` holds the frozen messages and rendered prompts. `pd/replay/mtrag/` also holds the raw HTTP responses. The analyzer binds the text receipt by exact response ID and prompt tokens, recording unresolved bindings explicitly.
+- All modes save the replay summary, rendered prompts, and raw HTTP responses in `pd/replay/mtrag/`.
+- `full` and `events` also save the frozen messages and rendered prompts in `raw/mtrag-inputs.json`. The analyzer binds the text receipt by exact response ID and prompt tokens, recording unresolved bindings explicitly.
 - `raw/install-plan.json`, `raw/health/`, and `analysis/coverage.json` identify the active hooks, delivered and missing events, and writer closure.
-- `analysis/metrics.json` and `analysis/timelines.jsonl` show paired engine inputs and decoder assignments from the NIXL handoff evidence. In the metrics, `filesystem_operations` tracks writes, existing-file skips, reads, and deletions. `mp_copy_phases` tracks native phase timings. `device_kv_records` contains observed model writes and allocation evidence.
-- `analysis/nixl-payloads.json` joins the saved P and D bytes by native publication, read operation, and ordered block IDs. The analyzer checks each slot against its native allocation records and checks the total size of the payload files against the capture budget. It compares valid rows at each layer and excludes padding from row fingerprints. NIXL completion bytes account for the physical blocks carried by the transfer.
+- `analysis/metrics.json` and `analysis/timelines.jsonl` show paired engine inputs and decoder assignments from the NIXL handoff evidence. In the metrics, `filesystem_operations` tracks writes, existing-file skips, reads, and deletions. `mp_copy_phases` tracks native phase timings. In `full` mode, `device_kv_records` includes observed model writes and block mutations.
+- In `full` mode, `analysis/nixl-payloads.json` joins the saved P and D bytes by native publication, read operation, and ordered block IDs. The analyzer checks each slot against its native allocation records and checks the total size of the payload files against the capture budget. It compares valid rows at each layer and excludes padding from row fingerprints. NIXL completion bytes account for the physical blocks carried by the transfer.
 - Earlier matching fingerprints identify candidates for reuse. A recorded overwrite or slot reassignment invalidates an earlier candidate. Measuring avoidable bytes also requires proving that the earlier rows were still valid on the same device when the later transfer was posted.
 
 L2 writes and reads appear as the workload uses them. An L1 hit can satisfy an object without a filesystem read. Use the saved event receipts to establish the actual path for each read. The earlier shared-MP force-restore control on job `33343` is separate evidence for the filesystem path.
