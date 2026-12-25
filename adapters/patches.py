@@ -1,6 +1,6 @@
 """Small in-memory edits checked against the reviewed source digests."""
 
-from adapters.catalog import FS_MODULE, L2_BASE_MODULE, MP_LOOKUP_MODULE, NIXL_MODULE
+from adapters.catalog import FS_MODULE, L2_BASE_MODULE, MP_LOOKUP_MODULE, MP_TRANSFER_MODULE, NIXL_MODULE
 
 
 def replace_once(source, old, new):
@@ -22,46 +22,66 @@ def filesystem(source):
         source,
         "                with fdo:\n                    return _readinto_full(fdo, dst_buf)\n",
         "                with fdo:\n"
-        "                    num_read = _readinto_full(fdo, dst_buf)\n"
         "                    if kvtrace_opened_files is not None:\n"
         "                        kvtrace_opened_files.append(_kvtrace.filesystem_file_identity(fdo))\n"
-        "                    return num_read\n",
+        "                    return _readinto_full(fdo, dst_buf)\n",
     )
     source = replace_once(
         source,
         '        with open(file_path, "rb") as f:\n            return _readinto_full(f, dst_buf)\n',
         '        with open(file_path, "rb") as f:\n'
-        "            num_read = _readinto_full(f, dst_buf)\n"
         "            if kvtrace_opened_files is not None:\n"
         "                kvtrace_opened_files.append(_kvtrace.filesystem_file_identity(f))\n"
-        "            return num_read\n",
+        "            return _readinto_full(f, dst_buf)\n",
+    )
+    source = replace_once(
+        source,
+        "            file_path = self._key_to_path(key)\n            try:\n"
+        "                dst_buf: Union[bytes, memoryview] = objects[i].byte_array\n"
+        "                expected = len(dst_buf)\n                num_read: Optional[int] = None\n",
+        "            file_path = self._key_to_path(key)\n"
+        "            expected: Optional[int] = None\n            num_read: Optional[int] = None\n"
+        "            kvtrace_opened_files = []\n            kvtrace_error = None\n"
+        "            try:\n                dst_buf: Union[bytes, memoryview] = objects[i].byte_array\n"
+        "                expected = len(dst_buf)\n",
     )
     source = replace_once(
         source,
         "                if self._use_odirect:\n                    num_read = await self._loop.run_in_executor(\n"
         "                        None,\n                        self._read_with_odirect,\n"
         "                        file_path,\n                        dst_buf,\n                    )\n",
-        "                if self._use_odirect:\n                    kvtrace_opened_files = []\n"
-        "                    num_read = await self._loop.run_in_executor(\n"
+        "                if self._use_odirect:\n                    num_read = await self._loop.run_in_executor(\n"
         "                        None,\n                        self._read_with_odirect,\n"
         "                        file_path,\n                        dst_buf,\n                        kvtrace_opened_files,\n"
         "                    )\n",
     )
-    for indent, opened_file in (
-        ("                        ", "kvtrace_opened_files[0] if kvtrace_opened_files else None"),
-        ("                    ", "_kvtrace.filesystem_file_identity(f)"),
-    ):
-        anchor = (
-            f"{indent}bitmap.set(i)\n"
-            f'{indent}logger.debug(\n{indent}    "FSL2Adapter loaded key '
-        )
-        source = replace_once(
-            source, "\n" + anchor,
-            f"\n{indent}_kvtrace.filesystem_read(\n"
-            f"{indent}    key, task_id, file_path, num_read, adapter=self,\n"
-            f"{indent}    opened_file={opened_file},\n"
-            f"{indent})\n" + anchor,
-        )
+    source = replace_once(
+        source,
+        '                async with aiofiles.open(file_path, "rb") as f:\n'
+        "                    if self._read_ahead_size is None:\n",
+        '                async with aiofiles.open(file_path, "rb") as f:\n'
+        "                    kvtrace_opened_files.append(_kvtrace.filesystem_file_identity(f))\n"
+        "                    if self._read_ahead_size is None:\n",
+    )
+    source = replace_once(
+        source,
+        "            except FileNotFoundError:\n                continue\n            except Exception:\n"
+        '                logger.exception(\n                    "FSL2Adapter failed to load %s",\n'
+        "                    file_path,\n                )\n                continue\n\n"
+        "        loaded_keys = [keys[i] for i in bitmap.get_indices_list()]\n",
+        "            except FileNotFoundError as error:\n"
+        "                kvtrace_error = error\n"
+        "                if num_read is None and not kvtrace_opened_files:\n                    num_read = 0\n"
+        "                continue\n            except Exception as error:\n                kvtrace_error = error\n"
+        '                logger.exception(\n                    "FSL2Adapter failed to load %s",\n'
+        "                    file_path,\n                )\n                continue\n"
+        "            finally:\n"
+        "                _kvtrace.filesystem_read(\n"
+        "                    key, task_id, file_path, num_read, expected_bytes=expected, adapter=self,\n"
+        "                    opened_file=kvtrace_opened_files[-1] if kvtrace_opened_files else None,\n"
+        "                    error=kvtrace_error,\n"
+        "                )\n\n        loaded_keys = [keys[i] for i in bitmap.get_indices_list()]\n",
+    )
     return source
 
 
@@ -84,12 +104,33 @@ def transform(module, source):
             "                self._ctx.storage_manager, key.request_id, 'apc_covered_prefix',\n"
             "                _chunk_major_object_keys(",
         )
-        return replace_once(
+        source = replace_once(
             source,
             "        self._ctx.storage_manager.touch_cached_keys(obj_keys)\n",
             "        _kvtrace.touch_cached_keys(\n"
             "            self._ctx.storage_manager, request_id, 'end_session', obj_keys)\n",
         )
+        source = replace_once(
+            source,
+            "        if (\n"
+            "            self._ctx.event_bus.has_subscribers(EventType.MP_TOKENS)\n"
+            "            and self._ctx.storage_manager.l2_adapters()\n"
+            "        ):\n",
+            "        kvtrace_token_bindings = self._ctx.event_bus.has_subscribers(EventType.MP_TOKENS)\n"
+            "        if kvtrace_token_bindings and self._ctx.storage_manager.l2_adapters():\n",
+        )
+        return replace_once(
+            source,
+            "\n        spec = PrefetchTaskSpec(\n            key_groups=ipc_key_to_grouped_object_keys(\n",
+            "        elif kvtrace_token_bindings:\n"
+            "            _kvtrace.mp_lookup_token_binding(\n"
+            "                key, suffix_hashes, chunk_hashes[start_chunk - 1] if start_chunk else None,\n"
+            "                start_chunk, chunk_size, unpack_token_ids,\n"
+            "            )\n\n"
+            "        spec = PrefetchTaskSpec(\n            key_groups=ipc_key_to_grouped_object_keys(\n",
+        )
+    if module == MP_TRANSFER_MODULE:
+        return mp_retrieve(source)
     if module == "lmcache.v1.distributed.storage_controllers.prefetch_controller":
         source = replace_once(
             source,
@@ -273,6 +314,45 @@ def transform(module, source):
             '                        failure_type="transfer_exception",',
         )
     raise ValueError(f"No reviewed in-memory overlay for {module}")
+
+
+def mp_retrieve(source):
+    boundaries = (
+        (
+            "            prefetched_keys: list[ObjectKey] = []\n",
+            "            prefetched_keys: list[ObjectKey] = []\n"
+            "            kvtrace_copied_object_bytes = []\n",
+        ),
+        (
+            "                    total_bytes += sum(mo.get_size() for mo in window_objs)\n",
+            "                    kvtrace_window_sizes = [mo.get_size() for mo in window_objs]\n"
+            "                    total_bytes += sum(kvtrace_window_sizes)\n",
+        ),
+        (
+            "                    prefetched_keys.extend(in_window_keys)\n",
+            "                    prefetched_keys.extend(in_window_keys)\n"
+            "                    kvtrace_copied_object_bytes.extend(kvtrace_window_sizes)\n",
+        ),
+        (
+            "                self._ctx.event_bus.publish_on_stream(\n"
+            "                    cache_context.cupy_stream,\n"
+            "                    Event(\n"
+            "                        event_type=EventType.MP_RETRIEVE_END,\n",
+            "                _kvtrace.mp_retrieve_geometry(\n"
+            "                    key, transfer_key, instance_id, cache_context.device, model_name,\n"
+            "                    chunk_size, skip_first_n_tokens, group_skips, skipped_groups,\n"
+            "                    bool(unfull_obj_keys), retrieve_succeeded, prefetched_keys,\n"
+            "                    kvtrace_copied_object_bytes, total_bytes, num_tokens,\n"
+            "                )\n"
+            "                self._ctx.event_bus.publish_on_stream(\n"
+            "                    cache_context.cupy_stream,\n"
+            "                    Event(\n"
+            "                        event_type=EventType.MP_RETRIEVE_END,\n",
+        ),
+    )
+    for original, replacement in boundaries:
+        source = replace_once(source, original, replacement)
+    return source
 
 
 def block_pool(source):

@@ -6,7 +6,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from analyzer.analysis import acceptance_errors, analyze
+from analyzer.analysis import acceptance_errors, analyze, reconcile_operation_totals
 from analyzer.reader import load_run
 
 
@@ -20,6 +20,7 @@ class Fixture:
         self.raw = raw
         self.files = {}
         self.roles = {"p": "prefill", "d": "decode0", "mp": "lmcache-prefill"}
+        self.workers = {}
         self.expected_roles = []
         self.count = {}
 
@@ -87,11 +88,28 @@ class Fixture:
     def remove_transfer(self, operation):
         for key, rows in self.files.items():
             self.files[key] = [row for row in rows if row.get("op") != operation]
-        rows = sorted((row for (src, _), rows in self.files.items() if src == "d" for row in rows),
+        self.renumber("d")
+
+    def renumber(self, src):
+        rows = sorted((row for (owner, _), rows in self.files.items() if owner == src for row in rows),
                       key=lambda row: row["seq"])
         for seq, row in enumerate(rows, 1):
             row["seq"] = seq
-        self.count["d"] = len(rows)
+        self.count[src] = len(rows)
+
+    def move_decoder_receipts(self, to_src, select, *, request=None):
+        moving = []
+        for (src, stream), rows in list(self.files.items()):
+            if src != "d":
+                continue
+            moving.extend((row, stream) for row in rows if select(row))
+            self.files[src, stream] = [row for row in rows if not select(row)]
+        self.renumber("d")
+        for row, stream in sorted(moving, key=lambda item: item[0]["seq"]):
+            values = {key: value for key, value in row.items() if key not in {"src", "seq", "ns", "event"}}
+            if request is not None and "req" in values:
+                values["req"] = request
+            self.emit(to_src, row["event"], stream, **values)
 
     def notify_only(self, turn, *, local=True):
         self.remove_transfer(f"copy{turn}")
@@ -118,7 +136,8 @@ class Fixture:
             (parent / f"{stream}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
         for src, seq in self.count.items():
             (self.raw / "health" / f"{src}.json").write_text(json.dumps({
-                "src": src, "role": self.roles[src], "worker": src, "pid": 1, "seq": seq,
+                "src": src, "role": self.roles[src], "worker": self.workers.get(src, src),
+                "pid": 1, "seq": seq,
                 "closed": True, "dropped": 0, "write_errors": 0,
             }))
 
@@ -245,7 +264,10 @@ class AnalyzerTests(unittest.TestCase):
         manifest, coverage, metrics, timelines = self.results()
         self.assertEqual(metrics["nixl"]["known_completed_payload_bytes"], 48 * BLOCK_BYTES)
         self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
-        self.assertEqual(metrics["attempt_coverage"]["unpaired_prefill_requests"], ["p2"])
+        target = next(row for row in timelines if row["decode_req"] == "d2")
+        self.assertEqual(target["request_link"], "nixl_receive_plan_publication")
+        self.assertEqual(target["prefill_req"], "p2")
+        self.assertEqual(target["nixl_handoff"]["state"], "unknown")
         self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]))
 
     def test_total_bytes_unknown_when_a_declared_request_is_missing_entirely(self):
@@ -254,6 +276,114 @@ class AnalyzerTests(unittest.TestCase):
         manifest, coverage, metrics, timelines = self.results()
         self.assertFalse(metrics["attempt_coverage"]["complete"])
         self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+
+    def test_completed_transfer_without_decoder_id_cannot_inflate_exact_payload(self):
+        self.fixture.transfer(2, "orphan-read", list(range(16, 48)))
+        for row in self.fixture.files["d", "events"]:
+            if row.get("op") == "orphan-read":
+                row.pop("req")
+        manifest, coverage, metrics, timelines = self.results()
+        nixl = metrics["nixl"]
+        self.assertEqual(nixl["known_completed_payload_bytes"], 112 * BLOCK_BYTES)
+        self.assertEqual(nixl["operation_accounting"]["unbound_completed_operations"], ["orphan-read"])
+        self.assertEqual(nixl["operation_accounting"]["reconciled_request_payload_subtotal_bytes"], 80 * BLOCK_BYTES)
+        self.assertIsNone(nixl["exact_completed_payload_bytes"])
+        self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]))
+
+    def test_scheduled_retry_without_input_or_worker_receipts_stays_unreconciled(self):
+        plan = next(row for row in self.fixture.files["d", "events"]
+                    if row["event"] == "nixl_receive_plan" and row["req"] == "d2")
+        fields = {key: value for key, value in plan.items() if key not in {"src", "seq", "ns", "event", "req"}}
+        self.fixture.emit("d", "nixl_receive_plan", req="d2-retry", **fields)
+        manifest, coverage, metrics, timelines = self.results()
+        retry = next(row for row in timelines if row["decode_req"] == "d2-retry")
+        self.assertEqual(retry["prefill_req"], "p2")
+        self.assertIsNone(retry["decode_input"])
+        self.assertEqual(retry["nixl_handoff"]["state"], "unknown")
+        self.assertEqual(metrics["attempt_coverage"]["decoder_receipts_without_input"], [
+            {"request": "d2-retry", "actor": {"role": "decode0", "worker": "d"}},
+        ])
+        self.assertEqual(metrics["nixl"]["known_completed_payload_bytes"], 80 * BLOCK_BYTES)
+        self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+        self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]))
+
+    def test_transfer_cannot_cross_decoder_roles_or_workers(self):
+        for different_role in (False, True):
+            with self.subTest(different_role=different_role):
+                self.fixture = Fixture(self.path / f"actors-{different_role}")
+                self.fixture.populate()
+                self.fixture.roles["d"] = "decode1"
+                self.fixture.roles["worker"] = "decode2" if different_role else "decode1"
+                self.fixture.move_decoder_receipts(
+                    "worker", lambda row: row.get("op") == "copy2"
+                    or (row["event"] == "ready" and row.get("req") == "d2"),
+                )
+                manifest, coverage, metrics, timelines = self.results()
+                target = [row for row in timelines if row["decode_req"] == "d2"]
+                self.assertCountEqual(
+                    [row["decoder_actor"] for row in target],
+                    [{"role": "decode1", "worker": "d"},
+                     {"role": self.fixture.roles["worker"], "worker": "worker"}],
+                )
+                self.assertTrue(all(row["nixl_handoff"]["state"] == "unknown" for row in target))
+                self.assertEqual(metrics["nixl"]["operation_accounting"]["unbound_completed_operations"], ["copy2"])
+                self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+                self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]))
+
+    def test_matching_worker_process_can_run_separately_from_its_scheduler(self):
+        self.fixture.roles["worker"] = "decode0"
+        self.fixture.workers["worker"] = "d"
+        self.fixture.move_decoder_receipts("worker", lambda row: row.get("op") == "copy2")
+        manifest, coverage, metrics, timelines = self.results()
+        second = next(row for row in timelines if row["decode_req"] == "d2")
+        self.assertEqual(second["decoder_actor"], {"role": "decode0", "worker": "d"})
+        self.assertEqual(second["decode_input"]["src"], "d")
+        self.assertEqual(metrics["nixl"]["transfers"][1]["submitted"]["src"], "worker")
+        self.assertEqual(metrics["nixl"]["exact_completed_payload_bytes"], 80 * BLOCK_BYTES)
+        self.assertEqual(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]), [])
+
+    def test_same_native_request_id_on_two_decoders_remains_scoped(self):
+        self.fixture.roles["worker"] = "decode1"
+        self.fixture.move_decoder_receipts(
+            "worker", lambda row: row.get("req") == "d2" or row.get("op") == "copy2", request="d1",
+        )
+        manifest, coverage, metrics, timelines = self.results()
+        self.assertEqual([row["decode_req"] for row in timelines], ["d1", "d1"])
+        self.assertCountEqual(
+            [row["decoder_actor"]["role"] for row in timelines], ["decode0", "decode1"],
+        )
+        self.assertTrue(metrics["attempt_coverage"]["complete"])
+        self.assertEqual(metrics["nixl"]["exact_completed_payload_bytes"], 80 * BLOCK_BYTES)
+        self.assertEqual(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]), [])
+
+    def test_native_operation_handle_is_not_shared_between_process_writers(self):
+        self.fixture.roles["worker"] = "decode0"
+        self.fixture.workers["worker"] = "d"
+        self.fixture.move_decoder_receipts(
+            "worker", lambda row: row.get("op") == "copy2" and row["event"] == "descriptor",
+        )
+        manifest, coverage, metrics, timelines = self.results()
+        self.assertIn("invalid_nixl_descriptor_writer", {item["kind"] for item in coverage["link_issues"]})
+        self.assertEqual(metrics["nixl"]["operation_accounting"]["unbound_completed_operations"], ["copy2"])
+        self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+        self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]))
+
+    def test_notification_must_match_the_decoder_that_planned_zero_payload(self):
+        self.fixture.notify_only(2)
+        self.fixture.roles["worker"] = "decode1"
+        self.fixture.move_decoder_receipts("worker", lambda row: row["event"] == "nixl_notification")
+        manifest, coverage, metrics, timelines = self.results()
+        self.assertEqual(metrics["nixl"]["verified_zero_payload_requests"], 0)
+        self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
+        self.assertTrue(acceptance_errors(manifest, coverage, metrics, timelines, ["trace"]))
+
+    def test_operation_bytes_must_sum_to_each_verified_request_payload(self):
+        _, _, metrics, timelines = self.results()
+        timelines[1]["nixl_handoff"]["payload_bytes"] += 1
+        ledger = reconcile_operation_totals(metrics["nixl"]["transfers"], timelines, metrics["attempt_coverage"])
+        self.assertFalse(ledger["complete"])
+        self.assertEqual(ledger["reconciled_request_payload_subtotal_bytes"], 48 * BLOCK_BYTES)
+        self.assertEqual(ledger["request_payload_mismatches"][0]["decode_req"], "d2")
 
     def test_two_read_operations_covering_one_request_are_a_full_transfer(self):
         self.fixture.transfer(2, "extra-prefix", list(range(16)))
@@ -373,11 +503,13 @@ class AnalyzerTests(unittest.TestCase):
         self.fixture.emit("d", "session", req="d2", sid="find-2")
         self.fixture.emit("mp", "lookup", sid="find-2", key="known-key", hit=True, span=[264, 520])
         _, _, metrics, timelines = self.results()
-        row = next(row for row in timelines if row["decode_req"] == "d2")
+        row = next(row for row in timelines if row["decode_req"] == "d2" and row["operations"])
         self.assertIsNone(row["input_arrays_match"])
         self.assertIsNone(row["prefill_req"])
         self.assertTrue(row["lmcache_lookup"]["decode"][0]["hit"])
-        self.assertEqual(metrics["paired_input_count"], 1)
+        self.assertEqual(metrics["paired_input_count"], 2)
+        self.assertFalse(metrics["attempt_coverage"]["complete"])
+        self.assertIsNone(metrics["nixl"]["exact_completed_payload_bytes"])
 
     def test_native_storage_and_lookup_have_original_evidence_and_explicit_session(self):
         self.fixture.expected_roles = ["lmcache-prefill"]

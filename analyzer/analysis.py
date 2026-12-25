@@ -1,6 +1,6 @@
 """Join only links carried by trace records."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 import math
 
@@ -24,6 +24,28 @@ def identifier(value):
     return isinstance(value, str) and bool(value)
 
 
+def writer_actor(row, writers, family=None):
+    writer = writers[row["src"]]
+    role, worker = writer["role"], writer["worker"]
+    if not (identifier(role) and identifier(worker) and (family is None or role_name(role) == family)):
+        return None
+    if any(key in row and row[key] != writer[key] for key in ("role", "worker")):
+        return None
+    return role, worker
+
+
+def actor_receipt(actor):
+    return {"role": actor[0], "worker": actor[1]} if actor else None
+
+
+def actor_key(actor):
+    return (actor["role"], actor["worker"]) if actor else None
+
+
+def attempt_key(actor, req):
+    return actor_key(actor), req
+
+
 def reference(row):
     return {"src": row["src"], "seq": row["seq"], "ns": row["ns"]}
 
@@ -36,6 +58,10 @@ def unique(rows):
     """Return evidence only when every producer agrees on the recorded fields."""
     choices = {json.dumps(details(row), sort_keys=True): row for row in rows}
     return next(iter(choices.values())) if len(choices) == 1 else None
+
+
+def single_record(rows):
+    return rows[0] if len(rows) == 1 else None
 
 
 def index(rows, field):
@@ -59,12 +85,18 @@ def request_tokens(events, coverage, minimum):
     recurrence = []
     histories = {}
     identities = set()
+    invalid_inputs = []
     for row in events["input"]:
         req = row.get("req")
-        if not identifier(req):
-            continue
-        role = role_name(row.get("role") or coverage["writers"][row["src"]]["role"])
+        actor = writer_actor(row, coverage["writers"])
+        role = role_name(actor[0]) if actor else None
         if role not in {"prefill", "decode"}:
+            writer_role = role_name(coverage["writers"][row["src"]]["role"])
+            if writer_role in {"prefill", "decode"}:
+                invalid_inputs.append({"kind": "invalid_engine_input_actor", "evidence": reference(row)})
+            continue
+        if not identifier(req):
+            invalid_inputs.append({"kind": "invalid_engine_input_request", "evidence": reference(row)})
             continue
         tokens = token_array(row.get("tokens", row.get("token_ids")))
         tokens_ref = row.get("tokens_ref")
@@ -79,31 +111,33 @@ def request_tokens(events, coverage, minimum):
         history = histories.setdefault(row["src"], History(minimum))
         content = history.compare(req, tokens)
         recurrence.append({
-            "req": req, "input": reference(row), **content,
+            "req": req, "prefill_actor": actor_receipt(actor), "input": reference(row), **content,
             "history_complete": coverage["writers"][row["src"]]["complete"],
         })
-    return inputs, recurrence
+    return inputs, recurrence, invalid_inputs
 
 
-def input_for(inputs, role, req):
+def input_for(inputs, role, req, *, actor=None, writers=None):
     entries = inputs.get((role, req), ())
+    if actor is not None:
+        entries = [(row, tokens) for row, tokens in entries if writer_actor(row, writers, role) == actor]
     if len(entries) != 1 or entries[0][1] is None:
         return None, None
     row, tokens = entries[0]
     return reference(row), tokens
 
 
-def observed_route(assignments, lanes, req):
+def observed_route(assignments, lanes, req, actor, writers):
     routes = []
     for row in assignments[req]:
         leg = row.get("leg")
-        if not identifier(leg):
+        if actor is None or writer_actor(row, writers) != actor or not identifier(leg):
             continue
         dispatch = unique(lanes[leg])
         if dispatch is None:
             continue
         call, attempt, role = (dispatch.get(k) for k in ("call", "attempt", "role"))
-        if identifier(call) and role_name(role) in {"prefill", "decode"}:
+        if identifier(call) and role == actor[0] and dispatch.get("worker", actor[1]) == actor[1]:
             routes.append({"call": call, "attempt": attempt, "leg": leg, "role": role})
     return routes
 
@@ -153,7 +187,7 @@ def block_groups(value):
     return None
 
 
-def publication_for(publications, record):
+def publication_for(publications, record, writers):
     remote = record.get("remote")
     if not identifier(remote):
         return None
@@ -163,16 +197,17 @@ def publication_for(publications, record):
             "registration_generation": record.get("remote_registration_generation"),
         }.items() if value is not None
     }
-    return unique([
+    return single_record([
         row for row in publications[remote]
-        if all(row.get(key) == value for key, value in claims.items())
+        if identifier(row.get("req")) and writer_actor(row, writers, "prefill") is not None
+        and all(row.get(key) == value for key, value in claims.items())
     ])
 
 
-def native_local_prefix(rows, writers, prompt_tokens):
+def native_local_prefix(rows, writers, actor, prompt_tokens):
     observed = unique([
         row for row in rows
-        if role_name(writers[row["src"]]["role"]) == "decode"
+        if actor is not None and writer_actor(row, writers, "decode") == actor
         and row.get("source") == "scheduler_native_prefix"
         and row.get("phase") == "before_connector_lookup"
         and row.get("unit") == "tokens" and row.get("prompt_tokens") == prompt_tokens
@@ -238,11 +273,12 @@ def valid_span(value):
     return isinstance(value, list) and len(value) == 2 and all(map(is_count, value)) and value[0] < value[1]
 
 
-def mapped_placement(maps, req, slot, span):
-    if not identifier(req) or not valid_slot(slot) or not valid_span(span):
+def mapped_placement(maps, req, slot, span, actor, writers):
+    if actor is None or not identifier(req) or not valid_slot(slot) or not valid_span(span):
         return None
     mapping = unique([
         row for row in maps[req] if row.get("slot") == slot and valid_span(row.get("span"))
+        and writer_actor(row, writers) == actor
         and row["span"][0] <= span[0] and row["span"][1] >= span[1]
     ])
     return reference(mapping) if mapping else None
@@ -274,11 +310,11 @@ def join_prefetch_lookups(events):
     return linked
 
 
-def request_lookups(sessions, lookups, req):
+def request_lookups(sessions, lookups, req, actor, writers):
     observed = []
     for session in sessions[req]:
         sid = session.get("sid")
-        if identifier(sid):
+        if actor is not None and writer_actor(session, writers) == actor and identifier(sid):
             observed.extend(
                 {"lookup": reference(lookup), "session": reference(session), **details(lookup)}
                 for lookup in lookups[sid]
@@ -291,7 +327,7 @@ def verified_zero_payload(notifications, plans, publication, local, offered, nix
     if not nixl_complete or len(notifications) != 1 or publication is None or local is None or not offered:
         return False
     notification = notifications[0]
-    plan = unique(plans)
+    plan = single_record(plans)
     if (
         not plan or plan.get("kind") != "scheduled_receive"
         or type(plan.get("external_tokens")) is not int or plan["external_tokens"] != 0
@@ -373,7 +409,7 @@ def verify_operation_geometry(row, block_size, source, destination):
 
 def verify_prompt_accounting(handoff, publication, local, plans, ready, transport):
     """Reconcile the pinned singleton attention-group source, destination and prompt geometry."""
-    plan = unique(plans)
+    plan = single_record(plans)
     offered = transport["published_block_groups"]
     supplied = transport["completed_remote_block_groups"]
     if local is None or plan is None or plan.get("kind") != "scheduled_receive" or publication is None:
@@ -427,7 +463,7 @@ def verify_prompt_accounting(handoff, publication, local, plans, ready, transpor
         failure = verify_operation_geometry(row, block_size, remote_groups[0], local_groups[0])
         if failure:
             return None, failure
-    ready = unique([row for row in ready if row.get("kind") == "scheduler"])
+    ready = single_record([row for row in ready if row.get("kind") == "scheduler"])
     computed = min(covered, length - 1)
     rollback = covered - computed
     if (
@@ -500,26 +536,26 @@ def request_handoff(handoff, publication, local, plans, nixl_complete, conflicti
 
 
 def transfers_and_timelines(events, inputs, coverage, nixl_complete):
+    writers = coverage["writers"]
     submissions = index(events["submit"], "op")
     completions = index(events["done"], "op")
     descriptors = index(events["descriptor"], "op")
     publications = index(events["publish"], "remote")
     dispatch = index(events["dispatch"], "leg")
     assignments = index(events["bind"], "req")
-    readiness = index(events["ready"], "req")
     sessions = index(events["session"], "req")
     lookups = index(events["lookup"], "sid")
     maps = index(events["map"], "req")
-    local_prefixes = index(events["local_prefix"], "req")
-    receive_plans = index(events["nixl_receive_plan"], "req")
-    submitted_by_req = index(events["submit"], "req")
+    local_prefixes = defaultdict(list)
+    readiness = defaultdict(list)
+    submitted_requests = set()
     transfers = []
-    handoffs = defaultdict(lambda: {"operations": [], "notifications": [], "publications": []})
+    handoffs = defaultdict(lambda: {"operations": [], "notifications": [], "publications": {}, "plans": []})
     issues = []
     for operation in sorted(submissions.keys() | completions.keys() | descriptors.keys()):
-        submission = unique(submissions[operation])
-        completion = unique(completions[operation])
-        descriptor = unique(descriptors[operation])
+        submission = single_record(submissions[operation])
+        completion = single_record(completions[operation])
+        descriptor = single_record(descriptors[operation])
         if submission is None:
             issues.append({
                 "kind": "missing_or_conflicting_submission", "op": operation,
@@ -530,22 +566,45 @@ def transfers_and_timelines(events, inputs, coverage, nixl_complete):
         req = submission.get("req")
         remote = submission.get("remote")
         nixl = isinstance(path, str) and path.lower() == "nixl"
-        publication = publication_for(publications, submission) if nixl else None
+        actor = writer_actor(submission, writers, "decode") if nixl else None
+        publication = publication_for(publications, submission, writers) if nixl else None
         prefill = publication.get("req") if publication else None
+        if nixl:
+            if actor is None or not identifier(req) or not identifier(remote):
+                issues.append({
+                    "kind": "invalid_nixl_submission_binding", "op": operation,
+                    "evidence": reference(submission),
+                })
+            if len(descriptors[operation]) > 1 or (descriptor and (
+                descriptor["src"] != submission["src"] or descriptor["seq"] <= submission["seq"]
+                or writer_actor(descriptor, writers, "decode") != actor
+                or (completion and completion["src"] == descriptor["src"]
+                    and completion["seq"] <= descriptor["seq"])
+            )):
+                issues.append({
+                    "kind": "invalid_nixl_descriptor_writer", "op": operation,
+                    "evidence": [reference(row) for row in descriptors[operation]],
+                })
+                descriptor = None
         desc = descriptor_receipt(descriptor, submission)
         ok = completion.get("ok") if completion else None
-        if completion and (
-            (completion.get("req") is not None and completion["req"] != req)
+        if len(completions[operation]) > 1 or (completion and (
+            completion.get("req") != req or type(ok) is not bool
+            or (nixl and (completion["src"] != submission["src"]
+                          or writer_actor(completion, writers, "decode") != actor))
             or (completion["src"] == submission["src"] and completion["seq"] <= submission["seq"])
-            or (type(ok) is not bool)
-        ):
-            issues.append({"kind": "invalid_completion", "op": operation})
+        )):
+            issues.append({
+                "kind": "invalid_completion", "op": operation,
+                "evidence": [reference(row) for row in completions[operation]],
+            })
             ok = None
         payload = completion.get("bytes") if completion else None
         basis = completion.get("basis") if completion else None
         span, origin, destination = (submission.get(key) for key in ("span", "from", "to"))
         row = {
             "op": operation, "path": path, "req": req, "remote": remote,
+            "decoder_actor": actor_receipt(actor),
             "prefill_req": prefill, "submitted": reference(submission),
             "published": reference(publication) if publication else None,
             "completed": reference(completion) if completion and ok is not None else None,
@@ -564,60 +623,78 @@ def transfers_and_timelines(events, inputs, coverage, nixl_complete):
             "remote_rank": submission.get("remote_rank") if is_count(submission.get("remote_rank")) else None,
             "local_rank": submission.get("local_rank") if is_count(submission.get("local_rank")) else None,
             "span": span, "from": origin, "to": destination,
-            "prefill_mapping": mapped_placement(maps, prefill, origin, span),
-            "decode_mapping": mapped_placement(maps, req, destination, span),
+            "prefill_mapping": mapped_placement(
+                maps, prefill, origin, span, writer_actor(publication, writers) if publication else None, writers,
+            ),
+            "decode_mapping": mapped_placement(maps, req, destination, span, actor, writers),
             "local_blocks": submission.get("local_blocks"),
             "remote_blocks": submission.get("remote_blocks"), "descriptors": desc,
         }
         transfers.append(row)
-        if nixl and identifier(req):
-            handoff = handoffs[req, remote if identifier(remote) else None]
+        if nixl and actor is not None and identifier(req):
+            submitted_requests.add((actor, req))
+            handoff = handoffs[actor, req, remote if identifier(remote) else None]
             handoff["operations"].append(row)
             if publication:
-                handoff["publications"].append(publication)
+                handoff["publications"][publication["src"], publication["seq"]] = publication
 
-    for notification in events["nixl_notification"]:
-        req, remote = notification.get("req"), notification.get("remote")
-        if not identifier(req) or not identifier(remote):
-            issues.append({"kind": "invalid_nixl_notification", "evidence": reference(notification)})
-            continue
-        handoff = handoffs[req, remote]
-        handoff["notifications"].append(notification)
-        publication = publication_for(publications, notification)
-        if publication:
-            handoff["publications"].append(publication)
+    for kind, category in (("nixl_notification", "notifications"), ("nixl_receive_plan", "plans")):
+        for row in events[kind]:
+            actor = writer_actor(row, writers, "decode")
+            req, remote = row.get("req"), row.get("remote")
+            if actor is None or not identifier(req) or not identifier(remote):
+                issues.append({"kind": f"invalid_{kind}_binding", "evidence": reference(row)})
+                continue
+            handoff = handoffs[actor, req, remote]
+            handoff[category].append(row)
+            publication = publication_for(publications, row, writers)
+            if publication:
+                handoff["publications"][publication["src"], publication["seq"]] = publication
 
-    destinations = defaultdict(int)
-    for req, _ in handoffs:
-        destinations[req] += 1
-    for role, req in inputs:
-        if role == "decode" and req not in destinations:
-            handoffs[req, None]
+    for kind, evidence in (("local_prefix", local_prefixes), ("ready", readiness)):
+        for row in events[kind]:
+            actor = writer_actor(row, writers, "decode")
+            req = row.get("req")
+            if role_name(writers[row["src"]]["role"]) == "prefill":
+                continue
+            if actor is None or not identifier(req):
+                issues.append({"kind": f"invalid_decoder_{kind}_binding", "evidence": reference(row)})
+                continue
+            evidence[actor, req].append(row)
+
+    destinations = Counter((actor, req) for actor, req, _ in handoffs)
+    observed_decoders = {
+        (writer_actor(row, writers, "decode"), req)
+        for (role, req), records in inputs.items() if role == "decode" for row, _ in records
+    } | set(local_prefixes) | set(readiness)
+    for actor, req in sorted(observed_decoders - destinations.keys()):
+        handoffs[actor, req, None]
 
     timelines = []
-    for (req, remote), handoff in handoffs.items():
-        publication = unique(handoff["publications"])
+    for (actor, req, remote), handoff in handoffs.items():
+        publication = single_record(list(handoff["publications"].values()))
         prefill = publication.get("req") if publication else None
-        d_ref, d_tokens = input_for(inputs, "decode", req)
-        p_ref, p_tokens = input_for(inputs, "prefill", prefill)
+        p_actor = writer_actor(publication, writers, "prefill") if publication else None
+        d_ref, d_tokens = input_for(inputs, "decode", req, actor=actor, writers=writers)
+        p_ref, p_tokens = input_for(inputs, "prefill", prefill, actor=p_actor, writers=writers)
         d_len = len(d_tokens) if d_tokens else None
-        local = native_local_prefix(local_prefixes[req], coverage["writers"], d_len)
+        local = native_local_prefix(local_prefixes[actor, req], writers, actor, d_len)
         route = explicit_route(
-            observed_route(assignments, dispatch, prefill),
-            observed_route(assignments, dispatch, req),
+            observed_route(assignments, dispatch, prefill, p_actor, writers),
+            observed_route(assignments, dispatch, req, actor, writers),
         )
-        plans = [
-            row for row in receive_plans[req]
-            if row.get("remote") == remote
-            and role_name(coverage["writers"][row["src"]]["role"]) == "decode"
-        ]
+        ready = readiness[actor, req]
         transport = request_handoff(
-            handoff, publication, local, plans, nixl_complete, destinations[req] > 1,
-            bool(submitted_by_req[req]), readiness[req],
+            handoff, publication, local, handoff["plans"], nixl_complete, destinations[actor, req] > 1,
+            (actor, req) in submitted_requests, ready,
         )
         timelines.append({
             "decode_req": req, "prefill_req": prefill,
-            "request_link": "nixl_remote_publication" if publication else None,
+            "decoder_actor": actor_receipt(actor), "prefill_actor": actor_receipt(p_actor),
+            "request_link": (
+                "nixl_remote_publication" if handoff["operations"] or handoff["notifications"]
+                else "nixl_receive_plan_publication"
+            ) if publication else None,
             "remote": remote, "route": route,
             "prefill_input": p_ref, "decode_input": d_ref,
             "prefill_prompt_tokens": len(p_tokens) if p_tokens else None,
@@ -625,11 +702,10 @@ def transfers_and_timelines(events, inputs, coverage, nixl_complete):
             "input_arrays_match": p_tokens == d_tokens if p_tokens and d_tokens else None,
             "local_prefix": local, "nixl_handoff": transport,
             "lmcache_lookup": {
-                "prefill": request_lookups(sessions, lookups, prefill),
-                "decode": request_lookups(sessions, lookups, req),
+                "prefill": request_lookups(sessions, lookups, prefill, p_actor, writers),
+                "decode": request_lookups(sessions, lookups, req, actor, writers),
             },
-            "ready": [{"evidence": reference(ready), **details(ready)}
-                      for ready in readiness[req]],
+            "ready": [{"evidence": reference(row), **details(row)} for row in ready],
             "operations": [row["op"] for row in handoff["operations"]],
             "notifications": [{"evidence": reference(row), **details(row)}
                               for row in handoff["notifications"]],
@@ -762,31 +838,114 @@ def expected_request_count(manifest):
     return {"synthetic": 2, "mtrag": 5}.get(manifest.get("case"))
 
 
-def attempt_coverage(inputs, timelines, manifest):
-    prefills = {req for role, req in inputs if role == "prefill"}
-    decodes = {req for role, req in inputs if role == "decode"}
+def attempt_coverage(inputs, timelines, publications, writers, manifest):
+    prefills = {
+        (writer_actor(row, writers, "prefill"), req)
+        for (role, req), records in inputs.items() if role == "prefill" for row, _ in records
+    }
+    decodes = {
+        (writer_actor(row, writers, "decode"), req)
+        for (role, req), records in inputs.items() if role == "decode" for row, _ in records
+    }
     linked_prefills = defaultdict(list)
     linked_decodes = defaultdict(list)
+    linked_publications = set()
     for row in timelines:
         if identifier(row["prefill_req"]):
-            linked_prefills[row["prefill_req"]].append(row)
+            linked_prefills[actor_key(row["prefill_actor"]), row["prefill_req"]].append(row)
         if identifier(row["decode_req"]):
-            linked_decodes[row["decode_req"]].append(row)
-    ambiguous_prefills = sorted(req for req, linked in linked_prefills.items() if len(linked) != 1)
-    ambiguous_decodes = sorted(req for req, linked in linked_decodes.items() if len(linked) != 1)
-    unpaired_prefills = sorted(prefills - linked_prefills.keys())
-    unpaired_decodes = sorted(decodes - linked_decodes.keys())
+            linked_decodes[actor_key(row["decoder_actor"]), row["decode_req"]].append(row)
+        publication = row["nixl_handoff"]["publication"]
+        if publication:
+            linked_publications.add((publication["src"], publication["seq"]))
+    ambiguous_prefills = [(actor, req) for (actor, req), linked in linked_prefills.items() if len(linked) != 1]
+    ambiguous_decodes = [(actor, req) for (actor, req), linked in linked_decodes.items() if len(linked) != 1]
+    unpaired_prefills = sorted({req for _, req in prefills - linked_prefills.keys()})
+    unpaired_decodes = sorted({req for _, req in decodes - linked_decodes.keys()})
+    unmatched_publications = [
+        reference(row) for row in publications if (row["src"], row["seq"]) not in linked_publications
+    ]
+    unknown_decodes = [
+        {"request": req, "actor": actor_receipt(actor)}
+        for actor, req in linked_decodes if (actor, req) not in decodes
+    ]
     expected = expected_request_count(manifest)
     complete = (
-        bool(timelines) and not (ambiguous_prefills or ambiguous_decodes or unpaired_prefills or unpaired_decodes)
+        bool(timelines) and not (
+            ambiguous_prefills or ambiguous_decodes or unpaired_prefills or unpaired_decodes
+            or unmatched_publications or unknown_decodes
+        )
         and len(timelines) == len(prefills) == len(decodes)
         and (expected is None or len(timelines) == expected)
         and all(row["input_arrays_match"] is True for row in timelines)
     )
     return {
         "complete": complete, "expected": expected,
-        "ambiguous_prefill_requests": ambiguous_prefills, "ambiguous_decode_requests": ambiguous_decodes,
+        "ambiguous_prefill_requests": sorted({req for _, req in ambiguous_prefills}),
+        "ambiguous_decode_requests": sorted({req for _, req in ambiguous_decodes}),
+        "ambiguous_prefill_attempts": [
+            {"actor": actor_receipt(actor), "request": req} for actor, req in ambiguous_prefills
+        ],
+        "ambiguous_decode_attempts": [
+            {"actor": actor_receipt(actor), "request": req} for actor, req in ambiguous_decodes
+        ],
         "unpaired_prefill_requests": unpaired_prefills, "unpaired_decode_requests": unpaired_decodes,
+        "decoder_receipts_without_input": unknown_decodes,
+        "publications_without_decoder_attempt": unmatched_publications,
+    }
+
+
+def unambiguous_attempts(timelines, attempt_status):
+    ambiguous_prefills = {
+        attempt_key(row["actor"], row["request"]) for row in attempt_status["ambiguous_prefill_attempts"]
+    }
+    ambiguous_decodes = {
+        attempt_key(row["actor"], row["request"]) for row in attempt_status["ambiguous_decode_attempts"]
+    }
+    return [
+        row for row in timelines
+        if attempt_key(row["prefill_actor"], row["prefill_req"]) not in ambiguous_prefills
+        and attempt_key(row["decoder_actor"], row["decode_req"]) not in ambiguous_decodes
+    ]
+
+
+def reconcile_operation_totals(completed, timelines, attempt_status):
+    """Account every successful native operation exactly once in verified request totals."""
+    by_operation = {row["op"]: row for row in completed}
+    owners = Counter()
+    mismatches = []
+    request_totals = []
+    for row in unambiguous_attempts(timelines, attempt_status):
+        if row["input_arrays_match"] is not True or row["nixl_handoff"]["prompt_accounting"] is None:
+            continue
+        observed = []
+        for operation in row["operations"]:
+            receipt = by_operation.get(operation)
+            if receipt and (
+                receipt["req"], receipt["remote"], receipt["decoder_actor"], receipt["prefill_req"]
+            ) == (row["decode_req"], row["remote"], row["decoder_actor"], row["prefill_req"]):
+                owners[operation] += 1
+                if is_count(receipt["bytes"]):
+                    observed.append(receipt["bytes"])
+        payload = row["nixl_handoff"]["payload_bytes"]
+        if len(observed) != len(row["operations"]) or sum(observed) != payload:
+            mismatches.append({
+                "decoder_actor": row["decoder_actor"], "decode_req": row["decode_req"],
+                "accounted_bytes": payload, "completed_operation_bytes": sum(observed),
+            })
+        else:
+            request_totals.append(payload)
+    unbound = sorted(by_operation.keys() - owners.keys())
+    multiply_bound = sorted(op for op, count in owners.items() if count != 1)
+    subtotal = sum(request_totals) if request_totals else None
+    complete = (
+        subtotal is not None and len(request_totals) == len(timelines)
+        and not (unbound or multiply_bound or mismatches)
+    )
+    return {
+        "complete": complete, "unbound_completed_operations": unbound,
+        "multiply_bound_completed_operations": multiply_bound, "request_payload_mismatches": mismatches,
+        "reconciled_request_payload_subtotal_bytes": subtotal,
     }
 
 
@@ -822,7 +981,7 @@ def analyze(rows, coverage, minimum, *, manifest=None):
     events["read"] = list(link_filesystem_reads(
         events["read"], events["l2_load_completed"], events["prefetch_submission"],
     ))
-    inputs, recurrence = request_tokens(events, coverage, minimum)
+    inputs, recurrence, invalid_inputs = request_tokens(events, coverage, minimum)
     provider_losses = [
         {"evidence": reference(row), **details(row)} for row in events["provider_drop"]
         if positive_count(row.get("dropped"))
@@ -834,7 +993,8 @@ def analyze(rows, coverage, minimum, *, manifest=None):
     nixl_capture_complete = nixl_writers_complete(events, coverage)
     transfers, timelines, issues = transfers_and_timelines(events, inputs, coverage, nixl_capture_complete)
     apply_manifest_geometry(timelines, manifest)
-    attempt_status = attempt_coverage(inputs, timelines, manifest)
+    attempt_status = attempt_coverage(inputs, timelines, events["publish"], coverage["writers"], manifest)
+    issues.extend(invalid_inputs)
     issues.extend(
         {"kind": f"invalid_{kind}_identity", "evidence": reference(row)}
         for kind in ("submit", "done", "descriptor") for row in events[kind]
@@ -850,12 +1010,10 @@ def analyze(rows, coverage, minimum, *, manifest=None):
     ]
     nixl = [row for row in transfers if isinstance(row["path"], str) and row["path"].lower() == "nixl"]
     completed = [row for row in nixl if row["delivery"] == "completed"]
-    unambiguous = [
-        row for row in timelines
-        if row["prefill_req"] not in attempt_status["ambiguous_prefill_requests"]
-        and row["decode_req"] not in attempt_status["ambiguous_decode_requests"]
-    ]
-    blend = confirmed_blend(events, unambiguous, manifest.get("blend_recompute_ratio", 0.15))
+    operation_accounting = reconcile_operation_totals(completed, timelines, attempt_status)
+    blend = confirmed_blend(
+        events, unambiguous_attempts(timelines, attempt_status), manifest.get("blend_recompute_ratio", 0.15),
+    )
     known_bytes = [row["bytes"] for row in completed if row["bytes"] is not None]
     unknown_notifications = any(
         row["notifications"] and not row["operations"] and row["nixl_handoff"]["state"] != "zero_payload"
@@ -878,13 +1036,15 @@ def analyze(rows, coverage, minimum, *, manifest=None):
             "exact_completed_payload_bytes": (
                 sum(known_bytes) if (nixl or events["nixl_notification"]) and len(known_bytes) == len(nixl)
                 and nixl_capture_complete and not issues and not unknown_notifications
-                and attempt_status["complete"]
-                and all(row["nixl_handoff"]["prompt_accounting"] is not None for row in timelines)
+                and not scheduler_failures and attempt_status["complete"] and operation_accounting["complete"]
+                and operation_accounting["reconciled_request_payload_subtotal_bytes"] == sum(known_bytes)
                 else None
             ),
+            "operation_accounting": operation_accounting,
             "transfers": nixl,
             "requests": [
                 {"decode_req": row["decode_req"], "prefill_req": row["prefill_req"],
+                 "decoder_actor": row["decoder_actor"], "prefill_actor": row["prefill_actor"],
                  "remote": row["remote"], "operations": row["operations"], **row["nixl_handoff"]}
                 for row in timelines
             ],
@@ -977,18 +1137,23 @@ def acceptance_errors(manifest, coverage, metrics, timelines, requirements):
     attempt_status = metrics["attempt_coverage"]
     if attempt_status["ambiguous_prefill_requests"] or attempt_status["ambiguous_decode_requests"]:
         errors.append("At least one engine request is linked to multiple possible P/D attempts.")
+    if not attempt_status["complete"]:
+        errors.append("The observed engine and receive-plan attempts do not have complete P/D bindings.")
     pairs = {
-        row["prefill_req"]: row for row in timelines if row["input_arrays_match"] is True
-        and row["prefill_req"] not in attempt_status["ambiguous_prefill_requests"]
-        and row["decode_req"] not in attempt_status["ambiguous_decode_requests"]
+        attempt_key(row["prefill_actor"], row["prefill_req"]): row
+        for row in unambiguous_attempts(timelines, attempt_status) if row["input_arrays_match"] is True
     }
     observed = metrics["content"]["recurrence"]
     expected = expected_request_count(manifest)
     if expected and (len(observed) != expected or len(pairs) != expected):
         errors.append(f"Expected {expected} prefill inputs with paired, identical decode inputs.")
-    if not observed or any(row["req"] not in pairs for row in observed):
+    if not observed or any(attempt_key(row["prefill_actor"], row["req"]) not in pairs for row in observed):
         errors.append("Some prefill token arrays lack a matching decoder array linked by NIXL publication.")
     nixl = metrics["nixl"]
+    if not nixl["operation_accounting"]["complete"]:
+        errors.append("Completed NIXL operations do not have a one-to-one accounting in verified decoder attempts.")
+    elif nixl["exact_completed_payload_bytes"] is None:
+        errors.append("The reconciled decoder payload sum does not establish an exact capture total.")
     if (
         not (nixl["observed_completions"] or nixl["verified_zero_payload_requests"])
         or nixl["unknown_completions"] or nixl["observed_failures"]
@@ -999,6 +1164,8 @@ def acceptance_errors(manifest, coverage, metrics, timelines, requirements):
         errors.append("Some requests lack ordered source-to-destination, prompt, and payload accounting.")
     if "partial-nixl" in requirements:
         candidate = observed[1] if len(observed) == 2 else None
+        seed_key = attempt_key(observed[0]["prefill_actor"], observed[0]["req"]) if observed else None
+        candidate_key = attempt_key(candidate["prefill_actor"], candidate["req"]) if candidate else None
         if not candidate or (
             not metrics["content"].get("exact_synthetic_inputs")
             or candidate["longest_earlier_prefix"] != 256
@@ -1007,11 +1174,11 @@ def acceptance_errors(manifest, coverage, metrics, timelines, requirements):
                 span["source_span"] == [256, 512] and span["target_span"] == [264, 520]
                 for span in candidate["spans"]
             )
-            or candidate["req"] not in pairs
-            or not synthetic_transfer(pairs[candidate["req"]], 256)
+            or candidate_key not in pairs
+            or not synthetic_transfer(pairs[candidate_key], 256)
         ):
             errors.append("The synthetic R2 requires 16 local prefix blocks and exactly 32 ordered NIXL blocks totaling 72 MiB.")
-        if not observed or observed[0]["req"] not in pairs or not synthetic_transfer(pairs[observed[0]["req"]], 0):
+        if seed_key not in pairs or not synthetic_transfer(pairs[seed_key], 0):
             errors.append("The synthetic R1 requires a cold decoder and all 48 ordered NIXL blocks totaling 108 MiB.")
     if "blend" in requirements:
         confirmed = metrics["blend"]["confirmed_shifted_handoffs"]

@@ -23,6 +23,7 @@ NIXL_MODULE = "vllm.distributed.kv_transfer.kv_connector.v1.nixl."
 FS_MODULE = "lmcache.v1.distributed.l2_adapters.fs_l2_adapter"
 L2_BASE_MODULE = "lmcache.v1.distributed.l2_adapters.base"
 MP_LOOKUP_MODULE = "lmcache.v1.multiprocess.modules.lookup"
+MP_TRANSFER_MODULE = "lmcache.v1.multiprocess.modules.lmcache_driven_transfer"
 
 UPSTREAM = {
     "vllm": {"commit": "b24eda7127a9c5c317f699db3f580135eec7322b",
@@ -76,7 +77,10 @@ CATALOG = (
             ("lmcache",), "overlay", "L2AdapterInterface.submit_touch"),
     Adapter(MP_LOOKUP_MODULE, LMCACHE + "v1/multiprocess/modules/lookup.py",
             "37662acab242bf6a84db2e039d2773b3074c17751007985a8eda6d4aa66fbfac",
-            ("lmcache",), "overlay", "MP lookup APC-covered prefix and end_session metadata touches"),
+            ("lmcache",), "overlay", "MP lookup complete chunk bindings and metadata touches"),
+    Adapter(MP_TRANSFER_MODULE, LMCACHE + "v1/multiprocess/modules/lmcache_driven_transfer.py",
+            "665fdd556802484420badd978fb9a1577b8f07a0b7a1f3320b69520e4ec2f123",
+            ("lmcache",), "overlay", "LMCacheDrivenTransferModule.retrieve object geometry"),
     Adapter("es2_mp_blend.model", "es2_mp_blend/model.py",
             "e455d643a577d3d649615afca86e42ebed9988653b791ffffdc6522ae8e176f7",
             ("prefill",), "attach", "_record_blend"),

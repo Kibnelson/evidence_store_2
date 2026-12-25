@@ -85,6 +85,41 @@ class AdapterReceipts(unittest.TestCase):
             self.assertTrue(SchedulerAdapter().maybe_submit_lookup_request("issued", b"ids"))
         binding.assert_called_once_with("issued")
 
+    def test_memory_lookup_binds_only_the_actual_complete_suffix_tokens(self):
+        key = SimpleNamespace(request_id="decoder", model_name="model", cache_salt="control",
+                              token_bytes=bytes(range(7)))
+        with patch.object(records, "emit") as emit:
+            records.mp_lookup_token_binding(key, [b"\x02", b"\x03"], b"\x01", 1, 2, list)
+            records.mp_lookup_token_binding(key, [b"\x04"], b"\x03", 3, 2, list)
+        emit.assert_called_once()
+        fields = emit.call_args.kwargs
+        self.assertEqual(fields["sid"], "decoder")
+        self.assertEqual(fields["native_type"], "mp.tokens")
+        self.assertIsNone(fields["native_wall_s"])
+        self.assertEqual(fields["observation"], "reviewed_memory_lookup_suffix")
+        self.assertEqual(fields["payload"]["token_offsets"], [2, 4])
+        self.assertEqual(fields["payload"]["token_chunks"], [[2, 3], [4, 5]])
+        self.assertEqual(fields["payload"]["chunk_hashes"], ["02", "03"])
+        self.assertEqual(fields["payload"]["parent_hashes"], ["01", "02"])
+
+    def test_mp_retrieve_geometry_preserves_object_order_sizes_and_unfull_tail(self):
+        key = SimpleNamespace(request_id="decoder", cache_salt="control", start=0, end=702)
+        first, second, tail = ({"chunk_hash_hex": name} for name in ("aa", "bb", "cc"))
+        chunk_bytes = 36 * 1024**2
+        with patch.object(records, "emit") as emit:
+            records.mp_retrieve_geometry(key, "operation", 7, "cuda:1", "model", 256,
+                                         0, [0], set(), True, True, [first, second, tail],
+                                         [chunk_bytes, chunk_bytes], 2 * chunk_bytes + 1000, 702)
+        fields = emit.call_args.kwargs
+        self.assertEqual(emit.call_args.args, ("mp_retrieve_geometry",))
+        self.assertEqual(fields["transfer_key"], "operation")
+        self.assertEqual(fields["copied_keys"], [first, second])
+        self.assertEqual(fields["copied_object_bytes"], [chunk_bytes, chunk_bytes])
+        self.assertEqual(fields["unfull_copied_keys"], [tail])
+        self.assertEqual(fields["total_bytes"], 2 * chunk_bytes + 1000)
+        self.assertTrue(fields["has_unfull_chunk"])
+        self.assertTrue(fields["enqueue_ok"])
+
     def test_scheduler_slot_generation_changes_only_when_reassigned(self):
         pool = SimpleNamespace(medium="GPU", num_gpu_blocks=8, hash_block_size=16,
                                null_block=SimpleNamespace(block_id=0))

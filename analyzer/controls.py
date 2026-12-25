@@ -7,6 +7,7 @@ import json
 from schema.storage import link_filesystem_reads
 
 from .analysis import reference
+from .mp_evidence import object_geometry, object_key, restore_operations, token_bindings
 
 REQUIREMENTS = frozenset({"mp-restore", "filesystem-restore", "metadata-touch"})
 CACHE_ROLE = "lmcache-prefill"
@@ -27,7 +28,7 @@ def _key_id(key):
 def _keys(values, salt):
     return {
         _key_id(key) for key in values or ()
-        if isinstance(key, dict) and key.get("cache_salt") == salt and key.get("chunk_hash_hex")
+        if object_key(key, salt)
     }
 
 
@@ -43,42 +44,22 @@ def _engine_input(rows, external_id):
     return None
 
 
-def _sessions(rows, request):
+def _sessions(rows, request, path=None):
     return {
         row["sid"] for row in rows
-        if row["event"] == "session" and row.get("req") == request and row.get("path") == "mp"
+        if row["event"] == "session" and row.get("req") == request and (path is None or row.get("path") == path)
         and isinstance(row.get("sid"), str) and row["sid"]
     }
-
-
-def _gpu_restores(cache, sessions, salt):
-    restores = {}
-    for row in cache:
-        if row.get("native_type") != "mp.retrieve.end" or row.get("sid") not in sessions:
-            continue
-        payload = row.get("payload")
-        if not isinstance(payload, dict):
-            return []
-        transfer = payload.get("transfer_key")
-        device = payload.get("device")
-        if (
-            payload.get("cache_salt") != salt or not isinstance(device, str)
-            or not device.startswith("cuda:") or not isinstance(transfer, str) or not transfer
-            or transfer in restores
-            or any(not _count(payload.get(field)) or payload[field] == 0
-                   for field in ("num_tokens", "retrieved_count", "total_bytes"))
-        ):
-            return []
-        restores[transfer] = row
-    return list(restores.values())
 
 
 def _retained_lookups(metrics, sessions, sources, tier, salt):
     selected = defaultdict(set)
     for row in metrics["cache_lookup_records"]:
+        submission = row.get("prefetch_submission")
         if (
             row.get("phase") == "tier_result" and row.get("sid") in sessions
             and row["evidence"]["src"] in sources
+            and isinstance(submission, dict) and submission.get("src") == row["evidence"]["src"]
         ):
             retained = _keys([
                 item["key"] for item in row.get("key_outcomes") or ()
@@ -89,28 +70,80 @@ def _retained_lookups(metrics, sessions, sources, tier, salt):
     return selected
 
 
-def _file_reads(cache, sessions, keys, salt):
-    verified = set()
-    evidence = []
-    for row in link_filesystem_reads(
+def _published_keys(metrics, sources, tier, salt, object_bytes):
+    sizes = defaultdict(set)
+    for row in metrics["storage_records"]:
+        if row.get("event") != "store" or row.get("tier") != tier or row["evidence"]["src"] not in sources:
+            continue
+        for item in row.get("objects") or ():
+            if object_key(item.get("key"), salt):
+                size = item.get("object_bytes")
+                sizes[_key_id(item["key"])].add(size if _count(size) else None)
+    return {key for key, observed in sizes.items() if observed == {object_bytes}}
+
+
+def _linked_reads(cache):
+    return list(link_filesystem_reads(
         (row for row in cache if row["event"] == "read"),
         (row for row in cache if row["event"] == "l2_load_completed"),
         (row for row in cache if row["event"] == "prefetch_submission"),
-    ):
+    ))
+
+
+def _file_reads(reads, sessions, keys, salt, object_bytes):
+    verified = defaultdict(list)
+    for row in reads:
         if (
             row.get("request_binding") != "controller_load_task_and_prefetch_submission"
-            or row.get("sid") not in sessions or not _count(row.get("bytes")) or row["bytes"] == 0
+            or row.get("sid") not in sessions or row.get("bytes") != object_bytes
+            or row.get("expected_bytes") != object_bytes
         ):
             continue
         task = (row["src"], row["controller"], row["prefetch_id"])
-        observed = {key for key in _keys([row.get("key")], salt) if task in keys.get(key, ())}
-        if observed:
-            verified.update(observed)
-            evidence.append({
-                "read": reference(row), "load_completed": row["l2_load_completion"],
-                "prefetch_submission": row["prefetch_submission"],
-            })
-    return verified, evidence
+        for key in _keys([row.get("key")], salt):
+            if task in keys.get(key, ()):
+                verified[key].append({
+                    "read": reference(row), "load_completed": row["l2_load_completion"],
+                    "prefetch_submission": row["prefetch_submission"], "bytes": row["bytes"],
+                })
+    exact = {key: reports[0] for key, reports in verified.items() if len(reports) == 1}
+    return exact
+
+
+def _warm_movement(rows, sessions, warm_request):
+    for row in rows:
+        if row.get("sid") not in sessions and row.get("req") != warm_request:
+            continue
+        payload = row.get("payload")
+        payload = payload if isinstance(payload, dict) else {}
+        if (
+            (row.get("native_type") == "mp.retrieve.end" and any(
+                payload.get(field) != 0 for field in ("retrieved_count", "num_tokens", "total_bytes")
+            ))
+            or (row.get("native_type") in {"cb.scatter.end", "cb.retrieve.end"} and payload.get("success") == 1)
+            or (row["event"] == "mp_retrieve_geometry" and row.get("enqueue_ok") is True)
+            or (row["event"] == "blend_scatter" and row.get("ok") is True)
+            or row["event"] == "blend_applied"
+        ):
+            return True
+    return False
+
+
+def _unreconciled_reads(rows, sessions, salt, accepted):
+    # Failed or short reads can move data without a controller completion.
+    # Treat a same-salt read of unknown ownership as ambiguous in this fixture.
+    for row in rows:
+        if row.get("bytes") == 0 or row.get("backend") != "fs":
+            continue
+        if row.get("sid") in sessions:
+            return True
+        key = row.get("key")
+        if (
+            isinstance(key, dict) and key.get("cache_salt") == salt
+            and row.get("sid") is None and reference(row) not in accepted
+        ):
+            return True
+    return False
 
 
 def check_control(manifest, coverage, metrics, rows, receipt, requirements):
@@ -157,7 +190,13 @@ def check_control(manifest, coverage, metrics, rows, receipt, requirements):
 
     evidence.update(seed_input=reference(seed), reuse_input=reference(reuse))
     salt = _digest(cache_salt)
+    object_bytes = object_geometry(manifest)
+    if object_bytes is None:
+        errors.append("The control needs the pinned Qwen BF16 TP1 object geometry.")
+        return errors, evidence
     required = count // chunk
+    evidence["expected_object_bytes"] = object_bytes
+    evidence["expected_gpu_restore_bytes"] = required * object_bytes
     seed_stats = receipt.get("seed_cached_token_stats")
     reuse_stats = receipt.get("reuse_cached_token_stats")
     tier = "L2" if disk else "L1"
@@ -177,30 +216,40 @@ def check_control(manifest, coverage, metrics, rows, receipt, requirements):
         errors.append("The serving receipt lacks the expected cold seed, full MP restores, or filesystem clear.")
 
     cache = by_role[CACHE_ROLE]
-    sources = {row["src"] for row in cache}
-    sessions = _sessions(by_role["decode0"], reuse["req"])
-    restored = _gpu_restores(cache, sessions, salt)
-    if (
-        sum(row["payload"]["num_tokens"] for row in restored) < required * chunk
-        or sum(row["payload"]["retrieved_count"] for row in restored) < required
-    ):
-        errors.append("No complete, decoder-bound MP GPU restore accounts for the expected cached tokens.")
-    evidence["gpu_restores"] = [reference(row) for row in restored]
-    keys = _retained_lookups(metrics, sessions, sources, tier, salt)
-    published = set()
-    for row in metrics["storage_records"]:
-        if row.get("event") == "store" and row.get("tier", "").upper() == tier and row["evidence"]["src"] in sources:
-            published.update(_keys(row.get("keys"), salt))
-    keys = {key: tasks for key, tasks in keys.items() if key in published}
-    if len(keys) < required:
-        errors.append("The expected published objects lack decoder-bound, per-key lookup results in the requested tier.")
+    sessions = _sessions(by_role["decode0"], reuse["req"], "mp")
+    seed_sessions = _sessions(by_role["prefill"], seed["req"], "mp") | {seed["req"]}
+    seed_hashes, seed_bindings = token_bindings(cache, seed_sessions, seed["tokens"], chunk)
+    reuse_hashes, reuse_bindings = token_bindings(cache, sessions, reuse["tokens"], chunk)
+    evidence.update(seed_token_bindings=seed_bindings, reuse_token_bindings=reuse_bindings)
+    restored, restores = None, []
+    if seed_hashes is None or reuse_hashes is None or seed_hashes != reuse_hashes:
+        errors.append("The seed and decoder tokens lack matching native MP object hash bindings.")
+    else:
+        restored, restores = restore_operations(cache, sessions, salt, reuse_hashes, chunk, object_bytes)
+        if restored is None:
+            errors.append("MP GPU restores lack matching transfer starts, copied objects, or completed bytes.")
+    sources = {proof["start"]["src"] for proof in restores}
+    if restored is not None and (len(sources) != 1 or any(
+        row["src"] not in sources for row in seed_bindings + reuse_bindings
+    )):
+        errors.append("The shared-MP control needs one cache writer for bindings and transfers.")
+        restored, restores = None, []
+    evidence["gpu_restores"] = restores
+
+    restored_keys = {_key_id(key) for key in (restored or {}).values()}
+    lookups = _retained_lookups(metrics, sessions, sources, tier, salt)
+    published = _published_keys(metrics, sources, tier, salt, object_bytes)
+    keys = {key: tasks for key, tasks in lookups.items() if key in published and key in restored_keys}
+    if len(keys) != required:
+        errors.append("The GPU restore needs every published object and decoder-bound lookup in the requested tier.")
     evidence["published_and_retained_keys"] = len(keys)
 
+    linked_reads = _linked_reads(cache) if requirements & {"filesystem-restore", "metadata-touch"} else []
+    reads = _file_reads(linked_reads, sessions, keys, salt, object_bytes)
     if "filesystem-restore" in requirements:
-        read_keys, reads = _file_reads(cache, sessions, keys, salt)
-        if len(read_keys) < required:
-            errors.append("The filesystem restore lacks successful payload reads bound to the decoder's retained keys.")
-        evidence["filesystem_reads"] = reads
+        if set(reads) != restored_keys or len(reads) != required:
+            errors.append("The filesystem restore lacks exact accepted payload bytes for each restored decoder object.")
+        evidence["filesystem_reads"] = list(reads.values())
 
     if "metadata-touch" in requirements:
         touch = receipt.get("metadata_touch")
@@ -209,17 +258,18 @@ def check_control(manifest, coverage, metrics, rows, receipt, requirements):
         warm = _engine_input(by_role["prefill"], touch.get("external_req_id"))
         verified = []
         if warm and warm["req"] != seed["req"] and warm["tokens"] == seed["tokens"]:
-            # The pinned MP connector uses the engine request ID as the session
-            # ID on APC and end-session touch paths, even without a prefetch.
-            direct = {warm["req"]}
+            # The connector also uses the engine request ID for direct recency updates.
+            warm_sessions = _sessions(by_role["prefill"], warm["req"]) | {warm["req"]}
             verified = [
                 row for row in cache if row.get("access_kind") == "metadata_touch"
-                and row.get("sid") in direct and row.get("bytes") == 0 and _keys(row.get("keys"), salt) & keys.keys()
+                and row.get("sid") in warm_sessions and row.get("bytes") == 0
+                and _keys(row.get("keys"), salt) & keys.keys()
                 and row.get("phase") in {"apc_covered_prefix", "end_session"}
             ]
-            if any(
-                row.get("sid") in direct and row.get("native_type") == "mp.retrieve.end"
-                for row in cache
+            accepted = [row["read"] for row in reads.values()]
+            if (
+                _warm_movement(cache + by_role["prefill"], warm_sessions, warm["req"])
+                or _unreconciled_reads(linked_reads, warm_sessions, salt, accepted)
             ):
                 verified = []
         if not verified or touch.get("l2_chunks_loaded") != 0 or touch.get("gpu_chunks_restored") != 0:

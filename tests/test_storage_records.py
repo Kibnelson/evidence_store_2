@@ -1,4 +1,5 @@
 import hashlib
+from errno import EIO, ENOENT
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -194,6 +195,30 @@ class StorageRecordTest(unittest.TestCase):
         self.assertIsNone(read.kwargs["copy"]["generation"])
         self.assertEqual(completion.kwargs["prefetch_id"], 8)
 
+    def test_filesystem_attempts_preserve_short_read_and_error_byte_counts(self):
+        adapter = Controller()
+        evidence = {"device": 1, "inode": 2, "size_bytes": 4, "mtime_ns": 3, "ctime_ns": 4}
+        cases = (
+            (8, None, "completed", True, None),
+            (4, None, "short_read", False, None),
+            (0, FileNotFoundError(ENOENT, "missing"), "not_found", False, ENOENT),
+            (None, OSError(EIO, "interrupted"), "failed", False, EIO),
+            (8, OSError(EIO, "close failed"), "failed", False, EIO),
+        )
+        for actual, error, status, ok, number in cases:
+            with self.subTest(status=status, actual=actual), patch.object(records, "emit") as emit:
+                records.filesystem_read(self.key, 7, Path("fixture"), actual, expected_bytes=8,
+                                        adapter=adapter, opened_file=evidence, error=error)
+                receipt = emit.call_args.kwargs
+                self.assertEqual(receipt["bytes"], actual)
+                self.assertEqual(receipt["expected_bytes"], 8)
+                self.assertEqual(receipt["status"], status)
+                self.assertEqual(receipt["ok"], ok)
+                self.assertEqual(receipt["error_number"], number)
+                self.assertEqual(receipt["copy"]["opened_file"], evidence)
+                self.assertEqual(receipt["basis"],
+                                 "accepted_userspace_read" if ok else "filesystem_read_attempt")
+
     def test_filesystem_session_link_requires_matching_full_key_and_unique_native_tasks(self):
         read = {"src": "cache", "seq": 3, "ns": 7, "event": "read", "basis": "accepted_userspace_read",
                 "backend": "fs", "ok": True, "adapter": "fs-uuid", "adapter_task": "2", "key": self.key}
@@ -219,6 +244,11 @@ class StorageRecordTest(unittest.TestCase):
         ):
             (unbound,) = link_filesystem_reads([read], completions, submissions)
             self.assertIs(unbound, read)
+
+        for invalid in ({"ok": False}, {"basis": "filesystem_read_attempt"}, {"status": "short_read"}):
+            invalid_read = {**read, **invalid}
+            (unbound,) = link_filesystem_reads([invalid_read], [completed], [submitted])
+            self.assertIs(unbound, invalid_read)
 
     def test_prefetch_keys_link_by_controller_and_id_without_using_event_order(self):
         controller = Controller()

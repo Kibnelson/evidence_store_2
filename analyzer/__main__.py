@@ -30,6 +30,8 @@ def write_report(path, manifest, coverage, metrics, tensors, errors):
     nixl = metrics["nixl"]
     blend = metrics["blend"]
     payload = nixl["exact_completed_payload_bytes"]
+    accounting = nixl["operation_accounting"]
+    reconciled = accounting["reconciled_request_payload_subtotal_bytes"]
     lines = [
         "# Offline KV trace", "",
         f"Run `{manifest['run']}` used schema `{manifest['schema']}`.", "",
@@ -42,6 +44,8 @@ def write_report(path, manifest, coverage, metrics, tensors, errors):
         f"| Verified notification-only NIXL requests | {nixl['verified_zero_payload_requests']} |",
         f"| NIXL requests with unknown coverage | {nixl['unreconciled_requests']} |",
         f"| Observed completion telemetry subtotal in bytes | {nixl['known_completed_payload_bytes']} |",
+        f"| Completed NIXL operations outside reconciled requests | {len(accounting['unbound_completed_operations'])} |",
+        f"| Bytes reconciled to decoder requests | {reconciled if reconciled is not None else 'Unknown'} |",
         f"| Exact completed NIXL bytes | {payload if payload is not None else 'Unknown'} |",
         f"| Observed LMCache lookup records | {len(metrics['cache_lookup_records'])} |",
         f"| Observed LMCache storage records | {len(metrics['storage_records'])} |",

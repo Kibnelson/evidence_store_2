@@ -6,7 +6,11 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+from analyzer.analysis import analyze, reference
 from analyzer.controls import check_control
+from analyzer.mp_evidence import QWEN_MODEL, QWEN_REVISION
+
+OBJECT_BYTES = 36 * 1024**2
 
 
 class ControlTests(unittest.TestCase):
@@ -14,12 +18,13 @@ class ControlTests(unittest.TestCase):
         self.tokens = list(range(702))
         salt = "fixture-salt"
         self.salt = hashlib.sha256(salt.encode()).hexdigest()
-        self.keys = [{"chunk_hash_hex": value, "cache_salt": self.salt, "model_name": "fixture",
+        self.keys = [{"chunk_hash_hex": value, "cache_salt": self.salt, "model_name": QWEN_MODEL,
                       "kv_rank": 0, "object_group_id": 0, "tags": {}}
                      for value in ("abcd", "cdef")]
         self.manifest = {
             "case": "shared-mp", "mp_layout": "shared", "run": "control", "storage": "independent-l2",
-            "lmcache_chunk_tokens": 256,
+            "lmcache_chunk_tokens": 256, "model": QWEN_MODEL, "model_revision": QWEN_REVISION,
+            "tensor_parallel_size": 1, "kv_format": "BF16",
         }
         self.receipt = {
             "trace_run": "control", "storage_mode": "independent-l2", "prompt_tokens": 702,
@@ -42,26 +47,46 @@ class ControlTests(unittest.TestCase):
         self.add("p", "input", req="p2", external_req_id="cmpl-touch-0", tokens=self.tokens)
         self.add("d", "input", req="d1", external_req_id="cmpl-reuse-0", tokens=self.tokens)
         self.add("d", "session", req="d1", sid="d1", path="mp")
-        self.add("mp", "prefetch_submission", controller="controller1", prefetch_id=1, sid="d1")
+        for sid in ("p1", "d1"):
+            self.add("mp", "native_event", sid=sid, native_type="mp.tokens", payload={
+                "chunk_hashes": [key["chunk_hash_hex"] for key in self.keys],
+                "token_chunks": [self.tokens[:256], self.tokens[256:512]],
+                "token_offsets": [0, 256], "parent_hashes": [None, self.keys[0]["chunk_hash_hex"]],
+            })
+        self.add("mp", "prefetch_submission", controller="controller1", prefetch_id=1, sid="d1", requested_keys=2)
+        submit = reference(self.rows[-1])
         for key in self.keys:
             self.add("mp", "read", access_kind="payload_read", adapter="filesystem1",
-                     adapter_task="1", key=key, ok=True, bytes=2, backend="fs",
+                     adapter_task="1", key=key, ok=True, bytes=OBJECT_BYTES, backend="fs",
+                     expected_bytes=OBJECT_BYTES, status="completed",
                      basis="accepted_userspace_read")
         self.add("mp", "l2_load_completed", controller="controller1", prefetch_id=1,
                  adapter="filesystem1", adapter_task="1", keys=self.keys)
+        transfer = {
+            "transfer_key": "unique-restore", "device": "cuda:1", "engine_id": 2, "model_name": QWEN_MODEL,
+        }
+        self.add("mp", "native_event", sid="d1", native_type="mp.retrieve.start", payload=transfer)
+        self.add("mp", "mp_retrieve_geometry", sid="d1", **transfer,
+                 cache_salt=self.salt, start=0, end=512, chunk_size=256, skip_first_n_tokens=0, group_skips=[0],
+                 skipped_groups=[], has_unfull_chunk=False, enqueue_ok=True, copied_keys=self.keys,
+                 copied_object_bytes=[OBJECT_BYTES, OBJECT_BYTES], unfull_copied_keys=[],
+                 total_bytes=2 * OBJECT_BYTES, num_tokens=512, basis="ordinary_lmcache_driven_retrieve")
         self.add("mp", "native_event", sid="d1", native_type="mp.retrieve.end", payload={
-            "cache_salt": self.salt, "num_tokens": 512, "retrieved_count": 2, "total_bytes": 4,
-            "transfer_key": "unique-restore", "device": "cuda:1",
+            **transfer, "cache_salt": self.salt, "num_tokens": 512,
+            "retrieved_count": 2, "total_bytes": 2 * OBJECT_BYTES,
         })
         self.add("mp", "access", sid="p2", phase="end_session", access_kind="metadata_touch",
                  keys=self.keys, bytes=0)
         self.metrics = {
             "cache_lookup_records": [{
                 "phase": "tier_result", "sid": "d1", "evidence": {"src": "mp"},
-                "controller": "controller1", "prefetch_id": 1,
+                "controller": "controller1", "prefetch_id": 1, "prefetch_submission": submit,
                 "key_outcomes": [{"key": key, "hit": True, "source_tier": "L2"} for key in self.keys],
             }],
-            "storage_records": [{"event": "store", "tier": "L2", "keys": self.keys, "evidence": {"src": "mp"}}],
+            "storage_records": [{
+                "event": "store", "tier": "L2", "keys": self.keys, "evidence": {"src": "mp"},
+                "objects": [{"key": key, "object_bytes": OBJECT_BYTES} for key in self.keys],
+            }],
         }
 
     def add(self, src, event, **fields):
@@ -77,6 +102,8 @@ class ControlTests(unittest.TestCase):
         errors, evidence = self.validate("filesystem-restore", "metadata-touch")
         self.assertEqual(errors, [])
         self.assertEqual(evidence["published_and_retained_keys"], 2)
+        self.assertEqual(evidence["expected_gpu_restore_bytes"], 72 * 1024**2)
+        self.assertEqual(evidence["gpu_restores"][0]["host_object_bytes"], 72 * 1024**2)
         self.assertEqual(len(evidence["filesystem_reads"]), 2)
         self.assertEqual(len(evidence["metadata_touches"]), 1)
 
@@ -113,7 +140,7 @@ class ControlTests(unittest.TestCase):
         for outcome in self.metrics["cache_lookup_records"][0]["key_outcomes"]:
             outcome["source_tier"] = "L1"
         self.assertEqual(self.validate("mp-restore")[0], [])
-        next(row for row in self.rows if row["event"] == "native_event")["sid"] = "wrong-decoder"
+        self.native("mp.retrieve.end")["sid"] = "wrong-decoder"
         self.assertTrue(self.validate("mp-restore")[0])
 
     def test_unrelated_task_and_generic_access_do_not_satisfy_checks(self):
@@ -123,3 +150,83 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertEqual(len(evidence["filesystem_reads"]), 1)
         self.assertEqual(evidence["metadata_touches"], [])
+
+    def native(self, event, sid="d1"):
+        return next(row for row in self.rows if row.get("native_type") == event and row["sid"] == sid)
+
+    def test_object_keys_must_match_native_bindings_on_both_requests(self):
+        for sid in ("p1", "d1"):
+            with self.subTest(sid=sid):
+                hashes = self.native("mp.tokens", sid)["payload"]["chunk_hashes"]
+                hashes[0] = "bad1"
+                self.assertTrue(self.validate("mp-restore")[0])
+                hashes[0] = self.keys[0]["chunk_hash_hex"]
+        for sid in ("p1", "d1"):
+            self.native("mp.tokens", sid)["payload"]["chunk_hashes"][0] = "bad1"
+        errors, evidence = self.validate("mp-restore")
+        self.assertTrue(errors)
+        self.assertEqual(evidence["gpu_restores"], [])
+
+    def test_mp_restore_requires_exact_start_and_completed_bytes(self):
+        start = self.native("mp.retrieve.start")
+        start["payload"]["transfer_key"] = "wrong-transfer"
+        self.assertTrue(self.validate("mp-restore")[0])
+        start["payload"]["transfer_key"] = "unique-restore"
+        self.native("mp.retrieve.end")["payload"]["total_bytes"] = 1
+        self.assertTrue(self.validate("mp-restore")[0])
+        self.native("mp.retrieve.end")["payload"]["total_bytes"] = 2 * OBJECT_BYTES
+        geometry = next(row for row in self.rows if row["event"] == "mp_retrieve_geometry")
+        geometry["skip_first_n_tokens"] = 1
+        geometry["group_skips"] = [1]
+        self.assertTrue(self.validate("mp-restore")[0])
+
+    def test_filesystem_and_publication_bytes_must_match_object_geometry(self):
+        read = next(row for row in self.rows if row["event"] == "read")
+        read["bytes"] = 1
+        errors, evidence = self.validate("filesystem-restore")
+        self.assertTrue(errors)
+        self.assertEqual(len(evidence["filesystem_reads"]), 1)
+        read["bytes"] = OBJECT_BYTES
+        self.metrics["storage_records"][0]["objects"][0]["object_bytes"] = 1
+        self.assertTrue(self.validate("filesystem-restore")[0])
+
+    def test_warm_linked_payload_read_disproves_metadata_only(self):
+        self.add("p", "session", req="p2", sid="warm-blend", path="blend")
+        self.add("mp", "prefetch_submission", controller="controller1", prefetch_id=2, sid="warm-blend")
+        self.add("mp", "read", access_kind="payload_read", adapter="filesystem1",
+                 adapter_task="2", key=self.keys[0], ok=True, bytes=OBJECT_BYTES, backend="fs",
+                 expected_bytes=OBJECT_BYTES, status="completed", basis="accepted_userspace_read")
+        self.add("mp", "l2_load_completed", controller="controller1", prefetch_id=2,
+                 adapter="filesystem1", adapter_task="2", keys=self.keys[:1])
+        errors, evidence = self.validate("filesystem-restore", "metadata-touch")
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(len(evidence["filesystem_reads"]), 2)
+        self.assertEqual(evidence["metadata_touches"], [])
+
+    def test_warm_blend_scatter_disproves_metadata_only(self):
+        self.add("p", "session", req="p2", sid="warm-blend", path="blend")
+        self.add("mp", "native_event", sid="warm-blend", native_type="cb.scatter.end", payload={"success": 1})
+        errors, evidence = self.validate("filesystem-restore", "metadata-touch")
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(evidence["metadata_touches"], [])
+
+    def test_same_salt_partial_read_with_unknown_owner_disproves_metadata_only(self):
+        self.add("mp", "read", adapter="filesystem1", adapter_task="3", key=self.keys[0],
+                 ok=False, bytes=1, backend="fs", expected_bytes=OBJECT_BYTES, status="short_read",
+                 basis="filesystem_read_attempt")
+        self.assertTrue(self.validate("metadata-touch")[0])
+
+    def test_analyzer_joins_raw_publication_and_lookup_records_for_control(self):
+        self.coverage.update(issues=[], roles=["prefill", "decode0", "lmcache-prefill"])
+        for role, writer in self.coverage["writers"].items():
+            writer.update(worker=role, complete=True)
+        self.add("mp", "native_event", sid=None, native_type="l2.keys.stored", payload={
+            "keys": self.keys, "sizes": [OBJECT_BYTES, OBJECT_BYTES], "backend": "fs",
+        })
+        self.add("mp", "lookup", phase="tier_result", sid=None, controller="controller1", prefetch_id=1,
+                 key_outcomes=self.metrics["cache_lookup_records"][0]["key_outcomes"])
+        metrics, _ = analyze(self.rows, self.coverage, 16, manifest=self.manifest)
+        self.metrics = metrics
+        errors, evidence = self.validate("filesystem-restore", "metadata-touch")
+        self.assertEqual(errors, [])
+        self.assertEqual(len(evidence["filesystem_reads"]), 2)

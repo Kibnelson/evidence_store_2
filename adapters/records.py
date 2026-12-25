@@ -259,6 +259,37 @@ def mp_session(req):
     emit("session", req=req, sid=req, path="mp", basis="submitted_lookup_ipc_key")
 
 
+@best_effort
+def mp_lookup_token_binding(key, hashes, previous_hash, start_chunk, chunk_size, unpack_tokens):
+    tokens = unpack_tokens(key.token_bytes)
+    offsets = [(start_chunk + index) * chunk_size for index in range(len(hashes))]
+    chunks = [tokens[offset:offset + chunk_size] for offset in offsets]
+    if not hashes or any(len(chunk) != chunk_size for chunk in chunks):
+        return
+    emit("native_event", native_type="mp.tokens", sid=key.request_id, native_wall_s=None,
+         observation="reviewed_memory_lookup_suffix", payload=normalize({
+             "chunk_hashes": hashes, "token_chunks": chunks, "token_offsets": offsets,
+             "parent_hashes": [previous_hash, *hashes[:-1]], "model_name": key.model_name,
+             "cache_salt": key.cache_salt,
+         }))
+
+
+@best_effort
+def mp_retrieve_geometry(key, transfer_key, instance_id, device, model_name, chunk_size,
+                         skip_first_n_tokens, group_skips, skipped_groups, has_unfull_chunk,
+                         enqueue_ok, prefetched_keys, copied_object_bytes, total_bytes, num_tokens):
+    complete_count = len(copied_object_bytes)
+    emit("mp_retrieve_geometry", sid=key.request_id, transfer_key=transfer_key,
+         engine_id=instance_id, device=str(device), model_name=model_name,
+         cache_salt=_namespace(key.cache_salt), start=key.start, end=key.end, chunk_size=chunk_size,
+         skip_first_n_tokens=skip_first_n_tokens, group_skips=list(group_skips),
+         skipped_groups=sorted(skipped_groups), has_unfull_chunk=has_unfull_chunk,
+         enqueue_ok=enqueue_ok, copied_keys=normalize(prefetched_keys[:complete_count]),
+         copied_object_bytes=list(copied_object_bytes),
+         unfull_copied_keys=normalize(prefetched_keys[complete_count:]),
+         total_bytes=total_bytes, num_tokens=num_tokens, basis="ordinary_lmcache_driven_retrieve")
+
+
 def _prefetch_controller_id(controller):
     controller_id = _PREFETCH_CONTROLLERS.get(controller)
     if controller_id is None:
@@ -362,16 +393,40 @@ def filesystem_file_identity(file):
 
 
 @best_effort
-def filesystem_read(key, task_id, file_path, num_read, *, adapter=None, opened_file=None):
+def filesystem_read(key, task_id, file_path, num_read, *, expected_bytes=None,
+                    adapter=None, opened_file=None, error=None):
+    actual = int(num_read) if num_read is not None else None
+    expected = int(expected_bytes) if expected_bytes is not None else None
+    reason = None
+    if isinstance(error, FileNotFoundError):
+        status = "not_found"
+        reason = "file_not_found"
+    elif error is not None:
+        status = "failed"
+        reason = "filesystem_error"
+    elif actual is None:
+        status = "failed"
+        reason = "byte_count_unavailable"
+    elif expected is not None and actual < expected:
+        status = "short_read"
+        reason = "incomplete_payload"
+    elif expected is not None and actual > expected:
+        status = "failed"
+        reason = "unexpected_byte_count"
+    else:
+        status = "completed"
+    ok = status == "completed"
     operation = f"fs-read-{_INSTANCE}-{os.getpid()}-{next(_OPERATION_IDS)}"
     emit(
-        "read", key=normalize(key), tier="l2", backend="fs", ok=True, status="completed",
-        access_kind="payload_read", copy={"path": str(file_path), "generation": None,
-                                          "opened_file": opened_file},
-        op=operation, adapter_task=str(task_id), bytes=int(num_read),
+        "read", key=normalize(key), tier="l2", backend="fs", ok=ok, status=status, reason=reason,
+        access_kind="payload_read" if ok else "payload_read_attempt",
+        copy={"path": str(file_path), "generation": None, "opened_file": opened_file},
+        op=operation, adapter_task=str(task_id), bytes=actual, expected_bytes=expected,
         adapter=_l2_adapter_id(adapter) if adapter is not None else None,
-        basis="accepted_userspace_read", sid=None,
-        request_binding="requires_l2_load_completion" if adapter is not None else "unknown",
+        basis="accepted_userspace_read" if ok else "filesystem_read_attempt", sid=None,
+        request_binding="requires_l2_load_completion" if ok and adapter is not None else "unknown",
+        error_type=type(error).__name__ if error is not None else None,
+        error_number=error.errno if isinstance(error, OSError) else None,
     )
 
 

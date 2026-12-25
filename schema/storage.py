@@ -231,7 +231,8 @@ def _link_filesystem_read(row, completions, submissions):
     key = row.get("key")
     if not (
         row.get("basis") == "accepted_userspace_read" and row.get("backend") == "fs"
-        and row.get("ok") is True and _full_object_key(key)
+        and row.get("ok") is True and row.get("status", "completed") == "completed"
+        and _full_object_key(key)
     ):
         return row
     completed = completions.get(_adapter_task(row), ())
