@@ -125,7 +125,7 @@ def probe(args):
     seed_before = scrape(args.prefill_cache_port, output / "seed-before.prom")
     written_before = counter(seed_before, WRITTEN_CHUNKS, salt=salt)
     fingerprints_before = counter(seed_before, FINGERPRINTS)
-    _, seed_stats = complete(args.prefill_port, output / "seed.json", tokens, salt)
+    _, seed_stats, _ = complete(args.prefill_port, output / "seed.json", tokens, salt)
     if seed_stats["num_vllm_cached_tokens"] or seed_stats["num_lmcache_cached_tokens"]:
         raise ValueError(f"Expected a cold seed, got {seed_stats}")
     # The earlier smoke uses the same tokens. A fresh salt requires new KV
@@ -257,7 +257,7 @@ def probe(args):
         raise ValueError(f"Expected one nonempty NIXL transfer, got {handoff}")
 
     reference_trace_size = trace.stat().st_size if trace.exists() else 0
-    reference, reference_stats = complete(
+    reference, reference_stats, _ = complete(
         args.prefill_port,
         output / "full-prefill-reference.json",
         target,

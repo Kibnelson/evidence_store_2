@@ -14,7 +14,7 @@ The pilot keeps the Blend deployment's existing source commits. The installer ch
 | `synthetic` | 1 P + 1 D, two RTX A5000s | One shared 2 GiB L1 server | Two exact 768-token requests, a shifted chunk restored by Blend, actual selective recomputation, and a partial NIXL transfer on R2 |
 | `mtrag` | 1 P + 3 D, four RTX A5000s | Four private 2 GiB L1 servers | Five frozen aviation turns, exact paired P/D inputs, and completed NIXL transfers with Blend enabled |
 
-The synthetic fixture uses the v4 plan's eight-token insertion. Enabling Blend is the intentional adaptation. MT-RAG uses the five IBM passages in ranked order before the archived dialogue history. The frozen inputs contain repeated passages and the offline check found zero eligible shifted 256-token source chunks. The synthetic run is the positive test for shifted Blend. [Pinned IBM MT-RAG rows](https://github.com/IBM/mt-rag-benchmark/blob/e0970de1b1207c2a9506adf238e6e1a22037e38a/mtrag-human/generation_tasks/RAG.jsonl#L238-L242)
+The synthetic fixture uses the v4 plan's eight-token insertion. Run it first with ordinary prefix reuse and then repeat with Blend enabled. Both captures use the same token IDs and shared MP server layout. MT-RAG uses the five IBM passages in ranked order before the archived dialogue history. The frozen inputs contain repeated passages and the offline check found zero eligible shifted 256-token source chunks. The synthetic run is the positive test for shifted Blend. [Pinned IBM MT-RAG rows](https://github.com/IBM/mt-rag-benchmark/blob/e0970de1b1207c2a9506adf238e6e1a22037e38a/mtrag-human/generation_tasks/RAG.jsonl#L238-L242)
 
 | MT-RAG round | Prompt tokens | Shifted repeated tokens, minimum span 16 |
 | --- | ---: | ---: |
@@ -24,7 +24,7 @@ The synthetic fixture uses the v4 plan's eight-token insertion. Enabling Blend i
 | 241 | 749 | 244 |
 | 242 | 829 | 543 |
 
-The synthetic BF16 geometry predicts 108 MiB for R1's 48 transferred blocks and 72 MiB for R2's 32 transferred blocks after 16 decoder-local blocks. The gate compares ordered source and destination block pairs, lengths from native registration, and completion telemetry before accepting those predictions. Notification-only handling is a separate CPU regression. The pinned Qwen path caps ordinary local reuse below the final prompt token, so the GPU pilot still needs to establish whether an actual full-local notification can occur.
+The synthetic BF16 geometry predicts 108 MiB for R1's 48 transferred blocks and 72 MiB for R2's 32 transferred blocks after 16 decoder-local blocks. The gate compares ordered source and destination block pairs, lengths from native registration, and completion telemetry before accepting those predictions. Each completed NIXL operation must belong to one reconciled attempt on the specific decoder. The exact total stays unknown when any operation or scheduled attempt lacks matching evidence. Notification-only handling is a separate CPU regression. The pinned Qwen path caps ordinary local reuse below the final prompt token, so the GPU pilot still needs to establish whether an actual full-local notification can occur.
 
 ## 1. Allocate GPUs
 
@@ -120,6 +120,34 @@ Both Git branches must be available to the allocation. Use a fresh job root for 
 
 ## 4. Capture and check the trace
 
+### 1P1D prefix control
+
+On the two-GPU allocation, run the prefix control first. Its analyzer verifies both requests and the partial NIXL handoff before the matched Blend attempt below. Skip this block on the four-GPU MT-RAG allocation.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
+  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
+  root="$workspace/kv-tracing/runtime/$SLURM_JOB_ID"
+  parent="$workspace/kv-tracing/results/$SLURM_JOB_ID"
+  mkdir -p "$parent"
+  attempt="$(mktemp -d "$parent/synthetic.prefix.XXXXXX")"
+  ES2_PD_BLEND=0 ES2_PD_STORAGE_MODE=memory ES2_KVTRACE_CHECKOUT="$root/tracing" \
+    bash "$root/source/scripts/upstream_pd_smoke.sh" \
+      "$workspace/common/manifest.json" "$root" "$attempt" --trace-synthetic
+  reports=("$attempt"/results.*)
+  test "${#reports[@]}" = 1
+  cd "$root/tracing"
+  "$root/venv/bin/python" -B -m analyzer "${reports[0]}/raw" \
+    --output "${reports[0]}/analysis" --require partial-nixl
+  test ! -s "${reports[0]}/forced-shutdown-pgids.txt"
+)
+```
+
+### Routed Blend capture
+
 The launcher starts fresh workers, stages the reviewed adapters, and sends the selected requests through the router. The analysis step opens the capture after all processes have been shut down.
 
 ```bash
@@ -161,31 +189,9 @@ To repeat with tracing disabled, use another attempt directory and run the same 
 
 Run these controls on the two-GPU allocation with the same build as the synthetic Blend probe. Each attempt starts fresh engines and one shared MP server.
 
-The prefix control runs the same exact token IDs using `ES2_PD_BLEND=0`. Its analyzer verifies the partial NIXL handoff. Compare it with the Blend-on synthetic trace from Step 4.
+The direct MP controls seed P and replay on D through the individual worker endpoints. The memory attempt waits for shared L1 publication. The filesystem attempt waits for L2 publication, verifies the shared L1 is empty and the D GPU prefix was reset, then records filesystem reads linked to the D request. It also repeats the prompt on the warm P. The metadata-only gate checks every linked session, including Blend sessions, for filesystem reads, GPU restores, and scatter. Same-salt filesystem reads with uncertain request ownership can also prevent acceptance.
 
-```bash
-(
-  set -euo pipefail
-  umask 077
-  : "${SLURM_JOB_ID:?Run inside the GPU allocation}"
-  workspace="/home/slurm/llminference/$(id -un)/es2-upstream-pd"
-  root="$workspace/kv-tracing/runtime/$SLURM_JOB_ID"
-  parent="$workspace/kv-tracing/results/$SLURM_JOB_ID"
-  mkdir -p "$parent"
-  attempt="$(mktemp -d "$parent/synthetic.prefix.XXXXXX")"
-  ES2_PD_BLEND=0 ES2_PD_STORAGE_MODE=memory ES2_KVTRACE_CHECKOUT="$root/tracing" \
-    bash "$root/source/scripts/upstream_pd_smoke.sh" \
-      "$workspace/common/manifest.json" "$root" "$attempt" --trace-synthetic
-  reports=("$attempt"/results.*)
-  test "${#reports[@]}" = 1
-  cd "$root/tracing"
-  "$root/venv/bin/python" -B -m analyzer "${reports[0]}/raw" \
-    --output "${reports[0]}/analysis" --require partial-nixl
-  test ! -s "${reports[0]}/forced-shutdown-pgids.txt"
-)
-```
-
-The direct MP controls seed P and replay on D through the individual worker endpoints. The memory attempt waits for shared L1 publication. The filesystem attempt waits for L2 publication, verifies the shared L1 is empty and the D GPU prefix was reset, then records filesystem reads linked to the D request. It also repeats the prompt on the warm P and checks for a request-scoped metadata-only touch without an additional filesystem load or GPU restore.
+The analyzer matches the P seed and D lookup token spans to the published objects and requires a matching MP transfer start, copied-object receipt, and native GPU completion. This Qwen BF16 TP1 control restores two full 256-token objects at 36 MiB each. The filesystem arm requires a complete 36 MiB accepted read for each object. Short, missing, and failed reads have their own receipts.
 
 ```bash
 (
@@ -225,4 +231,4 @@ These direct controls use MP for reuse. Interpret their L1/L2 and GPU restore re
 
 The source-matched adapters capture exact engine token arrays, native MP events, the applied Blend spans and model recomputation counts, and final NIXL pull descriptor IDs and completion counters. The analyzer links P and D through the NIXL remote request ID and checks request-level delivery. Scheduler allocation indexes, generation and reference events describe the scheduler's block pool. Measuring actual device residency and readiness requires device evidence.
 
-The current router binary has no reviewed outbound dispatch hook. Live tensor sampling and physical filesystem traffic still require separate probes. The 1P1D and 1P3D GPU gates are pending until they run on the allocation.
+The current router binary has no reviewed outbound dispatch hook. Live tensor sampling and physical filesystem traffic still require separate probes. After the 1P1D checks, verify slot reassignment and capture P-target, D-before, and D-after K/V samples in one run. Validate decoder routing and retry attribution with 1P3D before collecting baseline results. Both GPU gates are pending.
